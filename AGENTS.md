@@ -1360,3 +1360,12 @@ imported performance (`loadPerformance`), not just highlight its row.
   9 个旋钮（含 Tube Shape，NRPN 1291）的值都变了（Tube Shape 5376 → 7014），旋钮序号与 NRPN 对得上。所以 `PanelModel` / `RackEngine::HandleKnob` 这一段没问题。
 - 也读了 `RigManagerView` 的命中区域（旋钮 ±26 px，与 Morph 条 / 电源 / 锁 / 更多 / 列表图标 / 滚动条的矩形都不重叠）和拖动代码，没发现问题。
 - **未解决**：剩下没查的只有真实 UI 的运行（本机没有 iPlug2，没法跑）。需要所有者描述现象（旋钮完全不动 / 动了数字不变 / 数字变了没声音，是否只有 Tube Shape）或给截图。没改任何代码。
+
+## 2026-12-22 Tube Shape 在 Rig Manager 里"转不动"的真正原因 / Delay 的 Tempo Sync 按钮恢复（所有者发了录屏）
+
+- **Tube Shape**：录屏里 Tube Shape / Gain / Bass 这类旋钮拖动后值闪一下又弹回，而 Tube Bias 正常。原因：这几个 NRPN 是宿主参数镜像（`kParamNRPN`），
+  面板写入要经 `RackEngine::Flush(MirrorWrite)` 才进宿主参数；Rig Manager 直接调 `RackEngine`（不经 `KernAmp::KnobMoved`），没人 Flush，
+  而 `OnIdle` 里的 `SyncPanelFromParams` 把模型改回宿主参数的旧值。修法：`OnIdle` 在 `SyncPanelFromParams` 之前先 `mRack.Flush(MirrorWrite)`（`KernAmp.cpp`）。
+  这是读代码 + 录屏对上的推断（镜像参数弹回、非镜像参数正常）；**没编译 `KernAmp.cpp`（无完整 iPlug2 构建）、没在 App 里试**。
+- **Delay Tempo Sync**：取消 2026-12-18 的"转过头切换"（`TurnSoftKnob` 里的边界逻辑删除）；`CollectPage` 不再隐藏 Sync 开关，按它切换 Time ↔ Note Value（`ItemVisible` 仍按开关值选显示哪个旋钮）。
+  `PanelModel.cpp` `-fsyntax-only` 通过；没有固件跑 harness、没点过。
