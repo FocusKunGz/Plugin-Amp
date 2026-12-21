@@ -1338,3 +1338,10 @@ imported performance (`loadPerformance`), not just highlight its row.
 - **原因（取代 2026-12-18 "Delay / Slicer：去掉 Tempo Sync 按钮…" 里按 `AsTime` / `Notation` 猜名字的做法对 Delay 的适用）**：真实 `stomp_SingleDelay` 页面是 `DelayTime1`（knob，`visible="…/Time Enabled"`）、`DelayNoteValue1`（**modeselection**，`visible="…/Clock Enabled"`）、`ToTempo`（togglebutton "Tempo Sync"）；Dual Delay 等是 `<block visible="…/Time Enabled">` / `<block visible="…/Clock Enabled">`（共 17 + 17 个页面），两边各有一个 ToTempo。名字里没有 AsTime / Notation，所以之前的判断对 Delay 从没触发（Slicer 的 `…AsNotation` 仍走旧判断）。
 - **改了什么**：`PanelModel.cpp`：`TwinRole(param, visible)`（可见条件以 `Time Enabled` = 时间、`Clock Enabled` = 音符；旧的名字判断保留）；`SyncToggle` / `ItemVisible` / `TurnSoftKnob` 都用它；`CollectPage` 隐藏所有 ToTempo 项，并把带 Clock Enabled 的 modeselection（Note Value）当作旋钮（占时间旋钮的位置），所以能转动换音符（已有的"按档转"逻辑）。`FirmwareUi.cpp`：`<block visible=…>` 里只有 `Time Enabled` / `Clock Enabled` 这两种条件会传给块内的项（以前块的 visible 整个被丢掉，Dual Delay 的 Time 和 Note 两个块会同时显示）；别的块条件（`System/KPA is FLOOR model` 等）仍不求值，故意没传。
 - **检查**：两个文件 `g++ -fsyntax-only` 通过；对照所有者的 XML 读了 Single / Dual Delay 的页面结构。**没有**：加载固件跑 harness（本机没有 Stomps.xml 等）、完整构建、实际点击。仍不确定：时间旋钮的最小值是否会让"再往下转"触发（取决于 `DelayTime1` 的范围）；Slicer / Autopanner 的 ToTempo 也被隐藏。
+
+## 2026-12-21 右键选效果：未分类的一组改名 `-empty-`（所有者要求）
+
+- `RigManagerView::chooseEffect`：没有类别的效果归入的组名从 "Other" 改成 "-empty-"（所有者说现在这组只剩一个，即空效果）。只改了一个字符串。
+- **没处理 / 没查明**：所有者同时说 "tube shape หมุนไม่ได้"（Tube Shape 旋钮转不动）。没有固件资源，没法看 `Stack/Amp/TubeShape` 的范围 / 值列表。
+  怀疑点：`PanelModel::SemitoneFormat`（2026-12-18 起）对"有值列表且范围 < 128"的参数按档步进；若 Tube Shape 是这类，Rig Manager 里拖 150 px 只走几档。**只是猜测，没验证**，等所有者说明在哪个页面（Rig Manager / 机架面板）、旋钮完全不动还是很迟钝。
+- 检查：只改字符串，没编译（无 iPlug2）。
