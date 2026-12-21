@@ -1345,3 +1345,5 @@ imported performance (`loadPerformance`), not just highlight its row.
 - **没处理 / 没查明**：所有者同时说 "tube shape หมุนไม่ได้"（Tube Shape 旋钮转不动）。没有固件资源，没法看 `Stack/Amp/TubeShape` 的范围 / 值列表。
   怀疑点：`PanelModel::SemitoneFormat`（2026-12-18 起）对"有值列表且范围 < 128"的参数按档步进；若 Tube Shape 是这类，Rig Manager 里拖 150 px 只走几档。**只是猜测，没验证**，等所有者说明在哪个页面（Rig Manager / 机架面板）、旋钮完全不动还是很迟钝。
 - 检查：只改字符串，没编译（无 iPlug2）。
+- **Tube Shape 排查（2026-12-21，所有者上传了 kaos.bin）**：用解包的固件（只在 scratchpad，不入库）读 `FirmwareUi`：`Stack/Amp/TubeShape` NRPN 1291，范围 0..16383，默认 5376，显示 `Ten:1`，无值列表——所以**不是**上面怀疑的"按档步进"问题。
+  Amplifier 页 9 个旋钮（Definition / Power Sagging / Pick / Compressor / Clarity / Tube Shape / Tube Bias / Direct Mix / Volume）NRPN 都能解析，`ModuleControls` 与 `CollectPage` 的页内序号一致，模型层没找到转不动的原因。**未解决**，等所有者说明具体现象（哪个界面、完全不动还是显示不变）。
