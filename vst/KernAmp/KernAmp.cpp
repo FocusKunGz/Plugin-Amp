@@ -357,6 +357,7 @@ void KernAmp::SetRigMgrLayout(bool open)
   IGraphics* g = GetUI();
   if (!g || open == mRigMgrLayout) return;
   mRigMgrLayout = open;
+  mRack.Model().SetAmpWithEq(open);
   const int oldH = mDesignH, newH = open ? kRigMgrDesignH : PLUG_HEIGHT;
   float s = g->GetDrawScale();
   if (open)

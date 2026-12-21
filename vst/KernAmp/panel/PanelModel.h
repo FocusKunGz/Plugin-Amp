@@ -46,6 +46,8 @@ struct LcdState {
   std::array<bool, 9> chainOn{};
   std::array<bool, 9> chainEmpty{};      // no effect in that slot
   std::array<bool, 9> chainLocked{};     // module locked (kept across rig changes)
+  std::string cabName;                   // Rig Manager's chain strip: the cabinet's tag (the chain arrays above only cover the amp)
+  bool cabOn = true;
   int chainSel = -1;                     // edit page: the chain slot (0..8) of the open module, -1 = none (INPUT, OUTPUT ...)
   uint32_t tint = 0;                     // edit page of a stomp / effect slot: the effect type's colour (0xRRGGBB) the screen's
                                          // backlight takes on (as on the device); 0 = the usual white backlight
@@ -171,6 +173,8 @@ class PanelModel {
   void SetProfiling(const ProfilingView& v) { m_profiling = v; Rebuild(); }
   // Modules shown as locked (kept across rig changes); drawn on the LCD.
   void SetLocked(const std::array<bool, (size_t)Module::Count>& locked) { m_locked = locked; Rebuild(); }
+  // Rig Manager: the Amp page also carries the tone stack (Bass / Mid / Treble ...); the rack panel keeps them on the EQ page
+  void SetAmpWithEq(bool b) { if (m_ampWithEq != b) { m_ampWithEq = b; Rebuild(); } }
   // rig page soft-button tabs: the rig browser's filter, sort order and the two rig functions on the
   // device's browse page (delete, store snapshot); labels from the firmware
   void SetBrowseTabs(const std::array<std::string, 4>& tabs) { m_browseTab = tabs; Rebuild(); }
@@ -267,6 +271,7 @@ class PanelModel {
   PanelState m_state;
   std::array<std::string, 4> m_browseTab;
   std::array<bool, (size_t)Module::Count> m_locked{};
+  bool m_ampWithEq = false;
   int m_mode = 2;
   PerformView m_perform;
   CustomPage m_custom;
