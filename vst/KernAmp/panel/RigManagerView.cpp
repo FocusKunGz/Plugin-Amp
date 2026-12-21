@@ -39,6 +39,7 @@ Module ModuleOfButton(RackButton b) {
     case RackButton::StompC: return Module::StompC;
     case RackButton::StompD: return Module::StompD;
     case RackButton::Amp: return Module::Amp;
+    case RackButton::Cab: return Module::Cab;
     case RackButton::X: return Module::X;
     case RackButton::Mod: return Module::Mod;
     case RackButton::Delay: return Module::Delay;
@@ -300,29 +301,32 @@ void RigManagerView::drawChain(IGraphics& g) {
                         {"", "Stomp B", Module::StompB, 1, RackButton::StompB, true},
                         {"", "Stomp C", Module::StompC, 2, RackButton::StompC, true},
                         {"", "Stomp D", Module::StompD, 3, RackButton::StompD, true},
-                        {"", "Amp / Cab", Module::Amp, 4, RackButton::Amp, true},
+                        {"", "Amp", Module::Amp, 4, RackButton::Amp, true},
+                        {"CAB", "Cabinet", Module::Cab, -1, RackButton::Cab, true},
                         {"", "X", Module::X, 5, RackButton::X, true},
                         {"", "Mod", Module::Mod, 6, RackButton::Mod, true},
                         {"", "Delay", Module::Delay, 7, RackButton::Delay, true},
                         {"", "Reverb", Module::Reverb, 8, RackButton::Reverb, true},
                         {"OUT", "Output", Module::Output, -1, RackButton::Output, true}};
-  const float cw = cr.W() / 12.f;
-  for (int i = 0; i < 12; ++i) {
+  const float cw = cr.W() / 13.f;
+  for (int i = 0; i < 13; ++i) {
     const Cell& c = cells[i];
     const float cx = cr.L + cw * (float)i + cw * 0.5f;
     const IRECT box(cx - 30, cr.T + 10, cx + 30, cr.T + 54);
     const bool open = c.chain >= 0;
     const bool empty = open && L.chainEmpty[(size_t)c.chain];
-    const bool on = open ? L.chainOn[(size_t)c.chain] : true;
+    const bool cab = c.mod == Module::Cab;
+    const bool on = open ? L.chainOn[(size_t)c.chain] : cab ? L.cabOn : true;
     const bool amp = c.chain == 4;
     const uint32_t rgb = st.moduleLed[(size_t)c.mod].rgb;
     IColor col = kDim;
     if (open && !empty && on && rgb > 1) col = IColor(255, (rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
-    else if (amp && on) col = kText;
+    else if ((amp || cab) && on) col = kText;
     g.FillRoundRect(amp ? IColor(255, 78, 78, 82) : IColor(255, 66, 66, 68), box, 5.f);
     if (c.clickable && c.mod == openMod) g.DrawRoundRect(kAccent, box.GetPadded(2.f), 6.f, nullptr, 1.5f);
     std::string glyph = c.glyph;
     if (open) glyph = empty ? std::string("-") : L.chainTag[(size_t)c.chain];
+    else if (cab && !L.cabName.empty()) glyph = L.cabName;
     g.DrawText(IText(14.f, col, "Roboto-Regular", EAlign::Center, EVAlign::Middle), clip(glyph, 58, 14).c_str(), box);
     if (open && !empty && !on) g.DrawLine(kDim, box.L + 6, box.B - 6, box.R - 6, box.T + 6, nullptr, 1.2f);
     std::string label = c.label;

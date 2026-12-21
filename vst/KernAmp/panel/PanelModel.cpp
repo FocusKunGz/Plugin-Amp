@@ -333,7 +333,7 @@ void PanelModel::CollectPage(std::vector<const ViewItem*>& knobs, std::vector<co
   const ViewItem* sync = slot > 0 ? SyncToggle(v) : nullptr;   // shown as a switch again (2026-12-22): pressing it swaps Time <-> Note Value
   for (const auto& it : v->items) {
     if (m_open == Module::Eq && (eqBlock < 0 || it.block != eqBlock)) continue;
-    if (m_open == Module::Amp && eqBlock >= 0 && it.block == eqBlock) continue;
+    if (m_open == Module::Amp && !m_ampWithEq && eqBlock >= 0 && it.block == eqBlock) continue;
     if (!ItemVisible(it, slot)) continue;
     // A note-value list on a twin page turns like a knob (it takes the time knob's place when Tempo Sync is on).
     const bool noteKnob = sync && it.kind == "modeselection" && TwinRole(it.param, it.visible) == 2;
@@ -589,6 +589,8 @@ void PanelModel::Rebuild() {
     L.chainOn[(size_t)k] = s.moduleLed[(size_t)order[k]].on;
     L.chainEmpty[(size_t)k] = type == 0;
   }
+  L.cabName = str("Stack/Cabinet/NameTag");
+  L.cabOn = Value(m_fw->nrpnFor("Stack/Cabinet/[EnableParam]"), 1) != 0;
   if (m_open == Module::Count) {
     // ---- home page: rig name, author/date, the effect chain, tone-stack knobs ----
     L.home = true;

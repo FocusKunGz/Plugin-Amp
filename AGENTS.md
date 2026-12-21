@@ -1369,3 +1369,11 @@ imported performance (`loadPerformance`), not just highlight its row.
   这是读代码 + 录屏对上的推断（镜像参数弹回、非镜像参数正常）；**没编译 `KernAmp.cpp`（无完整 iPlug2 构建）、没在 App 里试**。
 - **Delay Tempo Sync**：取消 2026-12-18 的"转过头切换"（`TurnSoftKnob` 里的边界逻辑删除）；`CollectPage` 不再隐藏 Sync 开关，按它切换 Time ↔ Note Value（`ItemVisible` 仍按开关值选显示哪个旋钮）。
   `PanelModel.cpp` `-fsyntax-only` 通过；没有固件跑 harness、没点过。
+
+## 2026-12-22 Rig Manager：Amp 和 Cabinet 分成两格，Amp 页带 Bass / Mid / Treble（所有者要求）
+
+- 效果链原来是一格 "Amp / Cab"（点开只有放大器页，EQ 在面板的 EQ 键里）。现在 13 格：Amp、Cabinet（`CAB` + `Stack/Cabinet/NameTag`，点开 = `Module::Cab`，灯 = `Stack/Cabinet/[EnableParam]`，新加 `LcdState::cabName / cabOn`）。
+  Amp 页多出音色栈（Tonestack）的旋钮：`PanelModel::SetAmpWithEq(true)`，只在 Rig Manager 打开期间有效（`KernAmp::SetRigMgrLayout`），`CollectPage` 因此不再把 EQ 块从 Amp 页滤掉；机架面板的 Amp / EQ 页不变。
+  旋钮在 Amp 页的顺序 = 固件页面里的顺序（EQ 块是该页第一个块，所以 Bass / Mid / Treble 在最前面）；Rig Manager 里的 Amp 页因此变长（超过两排会出滚动条）。
+- 检查：`PanelModel.cpp` `-fsyntax-only` 通过；`RigManagerView.cpp` 只剩 iPlug2 平台头的老报错（`FONT_DESCRIPTOR_TYPE` / `fmodf`）；`KernAmp.cpp` 没编译。
+  **没有**：完整构建、`rack_e2e`、看画面（13 格后每格更窄，Cabinet 名可能被截断）、实际点击；EQ 的启用开关（Tonestack on/off）没放进 Amp 页。
