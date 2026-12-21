@@ -892,7 +892,7 @@ void RigManagerView::chooseProfile(bool cab) {
   m_profMenu.Clear();
   m_profPaths.clear();
   for (const auto& c : choices) {
-    m_profMenu.AddItem(c.first.c_str(), (int)m_profPaths.size());
+    m_profMenu.AddItem(new IPopupMenu::Item(c.first.c_str(), IPopupMenu::Item::kNoFlags, (int)m_profPaths.size()));   // tag, not AddItem(str, index)
     m_profPaths.push_back(c.second);
   }
   m_profMenu.SetFunction([this, cab](IPopupMenu* menu) {

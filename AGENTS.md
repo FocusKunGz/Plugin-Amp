@@ -1377,3 +1377,8 @@ imported performance (`loadPerformance`), not just highlight its row.
   旋钮在 Amp 页的顺序 = 固件页面里的顺序（EQ 块是该页第一个块，所以 Bass / Mid / Treble 在最前面）；Rig Manager 里的 Amp 页因此变长（超过两排会出滚动条）。
 - 检查：`PanelModel.cpp` `-fsyntax-only` 通过；`RigManagerView.cpp` 只剩 iPlug2 平台头的老报错（`FONT_DESCRIPTOR_TYPE` / `fmodf`）；`KernAmp.cpp` 没编译。
   **没有**：完整构建、`rack_e2e`、看画面（13 格后每格更窄，Cabinet 名可能被截断）、实际点击；EQ 的启用开关（Tonestack on/off）没放进 Amp 页。
+
+## 2026-12-22 Amp / Cabinet 的列表菜单选了没反应（所有者报告）
+
+- 原因：`RigManagerView::chooseProfile` 用 `m_profMenu.AddItem(名字, 序号)`，iPlug2 里第二个参数是**插入位置**，不是 tag，所以每项 tag 都是 -1，回调里 `it->GetTag() < 0` 直接返回，`SwapProfile` 从没被调用。改成 `new IPopupMenu::Item(名字, kNoFlags, 序号)`（和 `chooseEffect` 一样）。
+- 检查：对照 iPlug2 固定版本 `IGraphicsPopupMenu.h`（`AddItem(const char*, int index, flags)`、`Item(str, flags, tag)`）读出。**没编译、没在 App 里点过**；`SwapProfile` 本身（blob 替换、Preview 播放）只在 2026-12-19 用 harness 验证过 Kipr 部分，没听过声音。若换了仍无变化，下一个嫌疑是 rig 没有 0x31/0x11 blob（旧格式 0x10/0x20 的 rig 会静默返回 false）。
