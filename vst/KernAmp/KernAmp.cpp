@@ -1087,6 +1087,8 @@ void KernAmp::OnIdle()
   mSender.TransmitData(*this);   // push analyzer data + run the FFT (main thread)
 #if IPLUG_EDITOR
   UpdateStatusText();
+  // writes made straight on the engine (Rig Manager) reach the mirrored host params first, or SyncPanelFromParams below would put the old values back
+  mRack.Flush([this](int n, int v) { return MirrorWrite(n, v); });
   SyncPanelFromParams();
   // host tempo -> the panel model (and back over a tempo edited by hand); the DSP already has it
   if (mRack.FollowHostTempo()) FlushPanelWrites();
