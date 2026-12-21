@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Zamphenom and KernAmp contributors. GPLv3 or later (see LICENSE).
 #include "PanelModel.h"
 
+#include <cstring>
 #include <cctype>
 #include <chrono>
 
@@ -263,12 +264,24 @@ std::string PanelModel::SlotPath(const std::string& p, int slot) const {
   return stompPath(slot, p.c_str() + from.size());
 }
 
+// Twin-knob role of a page item: 1 = time knob, 2 = note value, 0 = neither. The firmware pages mark them with the stomp's own
+// "Time Enabled" / "Clock Enabled" visibility (delay Time vs Note Value, 2026-12-18 from the owner's ProfilerViews.xml); the older
+// name-based test (…AsTime / …AsNotation) covers the tremolo / slicer rate pair.
+static int TwinRole(const std::string& param, const std::string& visible) {
+  auto ends = [](const std::string& s, const char* x) { const size_t n = std::strlen(x); return s.size() >= n && s.compare(s.size() - n, n, x) == 0; };
+  if (ends(visible, "Time Enabled")) return 1;
+  if (ends(visible, "Clock Enabled")) return 2;
+  if (param.find("Notation") != std::string::npos || param.find("AsNote") != std::string::npos) return 2;
+  if (param.find("AsTime") != std::string::npos) return 1;
+  return 0;
+}
+
 // The tempo-sync switch of a page that has time / note-value twin knobs, else null.
 const ViewItem* PanelModel::SyncToggle(const View* v) const {
   if (!v) return nullptr;
   bool twin = false;
   for (const auto& o : v->items)
-    if (o.kind == "knob" && (o.param.find("Notation") != std::string::npos || o.param.find("AsNote") != std::string::npos || o.param.find("AsTime") != std::string::npos)) twin = true;
+    if ((o.kind == "knob" || o.kind == "modeselection") && TwinRole(o.param, o.visible) == 2) twin = true;
   if (!twin) return nullptr;
   for (const auto& o : v->items) {
     if (o.kind != "togglebutton") continue;
@@ -295,9 +308,9 @@ bool PanelModel::ItemVisible(const ViewItem& it, int slot) const {
   // A time / note-value twin pair (delay Time vs Note Value, slicer Rate): which one shows follows the page's own tempo-sync switch
   // (2026-12-18: Tempo Sync on = note values; the switch itself is hidden, the knob turns across, see TurnSoftKnob).
   {
-    const bool notation = it.param.find("Notation") != std::string::npos || it.param.find("AsNote") != std::string::npos;
-    const bool timeTwin = it.param.find("AsTime") != std::string::npos;
-    if (slot > 0 && (notation || timeTwin)) {
+    const int role = TwinRole(it.param, it.visible);
+    const bool notation = role == 2, timeTwin = role == 1;
+    if (slot > 0 && role) {
       if (const ViewItem* o = SyncToggle(m_fw->view(ViewIdFor(m_open)))) {
         const int n = m_fw->nrpnFor(SlotPath(o->param, slot));
         if (n >= 0) return notation ? Value(n, 0) != 0 : Value(n, 0) == 0;
@@ -319,11 +332,13 @@ void PanelModel::CollectPage(std::vector<const ViewItem*>& knobs, std::vector<co
   const int eqBlock = v->items.empty() ? -1 : v->items.front().block;   // tone-stack block of the amp page
   const ViewItem* sync = slot > 0 ? SyncToggle(v) : nullptr;   // hidden: the twin knob turns across instead
   for (const auto& it : v->items) {
-    if (&it == sync) continue;
+    if (sync && it.kind == "togglebutton" && it.param == sync->param) continue;
     if (m_open == Module::Eq && (eqBlock < 0 || it.block != eqBlock)) continue;
     if (m_open == Module::Amp && eqBlock >= 0 && it.block == eqBlock) continue;
     if (!ItemVisible(it, slot)) continue;
-    (it.kind == "knob" ? knobs : buttons).push_back(&it);
+    // A note-value list on a twin page turns like a knob (it takes the time knob's place when Tempo Sync is on).
+    const bool noteKnob = sync && it.kind == "modeselection" && TwinRole(it.param, it.visible) == 2;
+    (it.kind == "knob" || noteKnob ? knobs : buttons).push_back(&it);
   }
   pages = std::max<int>(1, (int)std::max((knobs.size() + 3) / 4, (buttons.size() + 3) / 4));
 }
@@ -504,8 +519,10 @@ void PanelModel::TurnSoftKnob(int i, double delta) {
   if (const int slot = StompSlot(m_open); slot > 0) {
     if (const ViewItem* sw = SyncToggle(m_fw ? m_fw->view(ViewIdFor(m_open)) : nullptr)) {
       const std::string path = m_fw->pathFor(n);
-      const bool note = path.find("Notation") != std::string::npos || path.find("AsNote") != std::string::npos;
-      const bool time = path.find("AsTime") != std::string::npos;
+      int role = 0;
+      for (const auto& o : m_fw->view(ViewIdFor(m_open))->items)
+        if (m_fw->nrpnFor(SlotPath(o.param, slot)) == n) { role = TwinRole(o.param, o.visible); if (role) break; }
+      const bool note = role == 2, time = role == 1;
       const int sn = m_fw->nrpnFor(SlotPath(sw->param, slot));
       const ParamFormat* pf = m_fw->paramFormat(path);
       if (sn >= 0 && pf && (note || time)) {

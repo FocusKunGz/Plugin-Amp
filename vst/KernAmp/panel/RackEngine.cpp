@@ -1520,7 +1520,9 @@ bool RackEngine::SelectPerformanceProgram(int program, bool nearest) {
       }
     }
   }
-  if (perf >= (int)lib.size() || lib.at((size_t)perf).slots[(size_t)slot].rig.empty()) return false;
+  if (perf >= (int)lib.size()) return false;
+  // nearest: a performance with no rig at all is still entered (its slot shows empty, init rig loads); the device does not
+  if (!nearest && lib.at((size_t)perf).slots[(size_t)slot].rig.empty()) return false;
   selectPerf(perf, slot, false);
   return true;
 }

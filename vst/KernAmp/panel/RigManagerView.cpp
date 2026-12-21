@@ -856,7 +856,7 @@ void RigManagerView::chooseEffect(RackButton slot) {
   std::map<std::string, std::vector<const std::pair<int, std::string>*>> byCat;
   for (const auto& t : *types) {
     std::string c = m_engine.Firmware().typeFamily(t.first);
-    if (c.empty()) c = "Other";
+    if (c.empty()) c = "-empty-";
     if (!byCat.count(c)) cats.push_back(c);
     byCat[c].push_back(&t);
   }

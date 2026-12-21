@@ -1332,3 +1332,31 @@ imported performance (`loadPerformance`), not just highlight its row.
 ## 2026-12-19 CI：Windows 构建暂时关闭（所有者要求）
 
 - `.github/workflows/build.yml` 的 `windows` 任务加了 `if: false`（要恢复就删这一行）。副作用：`release` 任务 `needs` 它，所以现在推 tag 不会发布 Release（被跳过）；要发布前先恢复 Windows 或改 `needs`。检查：YAML 能解析；没有跑 Actions。
+
+## 2026-12-19 Delay 的 Time ↔ 音符旋钮：改用固件真实的名字（所有者：build 后"没有变化"，并发来 ProfilerViews.xml / ProfMIDI.xml）
+
+- **原因（取代 2026-12-18 "Delay / Slicer：去掉 Tempo Sync 按钮…" 里按 `AsTime` / `Notation` 猜名字的做法对 Delay 的适用）**：真实 `stomp_SingleDelay` 页面是 `DelayTime1`（knob，`visible="…/Time Enabled"`）、`DelayNoteValue1`（**modeselection**，`visible="…/Clock Enabled"`）、`ToTempo`（togglebutton "Tempo Sync"）；Dual Delay 等是 `<block visible="…/Time Enabled">` / `<block visible="…/Clock Enabled">`（共 17 + 17 个页面），两边各有一个 ToTempo。名字里没有 AsTime / Notation，所以之前的判断对 Delay 从没触发（Slicer 的 `…AsNotation` 仍走旧判断）。
+- **改了什么**：`PanelModel.cpp`：`TwinRole(param, visible)`（可见条件以 `Time Enabled` = 时间、`Clock Enabled` = 音符；旧的名字判断保留）；`SyncToggle` / `ItemVisible` / `TurnSoftKnob` 都用它；`CollectPage` 隐藏所有 ToTempo 项，并把带 Clock Enabled 的 modeselection（Note Value）当作旋钮（占时间旋钮的位置），所以能转动换音符（已有的"按档转"逻辑）。`FirmwareUi.cpp`：`<block visible=…>` 里只有 `Time Enabled` / `Clock Enabled` 这两种条件会传给块内的项（以前块的 visible 整个被丢掉，Dual Delay 的 Time 和 Note 两个块会同时显示）；别的块条件（`System/KPA is FLOOR model` 等）仍不求值，故意没传。
+- **检查**：两个文件 `g++ -fsyntax-only` 通过；对照所有者的 XML 读了 Single / Dual Delay 的页面结构。**没有**：加载固件跑 harness（本机没有 Stomps.xml 等）、完整构建、实际点击。仍不确定：时间旋钮的最小值是否会让"再往下转"触发（取决于 `DelayTime1` 的范围）；Slicer / Autopanner 的 ToTempo 也被隐藏。
+
+## 2026-12-21 右键选效果：未分类的一组改名 `-empty-`（所有者要求）
+
+- `RigManagerView::chooseEffect`：没有类别的效果归入的组名从 "Other" 改成 "-empty-"（所有者说现在这组只剩一个，即空效果）。只改了一个字符串。
+- **没处理 / 没查明**：所有者同时说 "tube shape หมุนไม่ได้"（Tube Shape 旋钮转不动）。没有固件资源，没法看 `Stack/Amp/TubeShape` 的范围 / 值列表。
+  怀疑点：`PanelModel::SemitoneFormat`（2026-12-18 起）对"有值列表且范围 < 128"的参数按档步进；若 Tube Shape 是这类，Rig Manager 里拖 150 px 只走几档。**只是猜测，没验证**，等所有者说明在哪个页面（Rig Manager / 机架面板）、旋钮完全不动还是很迟钝。
+- 检查：只改字符串，没编译（无 iPlug2）。
+- **Tube Shape 排查（2026-12-21，所有者上传了 kaos.bin）**：用解包的固件（只在 scratchpad，不入库）读 `FirmwareUi`：`Stack/Amp/TubeShape` NRPN 1291，范围 0..16383，默认 5376，显示 `Ten:1`，无值列表——所以**不是**上面怀疑的"按档步进"问题。
+  Amplifier 页 9 个旋钮（Definition / Power Sagging / Pick / Compressor / Clarity / Tube Shape / Tube Bias / Direct Mix / Volume）NRPN 都能解析，`ModuleControls` 与 `CollectPage` 的页内序号一致，模型层没找到转不动的原因。**未解决**，等所有者说明具体现象（哪个界面、完全不动还是显示不变）。
+
+## 2026-12-21 MIDI Program Change 到没有存音色的演出（所有者：PERFORM 里选到空的演出不会跳过去）
+
+- 原因：`RackEngine::SelectPerformanceProgram` 在就近查找之后，如果目标槽仍然没有 rig（整个演出五个槽都空），最后一行 `return false`，什么都不做。
+- 改动：`nearest = true`（现在插件和 standalone 都是）时不再因槽空而放弃：照样 `selectPerf`，该槽显示为空并加载 `F/init.kipr`（`selectPerf` 本来就支持空槽）。`nearest = false`（真机行为）不变；程序号超过最后一个演出仍是就近到最后一个。
+- 检查：只改了一个条件；没有编译（`RackEngine.cpp` 未做 `-fsyntax-only`）、没跑 `rack_e2e`、没在宿主里发 Program Change。固件没有 `F/init.kipr` 时，演出页会切过去但音色不变。
+
+## 2026-12-21 Tube Shape 在 Rig Manager 里转不动：模型路径逐个转过，没复现（所有者确认是 Rig Manager）
+
+- 小 harness（`PanelModel` + `FirmwareUi` + `Kipr`，所有者的 14.2.x 固件，`F/init.kipr`，打开 Amp）按 Rig Manager 的 `onPage` 做法：对 `ModuleControls` 的每个旋钮 `SetPage(j/4)` 后 `TurnSoftKnob(j%4, +0.1)`。
+  9 个旋钮（含 Tube Shape，NRPN 1291）的值都变了（Tube Shape 5376 → 7014），旋钮序号与 NRPN 对得上。所以 `PanelModel` / `RackEngine::HandleKnob` 这一段没问题。
+- 也读了 `RigManagerView` 的命中区域（旋钮 ±26 px，与 Morph 条 / 电源 / 锁 / 更多 / 列表图标 / 滚动条的矩形都不重叠）和拖动代码，没发现问题。
+- **未解决**：剩下没查的只有真实 UI 的运行（本机没有 iPlug2，没法跑）。需要所有者描述现象（旋钮完全不动 / 动了数字不变 / 数字变了没声音，是否只有 Tube Shape）或给截图。没改任何代码。

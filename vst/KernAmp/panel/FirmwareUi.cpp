@@ -338,20 +338,22 @@ bool FirmwareUi::loadViews(const std::string& path, std::string& err) {
     // walk this view's subtree, tracking the nearest enclosing <block>
     struct Walker {
       View& v; int& blocks;
-      void go(const xml::Node& p, int block, const std::string& bname = std::string()) {
+      // only the tempo conditions are inherited: other block conditions (FLOOR model, ...) were never evaluated and stay ignored
+      static bool tempoVis(const std::string& e) { auto ends = [&](const char* x) { const size_t n = std::strlen(x); return e.size() >= n && e.compare(e.size() - n, n, x) == 0; }; return ends("Time Enabled") || ends("Clock Enabled"); }
+      void go(const xml::Node& p, int block, const std::string& bname = std::string(), const std::string& bvis = std::string()) {
         for (const auto& c : p.children) {
-          if (c->name == "block") { go(*c, blocks++, c->get("id")); continue; }
+          if (c->name == "block") { go(*c, blocks++, c->get("id"), tempoVis(c->get("visible")) ? c->get("visible") : bvis); continue; }
           if (c->name == "ref") {
             ViewItem it;
             it.param = c->get("is");
             it.kind = c->get("as");
             it.text = c->get("text");
-            it.visible = c->get("visible");
+            it.visible = c->get("visible").empty() ? bvis : c->get("visible");   // a <block visible=...> applies to its items (dual delay Time / Clock Enabled)
             it.block = block;
             it.blockName = bname;
             v.items.push_back(std::move(it));
           }
-          if (c->name != "view") go(*c, block, bname);
+          if (c->name != "view") go(*c, block, bname, bvis);
         }
       }
     } w{v, blockCounter};
