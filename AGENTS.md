@@ -1347,3 +1347,9 @@ imported performance (`loadPerformance`), not just highlight its row.
 - 检查：只改字符串，没编译（无 iPlug2）。
 - **Tube Shape 排查（2026-12-21，所有者上传了 kaos.bin）**：用解包的固件（只在 scratchpad，不入库）读 `FirmwareUi`：`Stack/Amp/TubeShape` NRPN 1291，范围 0..16383，默认 5376，显示 `Ten:1`，无值列表——所以**不是**上面怀疑的"按档步进"问题。
   Amplifier 页 9 个旋钮（Definition / Power Sagging / Pick / Compressor / Clarity / Tube Shape / Tube Bias / Direct Mix / Volume）NRPN 都能解析，`ModuleControls` 与 `CollectPage` 的页内序号一致，模型层没找到转不动的原因。**未解决**，等所有者说明具体现象（哪个界面、完全不动还是显示不变）。
+
+## 2026-12-21 MIDI Program Change 到没有存音色的演出（所有者：PERFORM 里选到空的演出不会跳过去）
+
+- 原因：`RackEngine::SelectPerformanceProgram` 在就近查找之后，如果目标槽仍然没有 rig（整个演出五个槽都空），最后一行 `return false`，什么都不做。
+- 改动：`nearest = true`（现在插件和 standalone 都是）时不再因槽空而放弃：照样 `selectPerf`，该槽显示为空并加载 `F/init.kipr`（`selectPerf` 本来就支持空槽）。`nearest = false`（真机行为）不变；程序号超过最后一个演出仍是就近到最后一个。
+- 检查：只改了一个条件；没有编译（`RackEngine.cpp` 未做 `-fsyntax-only`）、没跑 `rack_e2e`、没在宿主里发 Program Change。固件没有 `F/init.kipr` 时，演出页会切过去但音色不变。
