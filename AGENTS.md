@@ -1353,3 +1353,10 @@ imported performance (`loadPerformance`), not just highlight its row.
 - 原因：`RackEngine::SelectPerformanceProgram` 在就近查找之后，如果目标槽仍然没有 rig（整个演出五个槽都空），最后一行 `return false`，什么都不做。
 - 改动：`nearest = true`（现在插件和 standalone 都是）时不再因槽空而放弃：照样 `selectPerf`，该槽显示为空并加载 `F/init.kipr`（`selectPerf` 本来就支持空槽）。`nearest = false`（真机行为）不变；程序号超过最后一个演出仍是就近到最后一个。
 - 检查：只改了一个条件；没有编译（`RackEngine.cpp` 未做 `-fsyntax-only`）、没跑 `rack_e2e`、没在宿主里发 Program Change。固件没有 `F/init.kipr` 时，演出页会切过去但音色不变。
+
+## 2026-12-21 Tube Shape 在 Rig Manager 里转不动：模型路径逐个转过，没复现（所有者确认是 Rig Manager）
+
+- 小 harness（`PanelModel` + `FirmwareUi` + `Kipr`，所有者的 14.2.x 固件，`F/init.kipr`，打开 Amp）按 Rig Manager 的 `onPage` 做法：对 `ModuleControls` 的每个旋钮 `SetPage(j/4)` 后 `TurnSoftKnob(j%4, +0.1)`。
+  9 个旋钮（含 Tube Shape，NRPN 1291）的值都变了（Tube Shape 5376 → 7014），旋钮序号与 NRPN 对得上。所以 `PanelModel` / `RackEngine::HandleKnob` 这一段没问题。
+- 也读了 `RigManagerView` 的命中区域（旋钮 ±26 px，与 Morph 条 / 电源 / 锁 / 更多 / 列表图标 / 滚动条的矩形都不重叠）和拖动代码，没发现问题。
+- **未解决**：剩下没查的只有真实 UI 的运行（本机没有 iPlug2，没法跑）。需要所有者描述现象（旋钮完全不动 / 动了数字不变 / 数字变了没声音，是否只有 Tube Shape）或给截图。没改任何代码。
