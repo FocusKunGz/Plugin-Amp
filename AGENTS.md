@@ -96,6 +96,22 @@ Kemper Profiler 自己的 DSP 固件来出声，并封装为 VST3 插件。不�
   `multi_e2e` 通过；单元测试 `doLoopBodyInRegisters`（6 种计数，对比 C++ 算的和）、`doLoopBodyInRegistersEquivalence`（14 种循环体 × 5 种计数，
   开 / 关全部状态相同），并在默认打开的情况下跑过 arm64 Debug 与 x86_64 Debug（Rosetta）全部测试。现有测试里没有别的单指令循环体，覆盖主要靠这两个测试和真实固件。
   速度：原生 arm64 单实例 DSP 负载 20–22% → 14–15%（4.8 → 7.0 倍实时，加上 `renderBlock` 里两处每块检查改成内联判断后 7.2 倍）；wine 下的 Windows 版 27% → 21–22%。
+- **箱体 FIR 的 C++ 内核、帧同步整步跳过、`renderBlock` 快速路径**（2026-12-11）：
+  - FIR 内核（`JitConfig::doLoopMacKernel`，`KemperCoreConfig::jitMacKernel` 默认开，`KERNAMP_MACKERNEL=0 / 1` 覆盖）：`doLoopBodyInRegisters`
+    遇到操作码 $f0d0d2（`mac y0,x0,a x:(r0)-,x0 y:(r6)+,y0`）时，整个循环交给 C++ 的 `callDspFirMacLoop`：用 int64 精确累加，
+    56 位溢出时、非线性寻址（m0 / m6 ≠ $ffffff）或其他它不认的情况返回 0，照旧走 `repLoopLC`。单元测试 `doLoopMacKernelEquivalence`（开 / 关全部状态相同，15 种情况）。
+  - JIT 的帧同步自旋跳过（`skipToFrameSync`）快进到外设事件本身，不再少一步（`DSP::setFrameSyncSkipFullStep`，`KemperCoreConfig::jitSkipFullStep`
+    默认开，`KERNAMP_SKIPFULL=0 / 1` 覆盖），和 2026-11-20 解释器侧的 SPINSKIP 改动相同：每帧少约 1.8 次循环。
+  - `renderBlock` 快速路径：稳定状态（JIT 已启用、没有调试范围 / PC 统计 / rig 注入 / post-exec 钩子 / SPINSKIP2、spinSkip 至多一项）时，
+    循环里每次都要判断的不变量提到循环外；其余情况走原来的通用循环（`KERNAMP_NOFASTLOOP=1` 强制通用循环，用于对比）。
+  - 验证（M1 Max，14.2.2 MK2，`dsp_bench` 10 s、块 512、3 次取最好；6505 #2、Value Crunch #1、Sold S+L+O crunch、High Watt crunchy）：每一步之后
+    out.raw 的 MD5 都与改动前**逐位相同**；实时倍数 5.41 / 4.77 / 5.34 / 5.26 → 7.01 / 6.23 / 6.97 / 6.82（约 +30%）。`dsp56kTestRunner` 在 Linux x86_64 通过，CI 两个平台都跑了。
+  - 测过、没有收益、已撤回（不在本次提交里）：`renderBlock` 里再跳过帧同步等待的 TFS 置位那一半（P:$891；JIT 自己的跳过已经停在事件上）；
+    `isInterruptMasked` 里 IPR 字段改用查表（在噪声内）。
+  - 测量工具：`dsp_bench` 打印每帧循环次数，`KERNAMP_PCHIST=1` 统计每次循环结束时的 PC，`KERNAMP_DISASM=<lo>-<hi>` 反汇编热点附近；
+    `-DKERNAMP_PERIPH_STATS` 构建统计下一个外设事件由谁决定、帧同步跳过的情况（只用于测量构建）。计时只算预热和音色加载之后的部分。
+    剖析（6505 #2，加载后）：每帧约 78 次循环，其中 24 次停在 P:$893 帧同步自旋（每个外设事件 / 中断一次），每帧 16 个外设事件（8 个 ESAI slot、8 个定时器）；
+    快速路径之后 FIR 内核约 8%，ESAI 时钟 / execTX / execRX 约 10%，中断分派约 5%，其余是 JIT 代码。
 - **MIDI CC / NRPN**（2026-11-20，所有者要求，依据所有者提供的《KEMPER PROFILER MIDI Parameter Documentation 14.2》）：音频线程 `ProcessMidiMsg` 把 CC 放进
   SPSC 环，UI 线程 `OnIdle` → `KernAmp::HandleMidiCC` → `RackEngine::HandleMidiCC`，和面板按键 / 旋钮走同一套模型写入（灯、LCD 弹出、UNDO、STORE 都跟着）。
   所有 MIDI 通道都收（真机默认 OMNI）。已做：16（A–REV 全部开关：有开着的就全关并记下，再按恢复那些）、17–20 / 22 / 24（模块 `[EnableParam]`，单元第 3 位，
@@ -208,7 +224,7 @@ Kemper Profiler 自己的 DSP 固件来出声，并封装为 VST3 插件。不�
   （空转指令先在事件前多读一次状态寄存器，什么都不会变，下一次 exec 才跑外设）；P:$893 占全部返回的 35%（每帧约 87 次返回，其中约 30 次在这里）。
   现在快进 `step`：外设先跑，空转指令在事件之后读状态，指令计数和以前相同（那一次读由快进计数）。验证：4 个音色与改前逐位相同；Crunch（14.2.1）
   **不做 SPINSKIP 的解释器** = 新 JIT = 新解释器 = 旧 JIT，8 个 slot 全同；`multi_e2e`、`rack_e2e`（183 项）通过。arm64 7.2 → 7.3–7.9 倍实时。
-  JIT 自己的 `skipToFrameSync`（jitops_jmp.cpp）仍是 step-1，没动。SPINSKIP2（8.0.6 用）也没动。
+  JIT 自己的 `skipToFrameSync`（jitops_jmp.cpp）仍是 step-1，没动。（**已被上面 2026-12-11 的“帧同步整步跳过”取代**。）SPINSKIP2（8.0.6 用）也没动。
 - **输出提前（`KemperCoreConfig::outputLookahead`，2026-11-19，默认 0 = 关，为以后的 "Live 模式" 准备，插件还没用）**：
   输入 → 主输出的固件内部延迟是 193 帧（4.38 ms）。固件的 ESAI 发送中断（P:$38/$39 快速中断，`movep y:(r7)+,x:M_TX2` /
   `movep x:M_RX0,y:(r7)+`）在 Y:$39000 的环上走（m7 = $BFF，每帧 16 字 = 8 个 slot 的 TX / RX 字对，192 帧 = 3 个 64 帧块），
@@ -1390,3 +1406,11 @@ imported performance (`loadPerformance`), not just highlight its row.
   不看音色的 `Patch/MorphSwitchMode`；CC 50–54 的 0 也能换槽 / 音色。默认 Momentary，行为不变。其它 CC（16–35、75–78 等）不受影响。踏板其实是瞬时式却选 Latching 时，一按一放会翻转两次。
 - 检查：`RackEngine.cpp`、`KernAmpConfig.cpp`、`rack_e2e.cpp` `-fsyntax-only` 通过；小 harness（`RackEngine` + 真实固件目录和音色，不跑 DSP）发 127 / 0 / 127 / 0：Momentary 时 On / 无 / Off / 无，Latching 时 On / Off / On / Off，CC 80 和 CC 50 都一样；
   config 写入读出往返。`rack_e2e` 加了一条检查但**没跑**。**没有**：编译 `KernAmp.cpp`（菜单）、在 App / 宿主里点过、接真实 MeloAudio 踏板。
+
+## 2026-12-22 合入上游 HYP0x08/KernAmp PR #3（PVonBan，引擎加速，所有者给了上游 zip）
+
+- **改了什么**：从所有者给的 `KernAmp-master` zip 整文件复制 10 个代码文件（`core/KemperCore.{cpp,h}`、`dsp56kEmu` 的 `dsp.h` / `jitconfig.h` / `jitops.{cpp,h}` / `jitops_jmp.cpp` / `peripherals.cpp` / `unittests.{cpp,h}`、`tests/dsp_bench.cpp`）。
+  复制前这些文件与上游的差异只有该 PR 的内容，本仓库自初始提交后没改过它们。说明见上面“箱体 FIR 的 C++ 内核、帧同步整步跳过、`renderBlock` 快速路径”（原文来自上游，其中的数字是上游在 M1 Max 上测的）。
+- **本仓库的检查**（Linux x86_64，g++，所有者的 14.2.2 kaos.bin）：`dsp56kTestRunner` 全部通过；`dsp_bench` 10 s × 5 个出厂音色（6505 #2、Sold S+L+O crunch、High Watt crunchy、SLO100 Rock、High Watt Clean）新旧主输出**逐字节相同**；
+  `rack_e2e`（合成拨弦输入）新旧逐条结果一致，都是 241 通过 / 7 失败（失败项改前就有，推测和合成输入 / 所选音色有关，没细查）。
+- **没确认**：速度提升。本机是共享虚拟机，同一构建多次在 1.9–3.7 倍实时之间跳，测不出差别。arm64 上的行为和速度靠 CI 的单元测试和所有者实际使用；插件本身没编译、没听。
