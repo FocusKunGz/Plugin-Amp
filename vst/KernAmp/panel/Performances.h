@@ -27,6 +27,10 @@ struct PerfSlot {
 struct Performance {
   std::string name, author, source;   // source: "factory", the overlay folder, or the .kipf file path
   int bankId = 0;                     // PerfBank id 1..125 (Rig Manager's performance id); 0 = a .kipf file
+  std::string date, comment;
+  std::array<bool, 5> slotOn{{true, true, true, true, true}};   // the slots' on / off switches
+  bool tempoOn = false;
+  int tempo = 0;                      // 1/64 bpm; 0 = none stored
   std::array<PerfSlot, 5> slots;
 };
 
