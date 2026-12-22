@@ -147,7 +147,22 @@ jobs:
       # it needs the runner's desktop and its permission to send key events.
       - name: Rig Exchange page in the app
         continue-on-error: true
-        run: python3 vst/KernAmp/tests/uitest/exchange_test.py "$APP_BUNDLE"
+        run: python3 vst/KernAmp/tests/uitest/exchange_test.py "$APP_BUNDLE" "$RUNNER_TEMP/test.png"
+
+      # TEMPORARY, removed before this is merged: what the page looks like in the app, readable from the log.
+      - name: (temporary) screenshots
+        continue-on-error: true
+        run: |
+          printf 'rigmgr\nwait 1000\nclick 100 103\nwait 90000\n' > "$RUNNER_TEMP/script.txt"
+          KERNAMP_UITEST="$RUNNER_TEMP/script.txt" "$APP_BUNDLE/Contents/MacOS/KernAmp" --no-io &
+          app=$!
+          sleep 25
+          screencapture -x "$RUNNER_TEMP/site.png"
+          kill $app
+          for n in test site; do
+            sips -s format jpeg -s formatOptions 60 -Z 1500 "$RUNNER_TEMP/$n.png" --out "$RUNNER_TEMP/$n.jpg"
+            echo "JPEG $n $(base64 -i "$RUNNER_TEMP/$n.jpg" | tr -d '\n')"
+          done
 
       # Apple's own validator, the one Logic Pro runs on every new Audio Unit. Informational: a failure is a warning, not
       # a red build, because auval on a hosted runner (no audio hardware, no user session) can fail for reasons that
