@@ -505,7 +505,7 @@ void KernAmp::ShowSettingsMenu(IControl* caller)
   mSettingsMenu.AddItem(new Item("Input 2 (R)", sel == 1 ? Item::kChecked : Item::kNoFlags, 201));
   const bool latch = mConfig.latchPedal == "1";
   mSettingsMenu.AddSeparator();
-  mSettingsMenu.AddItem(new Item("MIDI pedal: Morph / slot switches", Item::kTitle, -1));
+  mSettingsMenu.AddItem(new Item("MIDI pedal: Morph / slots / buttons I-IIII", Item::kTitle, -1));
   mSettingsMenu.AddItem(new Item("Momentary (127 press, 0 release)", latch ? Item::kNoFlags : Item::kChecked, 400));
   mSettingsMenu.AddItem(new Item("Latching (127 / 0 on alternate presses)", latch ? Item::kChecked : Item::kNoFlags, 401));
 #if defined(APP_API)

@@ -38,7 +38,8 @@ struct Config {
     // that channel. inputChannel: "1" / "2" = which plug-in input is the guitar (the other one stays the Return).
     std::string midiChannel = "0";
     std::string inputChannel = "1";
-    // "1" = the MIDI pedal's switches latch (127 on one press, 0 on the next): each message is a press (morph, slots)
+    // "1" = the MIDI pedal's switches latch (127 on one press, 0 on the next): each message is a press (morph, slots,
+    // effect buttons I-IIII)
     std::string latchPedal = "0";
 };
 

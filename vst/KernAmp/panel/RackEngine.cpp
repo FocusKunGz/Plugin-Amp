@@ -1931,7 +1931,7 @@ bool RackEngine::HandleMidiCC(int cc, int v) {
       else tap();
       return true;
     }
-    case 75: case 76: case 77: case 78: effectButton(cc - 75, v != 0); return true;   // effect buttons I-IIII
+    case 75: case 76: case 77: case 78: effectButton(cc - 75, v != 0, m_latchPedal); return true;   // effect buttons I-IIII
     case 33: case 34: case 35: {   // rotary speed / delay infinity / delay + reverb freeze, across the modules
       for (int slot = 1; slot <= 8; ++slot) {
         const int base = ccSlotBase(slot);
@@ -2319,10 +2319,10 @@ void RackEngine::perfPreselectStep(int dir) {
   ShowKnobValue("Performance " + std::to_string(m_ccPerfPreselect + 1), Performances().at((size_t)m_ccPerfPreselect).name);
 }
 
-void RackEngine::effectButton(int i, bool press) {
+void RackEngine::effectButton(int i, bool press, bool latch) {
   static const char* const kRoman[4] = {"I", "II", "III", "IIII"};
   if (i < 0 || i >= 4) return;
-  if (!press && !m_fxBtnHeld[i]) {   // a lone 0 (a floorboard that sends one event per press): press and release
+  if (!press && !m_fxBtnHeld[i] && !latch) {   // a lone 0 (a floorboard that sends one event per press): press and release
     effectButton(i, true);
   }
   m_fxBtnHeld[i] = press;
@@ -2351,23 +2351,27 @@ void RackEngine::effectButton(int i, bool press) {
     return false;
   };
   if (source >= 0 && m_panel.Value(source, 0) != 0) {   // assigned in the rig
+    int flip = -1;   // invert the Toggle targets? The first one decides
     for (int t = 1; t <= 4; ++t) {
       const int type = m_panel.Value(fxParam(i, "Type", t), 1), mod = m_panel.Value(fxParam(i, "Modifier", t), 1);
       const int n = m_panel.Value(fxParam(i, "NRPN", t), 0);
       if (type == 0 || n <= 0 || n >= 16384) continue;
       int val;
       if (mod == 0) val = press ? 1 : 0;                  // Thru: follows the key
-      else if (press) val = m_panel.Value(n, 0) ? 0 : 1;  // Toggle: each press inverts
-      else continue;
+      else if (press || latch) {                          // Toggle: each press inverts (latch: unless the first is there already)
+        const int cur = m_panel.Value(n, 0) ? 1 : 0;
+        if (flip < 0) flip = latch ? cur != press : 1;
+        val = cur ^ flip;
+      } else continue;
       if (isControl(n)) m_panel.SetGlobal(n, val);
       else m_panel.SetValue(n, val);
       what += (what.empty() ? "" : ", ") + targetName(n) + (val ? " On" : " Off");
     }
-  } else if (press) {   // nothing assigned: module A..D on / off
+  } else if (press || latch) {   // nothing assigned: module A..D on / off
     const int st = i + 1, base = ccSlotBase(st), en = nrpn(ccStomp(st, "[EnableParam]").c_str());
     if (base < 0 || en < 0 || m_panel.Value(base, 0) == 0) what = std::string(kCcModuleName[st]) + " empty";
     else {
-      const bool on = m_panel.Value(en, 0) == 0;
+      const bool on = latch ? press : m_panel.Value(en, 0) == 0;
       m_panel.SetValue(en, on ? 1 : 0);
       what = std::string(kCcModuleName[st]) + (on ? " On" : " Off");
     }
