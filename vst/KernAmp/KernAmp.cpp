@@ -484,10 +484,12 @@ void KernAmp::ApplySettingsFromConfig()
   const int ch = std::atoi(mConfig.midiChannel.c_str());
   mMidiChan.store(ch >= 0 && ch <= 16 ? ch : 0, std::memory_order_relaxed);
   mInputSel.store(mConfig.inputChannel == "2" ? 1 : 0, std::memory_order_relaxed);
+  mRack.SetLatchPedal(mConfig.latchPedal == "1");
 }
 
 // Settings... menu. One flat list (a popup's sub-menus report their choice differently on each platform): item tags
-// 100 + n = MIDI channel n (0 = omni), 200 / 201 = input 1 / 2 is the guitar, 300 = audio / MIDI devices (standalone).
+// 100 + n = MIDI channel n (0 = omni), 200 / 201 = input 1 / 2 is the guitar, 400 / 401 = MIDI pedal momentary / latching,
+// 300 = audio / MIDI devices (standalone).
 void KernAmp::ShowSettingsMenu(IControl* caller)
 {
   using Item = IPopupMenu::Item;
@@ -501,6 +503,11 @@ void KernAmp::ShowSettingsMenu(IControl* caller)
   mSettingsMenu.AddItem(new Item("Guitar input", Item::kTitle, -1));
   mSettingsMenu.AddItem(new Item("Input 1 (L)", sel == 0 ? Item::kChecked : Item::kNoFlags, 200));
   mSettingsMenu.AddItem(new Item("Input 2 (R)", sel == 1 ? Item::kChecked : Item::kNoFlags, 201));
+  const bool latch = mConfig.latchPedal == "1";
+  mSettingsMenu.AddSeparator();
+  mSettingsMenu.AddItem(new Item("MIDI pedal: Morph / slot switches", Item::kTitle, -1));
+  mSettingsMenu.AddItem(new Item("Momentary (127 press, 0 release)", latch ? Item::kNoFlags : Item::kChecked, 400));
+  mSettingsMenu.AddItem(new Item("Latching (127 / 0 on alternate presses)", latch ? Item::kChecked : Item::kNoFlags, 401));
 #if defined(APP_API)
   mSettingsMenu.AddSeparator();
   mSettingsMenu.AddItem(new Item("Audio / MIDI devices...", Item::kNoFlags, 300));
@@ -511,6 +518,7 @@ void KernAmp::ShowSettingsMenu(IControl* caller)
     const int tag = it->GetTag();
     if (tag >= 100 && tag <= 116) mConfig.midiChannel = std::to_string(tag - 100);
     else if (tag == 200 || tag == 201) mConfig.inputChannel = tag == 200 ? "1" : "2";
+    else if (tag == 400 || tag == 401) mConfig.latchPedal = tag == 401 ? "1" : "0";
 #if defined(APP_API)
     else if (tag == 300)
     {

@@ -176,6 +176,8 @@ bool LoadConfig(Config& cfg)
     if (found) { const int n = std::atoi(v.c_str()); if (n >= 0 && n <= 16) cfg.midiChannel = std::to_string(n); }
     v = FindStringField(json, "inputChannel", found);
     if (found && (v == "1" || v == "2")) cfg.inputChannel = v;
+    v = FindStringField(json, "latchPedal", found);
+    if (found && (v == "0" || v == "1")) cfg.latchPedal = v;
     return true;
 }
 
@@ -197,7 +199,8 @@ bool SaveConfig(const Config& cfg)
       << "  \"uiScale\": \"" << JsonEscape(cfg.uiScale) << "\",\n"
       << "  \"pedalLinks\": \"" << JsonEscape(cfg.pedalLinks) << "\",\n"
       << "  \"midiChannel\": \"" << JsonEscape(cfg.midiChannel) << "\",\n"
-      << "  \"inputChannel\": \"" << JsonEscape(cfg.inputChannel) << "\"\n"
+      << "  \"inputChannel\": \"" << JsonEscape(cfg.inputChannel) << "\",\n"
+      << "  \"latchPedal\": \"" << JsonEscape(cfg.latchPedal) << "\"\n"
       << "}\n";
     return f.good();
 }

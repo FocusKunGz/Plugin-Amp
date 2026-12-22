@@ -1382,6 +1382,17 @@ int main(int argc, char** argv) {
       const std::string f = L.popupValue;
       check(a == "On" && b == "Off" && c == "On" && d == "x" && f == "Off", "CC 80: momentary follows press / release, latching toggles per press",
             a + " " + b + " / " + c + " " + d + " " + f);
+      e.SetLatchPedal(true);   // a latching pedal sends 127 and 0 on alternate presses: each one flips the morph
+      e.HandleMidiCC(80, 127);
+      const std::string l1 = L.popupValue;
+      e.HandleMidiCC(80, 0);
+      const std::string l2 = L.popupValue;
+      e.HandleMidiCC(80, 127);
+      const std::string l3 = L.popupValue;
+      e.HandleMidiCC(80, 0);
+      e.SetLatchPedal(false);
+      check(l1 == "On" && l2 == "Off" && l3 == "On" && L.popupValue == "Off", "CC 80 from a latching pedal: every message toggles",
+            l1 + " " + l2 + " " + l3 + " " + L.popupValue);
       const auto list = e.BrowseList();
       const auto it = std::find(list.begin(), list.end(), e.Settings().rigPath);
       if (it != list.end() && e.Mode() == 2) {

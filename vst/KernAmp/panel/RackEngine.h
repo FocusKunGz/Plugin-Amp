@@ -293,6 +293,8 @@ class RackEngine {
   // tempo edited by hand. TAP then only moves the beat; with the transport running the TAP key flashes on
   // the host's beats. Not a rig edit, not undoable.
   void SetFollowHostTempo(bool on) { m_followHost.store(on, std::memory_order_relaxed); }
+  // A pedal whose switch latches (one message per press, 127 and 0 in turn): every CC 80 / 50-54 message is a press
+  void SetLatchPedal(bool on) { m_latchPedal = on; }   // UI thread
   void SetSoftTap(bool on) { m_softTap.store(on, std::memory_order_relaxed); }   // TAP measured by tap() instead of the DSP
   bool FollowsHostTempo() const { return m_followHost.load(std::memory_order_relaxed); }
   bool HostTempoActive() const;                     // following, and the host gives a tempo
@@ -440,6 +442,7 @@ class RackEngine {
   // On = momentary (held = morph sound), Off = each press toggles.
   void morphButton(bool press);
   void startMorphRamp(int to);
+  bool m_latchPedal = false;
   bool m_ccSlotMorphHeld = false;   // a CC 50-54 press that was the morph button: its 0 is the release
   // CC 48 / 49 value 1 in performance mode: one step, then (held) scrolling until the 0 (inferred timing)
   struct PerfScroll { bool on = false; int dir = 0; std::chrono::steady_clock::time_point next; } m_perfScroll;

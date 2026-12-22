@@ -1382,3 +1382,11 @@ imported performance (`loadPerformance`), not just highlight its row.
 
 - 原因：`RigManagerView::chooseProfile` 用 `m_profMenu.AddItem(名字, 序号)`，iPlug2 里第二个参数是**插入位置**，不是 tag，所以每项 tag 都是 -1，回调里 `it->GetTag() < 0` 直接返回，`SwapProfile` 从没被调用。改成 `new IPopupMenu::Item(名字, kNoFlags, 序号)`（和 `chooseEffect` 一样）。
 - 检查：对照 iPlug2 固定版本 `IGraphicsPopupMenu.h`（`AddItem(const char*, int index, flags)`、`Item(str, flags, tag)`）读出。**没编译、没在 App 里点过**；`SwapProfile` 本身（blob 替换、Preview 播放）只在 2026-12-19 用 harness 验证过 Kipr 部分，没听过声音。若换了仍无变化，下一个嫌疑是 rig 没有 0x31/0x11 blob（旧格式 0x10/0x20 的 rig 会静默返回 false）。
+
+## 2026-12-22 Settings... 菜单：MIDI 踏板开关类型 Momentary / Latching（所有者：MeloAudio MIDI 踏板的 Morph 要按两次才生效）
+
+- 原因（推断，没看过所有者踏板实际发的消息）：踏板开关若是锁存式，一次按下发 127、下一次发 0；CC 80（以及当前槽 / 音色上的 CC 50–54）把 0 当作"松开"，Morph 切换模式下忽略，所以每隔一次按下没反应。
+- 改动：`KernAmpConfig::latchPedal`（"0" 默认 / "1"，所有实例共用），Settings... 菜单新增两项（tag 400 / 401），`RackEngine::SetLatchPedal`。Latching 时 CC 80 和 CC 50–54 的每条消息（包括 0）都算一次按下，Morph 每次翻转，
+  不看音色的 `Patch/MorphSwitchMode`；CC 50–54 的 0 也能换槽 / 音色。默认 Momentary，行为不变。其它 CC（16–35、75–78 等）不受影响。踏板其实是瞬时式却选 Latching 时，一按一放会翻转两次。
+- 检查：`RackEngine.cpp`、`KernAmpConfig.cpp`、`rack_e2e.cpp` `-fsyntax-only` 通过；小 harness（`RackEngine` + 真实固件目录和音色，不跑 DSP）发 127 / 0 / 127 / 0：Momentary 时 On / 无 / Off / 无，Latching 时 On / Off / On / Off，CC 80 和 CC 50 都一样；
+  config 写入读出往返。`rack_e2e` 加了一条检查但**没跑**。**没有**：编译 `KernAmp.cpp`（菜单）、在 App / 宿主里点过、接真实 MeloAudio 踏板。
