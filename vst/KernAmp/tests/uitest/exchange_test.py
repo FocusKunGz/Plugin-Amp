@@ -3,8 +3,8 @@
 
   exchange_test.py <KernAmp.app> [screenshot.png]
 
-No firmware or rigs needed. The UI test driver (README.md) opens the page, which downloads made-up rigs in three ways; they
-have to arrive in the rig folder. Real mouse and key events then type and paste into its password field and, after the driver
+No firmware or rigs needed. The UI test driver (README.md) opens the page, which downloads made-up rigs in three ways, two of
+them at the same time; they have to arrive in the rig folder. Real mouse and key events then type and paste into its password field and, after the driver
 has hidden, shown, closed and reopened the page, press Cmd+Q (without the permission to send events: skipped). Runs a copy of
 the app that may load the page over plain http, with its own config.json.
 """
@@ -45,7 +45,7 @@ PAGE = b"""<!doctype html><title>test</title>
 <input id=p type=password placeholder="test page" style="position:fixed;inset:0;width:100%;height:100%;font-size:60px">
 <script>
 p.oninput = () => fetch('/typed?' + p.value);
-['/a', '/Rigs.zip', '/c'].forEach((file, i) => setTimeout(() => location = file, 1000 + 2000 * i));
+[['/a', 1000], ['/Rigs.zip', 1500], ['/c', 4000]].forEach(([file, ms]) => setTimeout(() => location = file, ms));
 </script>"""
 
 
@@ -58,7 +58,7 @@ zipped = io.BytesIO()
 with zipfile.ZipFile(zipped, "w", zipfile.ZIP_DEFLATED) as z:
     z.writestr("Folder/In Zip.kipr", rig(2))
 RIGS = {"Attachment.kipr": rig(1), "In Zip.kipr": rig(2), "Text.kipr": rig(3)}
-FILES = {"/a": ("application/octet-stream", "Attachment.kipr", rig(1)),
+FILES = {"/a": ("application/x-kipr", "Attachment.kipr", rig(1)),          # slow: the next one starts and ends before it
          "/Rigs.zip": ("application/zip", None, zipped.getvalue()),        # no Content-Disposition: a type the view cannot show
          "/c": ("text/plain", "Text.kipr", rig(3))}                        # a type it could show, sent as an attachment
 typed = []
@@ -75,7 +75,9 @@ class Site(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Disposition", f'attachment; filename="{name}"')
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        self.wfile.write(body[:9])
+        time.sleep(1.5 if self.path == "/a" else 0)
+        self.wfile.write(body[9:])
 
     def log_message(self, *args):
         pass

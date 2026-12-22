@@ -14,9 +14,9 @@ KernAmp is an independent project. It is not affiliated with or endorsed by Kemp
 You need your own firmware
 --------------------------
 
-This package contains no Kemper firmware, DSP program, rigs or audio, and KernAmp downloads none by itself. You need the
-update file (kaos.bin) of Profiler OS 14.2.1 or 14.2.2, from an official Profiler OS update package. Other OS
-versions are not expected to work.
+This package contains no Kemper firmware, DSP program, rigs or audio, and KernAmp downloads none by itself. You
+need the update file (kaos.bin) of Profiler OS 14.2.1 or 14.2.2, from an official Profiler OS update package.
+Other OS versions are not expected to work.
 
 The first time you open KernAmp, click "Import kaos.bin..." and choose that file. KernAmp unpacks it into its
 settings folder, takes the DSP program and the panel resources from it and exports the factory rigs. After a

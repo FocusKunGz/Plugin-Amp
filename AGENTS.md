@@ -605,7 +605,7 @@ Finish 全部走通（插件内部 Send→Return 回路）。RM 编辑器里改�
 - 每次打包都出 **macOS（universal，arm64 + x86_64）和 Windows x64 两个版本，各一个 zip**。
 - **GitHub Actions**（2026-12-07，`.github/workflows/build.yml`）：push 到 `master` / `ci/**` 和对 `master` 的 PR 时，
   先检查生成的工程里没有 fast-math 选项（见"构建"一节），再构建两个平台，跑三个不需要固件的测试（`dsp56kTestRunner`：macOS 上 arm64 和 Rosetta 下的 x86_64，Windows 上 x64；
-  `resampler_test`；`rm_net_test`），各打一个 zip，作为 Actions artifact 保留 30 天：
+  `resampler_test`；`rm_net_test`；macOS 另外在构建好的 App 里跑 `tests/uitest/exchange_test.py`，只是信息），各打一个 zip，作为 Actions artifact 保留 30 天：
   `KernAmp-<版本>[-<短 sha>]-macOS-universal.zip`（KernAmp.vst3 + KernAmp.app + README.txt + LICENSE.txt）、
   `KernAmp-<版本>[-<短 sha>]-Windows-x64.zip`（KernAmp.vst3 + README.txt + LICENSE.txt）。推 tag `vX.Y.Z` 时再建 GitHub
   Release（两个 zip + SHA256SUMS.txt；`vX.Y.Z-后缀` 是预发布；同一个 tag 重跑时只替换文件）。需要固件的端到端测试不在 CI 里。
@@ -1252,14 +1252,14 @@ imported performance (`loadPerformance`), not just highlight its row.
 
 ## 2026-12-17 Rig Manager 改成真机样子，打开时窗口变高（所有者：像截图里的 Kemper Rig Manager；不用跟 rack 一样大，打开就放大，关掉回到 rack）
 
-- **窗口**（`KernAmp::SetRigMgrLayout`，`kRigMgrDesignH = 780`）：打开 Rig Manager 时设计高度 440 → 780（宽度仍 1400，缩放保持；放不进屏幕时按 `GetScaleForScreen` 缩小），底栏 11 个控件（按 tag 列表）整体下移 `dy`，
+- **窗口**（`KernAmp::SetRigMgrLayout`，`kRigMgrDesignH = 780`）：打开 Rig Manager 时设计高度 440 → 780（宽度仍 1400，缩放保持；放不进屏幕时按 `GetScaleForScreen` 缩小——**macOS 上它恒为 1，见文末“Rig Manager 里的 Rig Exchange”最后一条**），底栏 11 个控件（按 tag 列表）整体下移 `dy`，
   Rig Manager 的矩形改成 1400 × (780 − 48)，RackPanel `Hide(true)`；关闭（× / Esc / 再按底栏 "Rig Manager" / 打开 DSP Info）则全部还原，缩放回到打开前的值（`mScaleBeforeRigMgr`；中途用 Size 菜单选过大小则用 `UiScale()`）。
   `mDesignH` 取代了 `ConstrainEditorResize` / `OnParentWindowResize` / Size 菜单 / `scale` 测试命令里的 `PLUG_HEIGHT`；`mMakeGraphicsFunc` 每次新建编辑器窗口都复位成 rack 尺寸。`config.h` 的 `PLUG_MAX_HEIGHT` 改为 780 × 2。
 - **外观**（`panel/RigManagerView.{h,cpp}` 重写，对着所有者给的 Rig Manager 截图）：标题栏（"Rigs (Local Library)" / "Performances (Local Library)"，右上 ×）；左边源列表（All Rigs > Local Library > 固件的筛选项（原来的筛选 chips），
   All Performances > Local Library，带数量，底部 Import Folder... / Import Performance... 两个按钮；原来的 Rigs / Performances 标签页改成点这里切换）；中间表格（Name / Date / Author / Gain（10 格小柱）/ Favorite（星）/ Amp Name，点列头排序，已加载的行是绿色）+ 右上搜索框；
   右边详情（选中的 rig：Name / Author / Instrument / Date / Favorite / File，Amp：Name / Gain；演出：名称、位置、5 个槽——**演出部分已被文末 2026-12-22 “Performances 页” 一节取代**）；下面是已加载 rig 的效果链（Rig / Input / Stomp A–D / Amp / X / Mod / Delay / Reverb / Output，颜色取模块 LED，关着的划斜线），
   最下面状态栏：文件夹或最近一次操作的结果、当前 rig 名、**Duplicate**（= STORE 的 Store New Rig）、**Save**（= Replace）。双击改名、搜索、滚轮、上下键、导入、点一行加载这些功能保持原样。
-- **没有的东西**（RigInfo 里没有数据，没有伪造）：Cabinet 列 / 详情里的 Cabinet 段、Rig Exchange、Rig Packs、MyProfiler、Send to Profiler、效果链下面的旋钮面板、Rating。效果链只是显示，点它不会打开页面。
+- **没有的东西**（RigInfo 里没有数据，没有伪造）：Cabinet 列 / 详情里的 Cabinet 段、Rig Exchange（**2026-12-22 已加，见文末“Rig Manager 里的 Rig Exchange”**）、Rig Packs、MyProfiler、Send to Profiler、效果链下面的旋钮面板、Rating。效果链只是显示，点它不会打开页面。
 - **检查了什么**：`RigManagerView.cpp` 用 iPlug2 固定版本（5c2df9d）的头文件 `g++ -fsyntax-only` 通过（Linux 上要加 `-include cmath` 和 `namespace std { using ::fmodf; }` 才能过 iPlug2 自己的头）。
   `KernAmp.cpp` / `KernAmp.h` **没有编译**（Linux 上过不了 IPlugTimer 的平台检查）：只核对了用到的 iPlug2 接口都存在（`IRECT::GetTranslated`、`IControl::GetRECT`、`SetTargetAndDrawRECTs`、`IGraphics::GetDrawScale`）。
   **没有**：完整构建、看过实际画面（坐标、字号、颜色都是按截图估的，可能要微调）、在宿主里测窗口放大 / 缩回（VST3 宿主是否接受高度变化、REAPER / Logic 里窗口是否跟着变、`EditorResizeFromUI` 的实际表现）、旧界面测试脚本（`tests/uitest/*.txt` 里点 Rig Manager 的坐标已经变了，没改）。
@@ -1442,3 +1442,26 @@ imported performance (`loadPerformance`), not just highlight its row.
 - **检查**：`rack_e2e` 加了两条（没分配的 I：127 / 0 / 127 / 0 → A 开 / 关 / 开 / 关，底栏单击仍只翻转一次；分配的 II：DLY Toggle + DLY Freeze Thru + REV Toggle（相反状态），第一条消息是 0）：改前的引擎上这两条失败（`0011 0`、`100 011 001 110 100`），改后通过；
   其余逐条结果相同（243 通过 / 7 失败，失败的 7 项和改前一样）。`EffectButtonsView.cpp` 用真实 iPlug2 头文件 `-fsyntax-only` 通过。
 - **没验证**：`KernAmp.cpp`（只改了菜单标题的字符串）没编译；没在 App / 宿主里点过，没接真实踏板。
+
+## 2026-12-22 Rig Manager 里的 Rig Exchange（所有者：“https://www.kemper-amps.com/rig/exchange 能放进来吗”）
+
+- **做了什么**（`panel/RigManagerView`，取代 2026-12-17 “没有的东西”里的 Rig Exchange）：左边源列表多一项 **Rig Exchange**（`m_tab == 2`）：在表格 + 详情的位置（1150 × 582）显示 Kemper 自己的网页（`ExchangeWeb`，iPlug2 的 `IWebViewControl`
+  = WKWebView；第一次点开时才创建，之后只隐藏 / 显示，再点一次回到列表）。搜索、排序、登录都是网页自己的，插件不碰账号。在页面上按 Download：文件先进一个临时目录，是 .zip 就解开（WDL 自带的 minizip / zlib，包里的目录名丢掉），
+  `RackEngine::ImportRigFolder` 拷进当前音色文件夹（同名同内容不重复拷；新的 `ImportResult::last` = 最后拷进 / 已经在那里的那个），删掉临时目录，`SelectRig` 播放，状态栏写结果（“not a rig: <文件名>” = 下载到的文件里没有音色）。
+- **平台**：只有 macOS（`KERNAMP_RIG_EXCHANGE`，`CMakeLists.txt` 的 `if(APPLE)`），下载要 macOS 11.3 以上（WKDownload）；Windows 没接 WebView2，点它打开浏览器。`IPlugWebView_mac.mm` 直接编进 app / vst3 / au 三个目标，不用 iPlug2 的
+  `Extras::WebView` 对象库：那样 ObjC 类名没有每个目标自己的前缀，同一个宿主里和别的 iPlug2 插件会重名。Cookie 在系统默认的 WKWebsiteDataStore 里，按宿主 App 分开：独立 App 和每个 DAW 各登录一次。
+- **iPlug2 补丁** `vst/patches/iplug2-webview-site.patch`（iPlug2 的网页视图是给插件自己的 HTML 界面用的）：(1) 去掉注入的 keydown / keyup 脚本，它们取消 `<input type="text">` 以外的所有按键，密码框打不了字；(2) 页面有焦点时 Cmd+C / V / X / A
+  作用在页面上（独立 App 没有 Edit 菜单）；(3) 和浏览器一样判断下载：`Content-Disposition: attachment` 或视图显示不了的类型；
+  (4) 每个下载记自己的目标路径：原来所有下载共用一个变量，两个同时进行时（例如双击 Download）后完成的那个拿到空指针，会崩溃。
+- **网站的事实**（2026-12-22 实际看过）：robots.txt 不禁止任何路径；表格由 POST `/rig/exchange/load` 载入；没登录时 Download 弹出页内登录框，直接请求 `/rig/download/<id>` 会转到登录页；没有新窗口。**没有账号，没见过登录后下载到的文件**（类型、文件名），
+  所以 .kipr / .krig 和 .zip 都支持。登录后的链接如果开新窗口，iPlug2 会交给系统浏览器，那时要改 `IPlugWKWebViewUIDelegate.mm`。
+- **检查**：
+  - Mac 真机（GitHub 的 macos-26 arm64 runner，构建出来的 App，`tests/uitest/exchange_test.py`：自带的测试网页 + 编造的音色，不需要固件，用真实的鼠标 / 键盘事件）：三种下载（附件、没有 Content-Disposition 的 .zip、text/plain 附件，其中两个同时进行）
+    都进了音色文件夹；密码框里打字和 Cmd+V；隐藏 / 显示 / 关闭 / 重开；页面还开着时 Cmd+Q 正常退出（退出码 0）。macOS 构建每次都跑它（`continue-on-error`，只是信息，看这一步的日志）。
+  - 同一台 Mac 上打开过一次 Kemper 的真实页面并截图：位置、缩放、搜索框和表格都正常（第一次会弹出网站自己的 cookie 选择）。
+  - Linux 上：用一个假的 `IWebViewControl` 编译 `RigManagerView.cpp` + 引擎 + 真实音色，21 项（.kipr、带目录 / `../` / 资源分支的 .zip、重复下载、不是音色的文件、失败、切换标签）；`rack_e2e` 244 通过 / 7 失败（失败的 7 项和改前一样，多出的 1 项是 `ImportResult::last`）；8 个 iPlug2 补丁在固定版本的干净副本上按顺序都能打上。
+- **没验证**：登录后从网站真正下载一个音色（要账号）；在 DAW 里（VST3 / AU）打开这个页面、在里面打字（有的宿主会截走按键，例如空格）；macOS 26 以外的系统；Windows 上的“打开浏览器”（没编译）。
+- **给以后的代理：怎么看到真实界面**。GitHub 的 Mac runner 可以运行 `KernAmp.app/Contents/MacOS/KernAmp --no-io`（不要声卡）+ `KERNAMP_UITEST` 脚本，`screencapture -x` 和 CGEvent 都有权限。Actions 的 artifact 在这里下载不了（blob 域名不通），但 job 日志可以
+  （`gh api repos/<owner>/<repo>/actions/jobs/<id>/logs`）：临时加一步把截图 `sips` 缩小后 `base64` 打进日志，本地解出来看，合并前删掉。
+- **看截图时发现、没改**：独立 App 里打开 Rig Manager，屏幕放不下时窗口右边有一条空白（浅色模式是白的，深色模式几乎看不出）。原因：macOS 上 iPlug2 的 `GetScaleForScreen` 是恒返回 1 的桩（`IGraphics_include_in_plug_hdr.h`），窗口按原宽度要，系统把高度压到屏幕内，
+  `OnParentWindowResize` 再按高度缩小界面，宽度就多出来一截。
