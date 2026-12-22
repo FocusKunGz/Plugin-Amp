@@ -13,7 +13,10 @@
 // laid out like Kemper's Rig Manager: a source tree on the left (All Rigs > Local Library > the filters, All Performances >
 // Local Library, Import buttons), the table in the middle (Name, Date, Author, Gain bars, Favorite, Amp Name; sorted by a click on
 // a header), the details of the selected rig on the right, the loaded rig's effect chain along the bottom and a status line with
-// Duplicate (Store New Rig) and Save (Replace). Only what the plug-in knows is shown: no cabinet name, no Rig Exchange / packs.
+// Duplicate (Store New Rig) and Save (Replace). Only what the plug-in knows is shown: no Rig Exchange / packs.
+// Performances (2026-12-22, owner: "like this, slots on the right"): the table is #, Name, Date, Author, Comment; the right
+// column is Performance Settings (name, author, tempo, comment) and one card per slot (slot name, on / off, Rig Name, Amp,
+// Cabinet). A click on a card plays that slot, a double-click renames it. Settings and on / off are shown, not edited.
 // The chain cells carry the effect's name (Green Scream ...); a click opens that module on the rack panel too and its four
 // soft knobs show under the chain as chicken-head knobs (drag up / down, wheel, double-click = the rig's value), with the
 // page arrows, the on/off switch and the soft-button switches of the page.
@@ -69,6 +72,7 @@ class RigManagerView : public iplug::igraphics::IControl {
   iplug::igraphics::IRECT statusRect() const;
   void refreshRigs();
   void refreshPerfs();
+  int shownPerf();   // the performance of the right column: the one playing in PERFORM mode, else the selected row; -1 = none
   void drawSidebar(iplug::igraphics::IGraphics& g);
   void drawDetails(iplug::igraphics::IGraphics& g);
   void drawChain(iplug::igraphics::IGraphics& g);
@@ -91,7 +95,8 @@ class RigManagerView : public iplug::igraphics::IControl {
   std::string m_drawnRig, m_drawnPending;
   int m_drawnStatus = -1;
   // kind 0 filter, 1 column header, 2 source (value = tab), 3 import folder, 4 import performance, 5 duplicate, 6 save,
-  // 7 chain cell (value = RackButton), 8 page left, 9 page right, 10 on/off, 11 soft button (value = 0..3), 12 soft knob (value = 0..3)
+  // 7 chain cell (value = RackButton), 8 page left, 9 page right, 10 on/off, 11 soft button (value = 0..3), 12 soft knob (value = 0..3),
+  // 19 slot card (value = 0..4)
   struct Hit { iplug::igraphics::IRECT r; int kind, value; };
   std::vector<Hit> m_hits;
   int m_modScroll = 0;                        // first visible row of the open module's knobs

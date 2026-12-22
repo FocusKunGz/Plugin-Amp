@@ -135,6 +135,7 @@ class RackEngine {
     bool favourite = false;
   };
   const RigInfo& Info(const std::string& path) const { return rigInfo(path); }
+  RigInfo InfoOf(const std::vector<uint8_t>& kipr) const;   // the same for a rig held in memory (a performance slot)
 
   // Rig files (the plugin's equivalent of the device's rig pool, a folder of .kipr / .krig):
   // StoreRig writes the loaded rig with every panel edit since it was loaded -- over the file (the

@@ -1096,7 +1096,7 @@ imported performance (`loadPerformance`), not just highlight its row.
 - **显示风格由键 2 决定（不再按 cent 自动切）**：`LcdState::tunerBubble`（默认 true）。true = 照片 2（白色管、斜纹、中间格里的气泡，斜纹随误差移动，气泡随 cent 滑动，
   |cent| < 1 居中；标签实心）；false = 照片 1（两排砖块，准的时候基本不动；标签空心）。**默认值是按所有者的话推测的**：“按下去是图 1，按出来是图 2”→ 默认图 2，按一次图 1。
   要反过来只改 `m_tunerBubble` 的初值。
-- **Rig Manager 改名**（`RigManagerView`，双击 400 ms 内同一格）：Rigs 标签双击 Name 格 = 改 rig 名（`RackEngine::RenameRigFile`：只改文件里的名字标签 1，
+- **Rig Manager 改名**（**2026-12-22：当时这个双击在 macOS 上到不了视图，见文末“Performances 页”一节；槽名现在在右栏的卡片上改**）（`RigManagerView`，双击 400 ms 内同一格）：Rigs 标签双击 Name 格 = 改 rig 名（`RackEngine::RenameRigFile`：只改文件里的名字标签 1，
   旧文件进 `<文件夹>/Trash`，当前加载的 rig 同步 `m_rig` / `m_rigBytes`，`PanelModel::Refresh()`）；Performances 标签双击名字格 = 演出名
   （`RenamePerformanceAt`，字符串 16384），双击 Slot 1..5 格 = 槽名（`RenamePerformanceSlot`，字符串 16385 + 槽）。`RenamePerformance` 改为经 `setPerfString`。
   面板 LCD 上双击改 rig 名（`RackEngine::RenameRig`）对文件 rig 也立即写文件；performance 槽里的 rig 仍是 `SetRigString`，要 STORE。
@@ -1257,7 +1257,7 @@ imported performance (`loadPerformance`), not just highlight its row.
   `mDesignH` 取代了 `ConstrainEditorResize` / `OnParentWindowResize` / Size 菜单 / `scale` 测试命令里的 `PLUG_HEIGHT`；`mMakeGraphicsFunc` 每次新建编辑器窗口都复位成 rack 尺寸。`config.h` 的 `PLUG_MAX_HEIGHT` 改为 780 × 2。
 - **外观**（`panel/RigManagerView.{h,cpp}` 重写，对着所有者给的 Rig Manager 截图）：标题栏（"Rigs (Local Library)" / "Performances (Local Library)"，右上 ×）；左边源列表（All Rigs > Local Library > 固件的筛选项（原来的筛选 chips），
   All Performances > Local Library，带数量，底部 Import Folder... / Import Performance... 两个按钮；原来的 Rigs / Performances 标签页改成点这里切换）；中间表格（Name / Date / Author / Gain（10 格小柱）/ Favorite（星）/ Amp Name，点列头排序，已加载的行是绿色）+ 右上搜索框；
-  右边详情（选中的 rig：Name / Author / Instrument / Date / Favorite / File，Amp：Name / Gain；演出：名称、位置、5 个槽）；下面是已加载 rig 的效果链（Rig / Input / Stomp A–D / Amp / X / Mod / Delay / Reverb / Output，颜色取模块 LED，关着的划斜线），
+  右边详情（选中的 rig：Name / Author / Instrument / Date / Favorite / File，Amp：Name / Gain；演出：名称、位置、5 个槽——**演出部分已被文末 2026-12-22 “Performances 页” 一节取代**）；下面是已加载 rig 的效果链（Rig / Input / Stomp A–D / Amp / X / Mod / Delay / Reverb / Output，颜色取模块 LED，关着的划斜线），
   最下面状态栏：文件夹或最近一次操作的结果、当前 rig 名、**Duplicate**（= STORE 的 Store New Rig）、**Save**（= Replace）。双击改名、搜索、滚轮、上下键、导入、点一行加载这些功能保持原样。
 - **没有的东西**（RigInfo 里没有数据，没有伪造）：Cabinet 列 / 详情里的 Cabinet 段、Rig Exchange、Rig Packs、MyProfiler、Send to Profiler、效果链下面的旋钮面板、Rating。效果链只是显示，点它不会打开页面。
 - **检查了什么**：`RigManagerView.cpp` 用 iPlug2 固定版本（5c2df9d）的头文件 `g++ -fsyntax-only` 通过（Linux 上要加 `-include cmath` 和 `namespace std { using ::fmodf; }` 才能过 iPlug2 自己的头）。
@@ -1414,3 +1414,16 @@ imported performance (`loadPerformance`), not just highlight its row.
 - **本仓库的检查**（Linux x86_64，g++，所有者的 14.2.2 kaos.bin）：`dsp56kTestRunner` 全部通过；`dsp_bench` 10 s × 5 个出厂音色（6505 #2、Sold S+L+O crunch、High Watt crunchy、SLO100 Rock、High Watt Clean）新旧主输出**逐字节相同**；
   `rack_e2e`（合成拨弦输入）新旧逐条结果一致，都是 241 通过 / 7 失败（失败项改前就有，推测和合成输入 / 所选音色有关，没细查）。
 - **没确认**：速度提升。本机是共享虚拟机，同一构建多次在 1.9–3.7 倍实时之间跳，测不出差别。arm64 上的行为和速度靠 CI 的单元测试和所有者实际使用；插件本身没编译、没听。
+
+## 2026-12-22 Rig Manager 的 Performances 页：右栏放 slot 卡片（所有者给了真机 Rig Manager 截图）
+
+- **改了什么**（`panel/RigManagerView`，**取代**之前“表格里 5 个 slot 列 + 右栏只列槽名”）：表格列 = #、Name、Date、Author、Comment；右栏 = Performance Settings（Name、Author、Tempo 勾选框 + bpm、Comment）+ 5 张槽卡片
+  （槽号、槽名、开关图标、Rig Name / Amp / Cabinet，正在播放的槽标题为绿色）。点卡片 = 播放该槽（`SelectPerformance`），400 ms 内再点一次 = 改槽名。右栏在 PERFORM 模式下显示正在播放的演出，否则显示选中的行。
+- **数据来源**（用所有者的 14.2.2 出厂 `factory.db` 读出）：演出 meta 的字符串 16406 = 日期、16407 = 注释（原有 16384 名字、16385–9 槽名、16408 作者）；扩展参数（func 6，5×7 位地址和值）16384 = 5 个槽的开 / 关（出厂示例有 `1 1 1 1 0`，空演出 `1 0 0 0 0`），
+  16416 = tempo 开关、tempo（1/64 bpm，7040 = 110）。`Performance` 加了 `date / comment / slotOn / tempoOn / tempo`，`RackEngine::InfoOf(kipr)` 读内存里 rig 的标签（`rigInfo` 改用它）。
+- **只显示、不能改**：Tempo、Comment、槽开关（开关目前对播放也没有任何影响，关掉的槽照样能选）。Key / Tonality 没做（推测是 16432，出厂数据全是 0，无法确认）。槽 1 没有开关图标（按所有者的截图）。
+- **顺带修了一个真 bug**：`RigManagerView` 没设 `mDblAsSingleClick`，iPlug2 在 macOS / Windows 上把双击的第二下送到 `OnMouseDblClick`，所以之前做的“双击改名”和“双击旋钮还原”第二下根本到不了 `OnMouseDown`（读 `IGraphics::OnMouseDblClick` 和
+  `IGraphicsMac_view.mm` 得出，没在真机上复现过）。现在设为 true（和 `RackPanel` 一样）。副作用：很快地双击 Duplicate 会存两份。
+- **检查**：在 Linux 上用一个代替 iPlug2 的小桩（只记录绘制调用，输出 SVG，不入库）编译 `RigManagerView.cpp` + 引擎 + 真实固件数据：看过渲染图（示例演出和空演出，5 张卡片放得下），点卡片 3 加载了该槽的 rig、连点两下弹出改名框、改名写进覆盖层；
+  `rack_e2e` 241 通过 / 7 失败，和改前相同的 7 项。
+- **没验证**：用真实 iPlug2 编译整个插件、macOS 上的实际画面 / 字体、真实双击。`.kperformance` 文件来的演出里这些字段是否都在没单独查（缺的就留空 / 开关默认开）。

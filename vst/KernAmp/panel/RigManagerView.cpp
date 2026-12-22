@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <map>
 #include <string>
 #include <vector>
@@ -28,7 +29,8 @@ constexpr float kTitleH = 30, kSideW = 250, kDetW = 300, kTopH = 40, kColH = 26,
 struct Col { const char* label; float w; int key; };
 const Col kCols[] = {{"Name", 0.31f, 0}, {"Date", 0.17f, 2}, {"Author", 0.16f, 1}, {"Gain", 0.11f, 4}, {"Favorite", 0.07f, -1}, {"Amp Name", 0.18f, 3}};
 
-const float kPerfW[7] = {0.05f, 0.23f, 0.144f, 0.144f, 0.144f, 0.144f, 0.144f};   // Performances tab: #, name, 5 slots
+const float kPerfW[5] = {0.07f, 0.31f, 0.21f, 0.17f, 0.24f};   // Performances tab: #, name, date, author, comment
+constexpr float kCardH = 82, kCardHeadH = 24;                    // a slot card of the right column, and its title row
 
 // the module a chain button opens (the cell is "already open" when the model shows it, so a click does not close it again)
 Module ModuleOfButton(RackButton b) {
@@ -70,6 +72,7 @@ std::string clip(const std::string& s, float w, float px) {
 RigManagerView::RigManagerView(const IRECT& bounds, RackEngine& engine, std::function<void()> onClose)
     : IControl(bounds), m_engine(engine), m_onClose(std::move(onClose)) {
   mIgnoreMouse = false;
+  mDblAsSingleClick = true;   // rename and knob reset count two presses themselves; without this the second one never arrives
 }
 
 IRECT RigManagerView::closeRect() const { return IRECT(mRECT.R - kPad - 22, mRECT.T + 4, mRECT.R - kPad, mRECT.T + 26); }
@@ -104,7 +107,7 @@ void RigManagerView::refreshPerfs() {   // every performance that has a name or 
   m_nPerfs = 0;
   for (size_t i = 0; i < lib.size(); ++i) {
     const Performance& p = lib.at(i);
-    std::string hay = lower(p.name + " " + p.author);
+    std::string hay = lower(p.name + " " + p.author + " " + p.comment);
     bool any = false;
     for (const auto& sl : p.slots) { any = any || !sl.rig.empty(); hay += " " + lower(sl.name); }
     if (!any && p.name.empty()) continue;
@@ -221,6 +224,13 @@ void RigManagerView::drawSidebar(IGraphics& g) {
   button(IRECT(sr.L + 12, sr.B - 76, sr.R - 12, sr.B - 48), "Import Folder...", 3);
 }
 
+int RigManagerView::shownPerf() {
+  const int n = (int)m_engine.Performances().size();
+  const int pi = m_engine.Mode() == 3 ? m_engine.PerformanceIndex()
+                 : m_sel >= 0 && m_sel < (int)m_perfRows.size() ? m_perfRows[(size_t)m_sel] : -1;
+  return pi < n ? pi : -1;
+}
+
 void RigManagerView::drawDetails(IGraphics& g) {
   const IRECT dr = detailRect();
   g.FillRect(kSide, dr);
@@ -237,19 +247,51 @@ void RigManagerView::drawDetails(IGraphics& g) {
                IRECT(dr.L + 118, y, dr.R - 12, y + 22));
     y += 22;
   };
-  if (m_tab == 1) {   // a performance: name and the five slots
-    const auto& lib = m_engine.Performances();
-    const int row = m_sel >= 0 && m_sel < (int)m_perfRows.size() ? m_sel : -1;
-    section("Performance");
-    if (row < 0 || (size_t)m_perfRows[(size_t)row] >= lib.size()) { kv("", "Select a performance"); return; }
-    const int pi = m_perfRows[(size_t)row];
-    const Performance& p = lib.at((size_t)pi);
+  if (m_tab == 1) {   // a performance: its settings, then one card per slot (Rig Manager's Performance Settings)
+    section("Performance Settings");
+    const int pi = shownPerf();
+    if (pi < 0) { kv("", "Select a performance"); return; }
+    const Performance& p = m_engine.Performances().at((size_t)pi);
     kv("Name", p.name.empty() ? std::string("(unnamed)") : p.name);
-    kv("Position", std::to_string(pi + 1));
-    if (!p.author.empty()) kv("Author", p.author);
-    y += 6;
-    section("Slots");
-    for (size_t k = 0; k < 5; ++k) kv(("Slot " + std::to_string(k + 1)).c_str(), p.slots[k].rig.empty() ? std::string("-") : p.slots[k].name);
+    kv("Author", p.author);
+    g.DrawText(IText(12.f, kDim, "Roboto-Regular", EAlign::Near, EVAlign::Middle), "Tempo", IRECT(dr.L + 12, y, dr.L + 112, y + 22));
+    g.DrawRect(kDim, IRECT(dr.L + 118, y + 4, dr.L + 132, y + 18));
+    if (p.tempoOn) g.FillRect(kText, IRECT(dr.L + 121, y + 7, dr.L + 129, y + 15));
+    if (p.tempo > 0) {
+      char bpm[24];
+      snprintf(bpm, sizeof bpm, "%.1f bpm", p.tempo / 64.0);
+      g.DrawText(IText(12.f, kText, "Roboto-Regular", EAlign::Near, EVAlign::Middle), bpm, IRECT(dr.L + 140, y, dr.R - 12, y + 22));
+    }
+    y += 22;
+    kv("Comment", p.comment);
+    y += 4;
+    for (int k = 0; k < 5; ++k) {
+      const PerfSlot& s = p.slots[(size_t)k];
+      const bool playing = m_engine.Mode() == 3 && m_engine.PerformanceIndex() == pi && m_engine.SlotIndex() == k;
+      const IRECT card(dr.L + 6, y, dr.R - 6, y + kCardH), head(card.L, card.T, card.R, card.T + kCardHeadH);
+      g.FillRect(kRowA, card);
+      g.FillRect(playing ? kCur : kTitle, head);
+      g.DrawText(IText(13.f, kText, "Roboto-Regular", EAlign::Near, EVAlign::Middle), std::to_string(k + 1).c_str(), head.GetHPadded(-10.f));
+      g.DrawText(IText(13.f, kText, "Roboto-Regular", EAlign::Center, EVAlign::Middle), clip(s.name, head.W() - 70, 13).c_str(), head);
+      if (k > 0) {   // the slot's on / off switch (slot 1 has none, as in Rig Manager)
+        const IColor pc = p.slotOn[(size_t)k] ? IColor(255, 235, 235, 238) : IColor(255, 110, 110, 116);
+        const float px = head.R - 16, py = head.MH();
+        g.DrawArc(pc, px, py, 6.f, 40.f, 320.f, nullptr, 1.6f);
+        g.DrawLine(pc, px, py - 8, px, py - 1, nullptr, 1.6f);
+      }
+      const RackEngine::RigInfo r = s.rig.empty() ? RackEngine::RigInfo() : m_engine.InfoOf(s.rig);
+      const std::pair<const char*, std::string> lines[] = {{"Rig Name", s.rig.empty() ? std::string("(empty)") : r.name},
+                                                           {"Amp", r.ampTag}, {"Cabinet", r.cabTag}};
+      float ly = head.B + 2;
+      for (const auto& l : lines) {
+        g.DrawText(IText(12.f, kDim, "Roboto-Regular", EAlign::Far, EVAlign::Middle), l.first, IRECT(card.L + 4, ly, card.L + 72, ly + 18));
+        g.DrawText(IText(12.f, kText, "Roboto-Regular", EAlign::Near, EVAlign::Middle), clip(l.second, card.W() - 90, 12).c_str(),
+                   IRECT(card.L + 84, ly, card.R - 4, ly + 18));
+        ly += 18;
+      }
+      m_hits.push_back({card, 19, k});
+      y = card.B + 6;
+    }
     return;
   }
   const std::string path = m_sel >= 0 && m_sel < (int)m_rows.size() ? m_rows[(size_t)m_sel] : m_engine.Settings().rigPath;
@@ -498,7 +540,7 @@ void RigManagerView::Draw(IGraphics& g) {
     const std::string& cur = m_engine.Settings().rigPath;
     const size_t sep = cur.find_last_of("\\/");
     std::string left = !m_note.empty() ? m_note
-        : m_tab == 1 ? std::string("Click a performance to play it. Double-click its name or a slot name to rename it (saved at once).")
+        : m_tab == 1 ? std::string("Click a performance or a slot to play it. Double-click a name to rename it (saved at once).")
         : sep == std::string::npos ? std::string("(no rig folder -- choose a rig with Rig...)")
         : cur.substr(0, sep) + "   |   double-click a name to rename";
     g.DrawText(dim, clip(left, st.W() - 520, 12).c_str(), IRECT(st.L + kPad, st.T, st.R - 480, st.B));
@@ -520,9 +562,9 @@ void RigManagerView::Draw(IGraphics& g) {
   g.FillRect(kLine, IRECT(lr.L, hy, lr.R, hy + 1));
 
   if (m_tab == 1) {   // ---- Performances: a list like the rig list; a click loads the performance (PERFORM mode, slot 1) ----
-    static const char* const kPerfCols[] = {"#", "Name", "Slot 1", "Slot 2", "Slot 3", "Slot 4", "Slot 5"};
+    static const char* const kPerfCols[] = {"#", "Name", "Date", "Author", "Comment"};
     float hx = lr.L;
-    for (int k = 0; k < 7; ++k) {
+    for (int k = 0; k < 5; ++k) {
       g.DrawText(dim, kPerfCols[k], IRECT(hx, hy, hx + lr.W() * kPerfW[k], lr.T).GetHPadded(-6.f));
       hx += lr.W() * kPerfW[k];
     }
@@ -535,10 +577,9 @@ void RigManagerView::Draw(IGraphics& g) {
       const IRECT rr(lr.L, lr.T + i * kRowH, lr.R, lr.T + (i + 1) * kRowH);
       const bool isCur = m_engine.Mode() == 3 && m_engine.PerformanceIndex() == pi;
       g.FillRect(isCur ? kCur : row == m_sel ? kSel : (row % 2 ? kRowB : kRowA), rr);
-      std::string cells[7] = {std::to_string(pi + 1), p.name.empty() ? std::string("(unnamed)") : p.name};
-      for (size_t k = 0; k < 5; ++k) cells[2 + k] = p.slots[k].rig.empty() ? std::string() : p.slots[k].name;
+      const std::string cells[5] = {std::to_string(pi + 1), p.name.empty() ? std::string("(unnamed)") : p.name, p.date, p.author, p.comment};
       float c0 = lr.L;
-      for (int k = 0; k < 7; ++k) {
+      for (int k = 0; k < 5; ++k) {
         const IRECT cell(c0, rr.T, c0 + lr.W() * kPerfW[k], rr.B);
         g.DrawText(txt, clip(cells[k], cell.W() - 12, 13).c_str(), cell.GetHPadded(-6.f));
         c0 = cell.R;
@@ -649,6 +690,26 @@ void RigManagerView::OnMouseDown(float x, float y, const IMouseMod& mod) {
         case 15: m_engine.ToggleLock(); break;
         case 16: chooseMore(); return;
         case 18: chooseProfile(m_engine.Model().OpenModule() == Module::Cab); return;
+        case 19: {   // a slot card: play that slot; a second press within 400 ms renames it
+          const int pi = shownPerf();
+          if (pi < 0) break;
+          const auto now = std::chrono::steady_clock::now();
+          const bool twice = m_lastRow == -2 && m_lastCol == h.value && now - m_lastClickAt < std::chrono::milliseconds(400);
+          m_lastRow = -2; m_lastCol = h.value; m_lastClickAt = now;   // -2 = the slot cards (table rows are 0 and up)
+          if (twice) {
+            m_lastRow = -1;
+            m_edit = {};
+            m_edit.kind = 3; m_edit.perf = pi; m_edit.slot = h.value;
+            GetUI()->CreateTextEntry(*this, IText(13.f, COLOR_BLACK, "Roboto-Regular", EAlign::Near),
+                                     IRECT(h.r.L + 30, h.r.T, h.r.R - 30, h.r.T + kCardHeadH),
+                                     m_engine.Performances().at((size_t)pi).slots[(size_t)h.value].name.c_str());
+            return;
+          }
+          const auto it = std::find(m_perfRows.begin(), m_perfRows.end(), pi);
+          if (it != m_perfRows.end()) m_sel = (int)(it - m_perfRows.begin());
+          m_engine.SelectPerformance(pi, h.value);
+          break;
+        }
         case 17: { const IRECT& tr = h.r; m_modScroll += y < tr.MH() ? -1 : 1; break; }
         case 13:   // chain power button: open that module if needed, then toggle it
           if (m_engine.Model().OpenModule() != ModuleOfButton((RackButton)h.value)) m_engine.HandleButton((RackButton)h.value);
@@ -684,15 +745,15 @@ void RigManagerView::OnMouseDown(float x, float y, const IMouseMod& mod) {
   }
 }
 
-// Two clicks within 400 ms on the same cell: the Name cell of a rig, or the name / a slot cell of a performance, open a
-// text entry over the cell. The new name is written to the file / bank at once (RackEngine::RenameRigFile,
-// RenamePerformanceAt, RenamePerformanceSlot); the old version goes to <folder>/Trash.
+// Two clicks within 400 ms on the same cell: the Name cell of a rig or of a performance opens a
+// text entry over the cell (a slot name is renamed on its card, case 19 above). The new name is written to the file / bank
+// at once (RackEngine::RenameRigFile, RenamePerformanceAt, RenamePerformanceSlot); the old version goes to <folder>/Trash.
 bool RigManagerView::renameAt(float x, float y) {
   const IRECT lr = listRect();
   const int row = m_scroll + (int)((y - lr.T) / kRowH);
   int col = 0;
   float c0 = lr.L, c1 = lr.L;
-  if (m_tab == 1) { for (; col < 7; ++col) { c1 = c0 + lr.W() * kPerfW[col]; if (x < c1) break; c0 = c1; } }
+  if (m_tab == 1) { for (; col < 5; ++col) { c1 = c0 + lr.W() * kPerfW[col]; if (x < c1) break; c0 = c1; } }
   else { c1 = c0 + lr.W() * kCols[0].w; }   // only the Name column of the Rigs tab
   const auto now = std::chrono::steady_clock::now();
   const bool twice = row == m_lastRow && col == m_lastCol && now - m_lastClickAt < std::chrono::milliseconds(400);
@@ -708,11 +769,10 @@ bool RigManagerView::renameAt(float x, float y) {
   } else {
     const auto& lib = m_engine.Performances();
     const int pi = m_perfRows[(size_t)row];
-    if (col < 1 || (size_t)pi >= lib.size()) return false;
-    const Performance& p = lib.at((size_t)pi);
+    if (col != 1 || (size_t)pi >= lib.size()) return false;
     m_edit.perf = pi;
-    if (col == 1) { m_edit.kind = 2; cur = p.name; }
-    else { m_edit.kind = 3; m_edit.slot = col - 2; cur = p.slots[(size_t)m_edit.slot].name; }
+    m_edit.kind = 2;
+    cur = lib.at((size_t)pi).name;
   }
   const float top = lr.T + (row - m_scroll) * kRowH;
   GetUI()->CreateTextEntry(*this, IText(13.f, COLOR_BLACK, "Roboto-Regular", EAlign::Near),

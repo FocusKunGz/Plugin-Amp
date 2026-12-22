@@ -32,7 +32,9 @@ size_t varlen(const uint8_t* b, size_t n, size_t i, uint32_t& v) {
 }
 
 // The performance's string events (func 7, "<00 00 00 01> <id hi> <id lo> text"): 0 = name, 1..5 = slot
-// names, 0x18 = author
+// names, 0x16 = date, 0x17 = comment, 0x18 = author. Its extended parameters (func 6, "<address: 5 x 7 bit>
+// <value: 5 x 7 bit>..."): 16384 = the five slots on / off, 16416 = tempo on / off and the tempo in 1/64 bpm
+// (read from the factory performances, 2026-12-22)
 void perfStrings(const uint8_t* b, size_t n, Performance& p) {
   size_t i = 0;
   while (i < n) {
@@ -43,12 +45,24 @@ void perfStrings(const uint8_t* b, size_t n, Performance& p) {
     if (len > n - i) break;
     const uint8_t* q = b + i;
     i += len;
-    if (len < 13 || q[0] != 0x00 || q[1] != 0x20 || q[2] != 0x33 || q[5] != 7) continue;
+    if (len < 13 || q[0] != 0x00 || q[1] != 0x20 || q[2] != 0x33) continue;
+    if (q[5] == 6) {
+      auto u35 = [q](size_t at) { uint32_t v = 0; for (size_t k = at; k < at + 5; ++k) v = (v << 7) | (q[k] & 0x7F); return v; };
+      const uint32_t addr = u35(7);
+      const size_t values = (len - 13) / 5;   // after the address, before the closing F7
+      if (addr == 16384)
+        for (size_t k = 0; k < values && k < 5; ++k) p.slotOn[k] = u35(12 + 5 * k) != 0;
+      else if (addr == 16416 && values >= 2) { p.tempoOn = u35(12) != 0; p.tempo = (int)u35(17); }
+      continue;
+    }
+    if (q[5] != 7) continue;
     const int id = q[10] * 128 + q[11];
     std::string s;
     for (size_t k = 12; k < len && q[k] && q[k] != 0xF7; ++k) s += (char)q[k];
     if (id == 0) p.name = s;
     else if (id >= 1 && id <= 5) p.slots[(size_t)id - 1].name = s;
+    else if (id == 0x16) p.date = s;
+    else if (id == 0x17) p.comment = s;
     else if (id == 0x18) p.author = s;
   }
 }

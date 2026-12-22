@@ -809,10 +809,20 @@ const RackEngine::RigInfo& RackEngine::rigInfo(const std::string& path) const {
   const size_t sep = path.find_last_of("\\/"), dot = path.find_last_of('.');
   info.name = IsPreviewPath(path) ? std::string("Rig Manager") : path.substr(sep + 1, dot == std::string::npos || dot < sep + 1 ? std::string::npos : dot - sep - 1);
   std::vector<uint8_t> bytes;
+  const bool got = IsPreviewPath(path) ? (bytes = m_previewBytes, !bytes.empty()) : readFile(path, bytes);
+  if (got) {
+    const std::string fallback = info.name;
+    info = InfoOf(bytes);
+    if (info.name.empty()) info.name = fallback;
+  }
+  return m_rigInfo.emplace(path, std::move(info)).first->second;
+}
+
+RackEngine::RigInfo RackEngine::InfoOf(const std::vector<uint8_t>& bytes) const {
+  RigInfo info;
   KiprRig rig;
   std::string err;
-  const bool got = IsPreviewPath(path) ? (bytes = m_previewBytes, !bytes.empty()) : readFile(path, bytes);
-  if (m_fw.loaded() && got && LooksLikeKipr(bytes) && ParseKipr(bytes, rig, err)) {
+  if (m_fw.loaded() && LooksLikeKipr(bytes) && ParseKipr(bytes, rig, err)) {
     std::string cab;
     for (const auto& kv : rig.strings) {
       const std::string p = m_fw.stringParam(kv.first);
@@ -830,7 +840,7 @@ const RackEngine::RigInfo& RackEngine::rigInfo(const std::string& path) const {
     if (nrpn("Stack/Amp/Gain") >= 0 && rig.value(nrpn("Stack/Amp/Gain"), v)) info.gain = v;
     if (nrpn("Patch/Category1") >= 0 && rig.value(nrpn("Patch/Category1"), v)) info.category = v;
   }
-  return m_rigInfo.emplace(path, std::move(info)).first->second;
+  return info;
 }
 
 std::vector<std::string> RackEngine::BrowseList() const {
