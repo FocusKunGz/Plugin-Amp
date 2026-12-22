@@ -10,6 +10,7 @@
 //   func 2  parameter block  <slot> <id_hi> <id_lo> (<val_hi> <val_lo>)*
 //   func 3  string           <slot> <id_hi> <id_lo> <text> 00
 //   func 4  blob             00 00 <bank> 00 00 <len_hi> <len_lo> <data>
+//   func 6  ARM parameters   <slot> <id: 5 x 7 bit> (<value: 5 x 7 bit>)*, ids from 16384 up; not sent to the DSP
 #pragma once
 
 #include <cstdint>

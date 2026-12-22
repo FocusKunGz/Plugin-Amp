@@ -75,6 +75,8 @@ Good to know
 - Rig Manager > Rig Exchange shows Kemper's Rig Exchange page inside KernAmp (macOS 11.3 or newer; on Windows
   it opens your browser). Sign in there with your own Kemper account; a rig you download goes into your rig
   folder and plays. The standalone app and each DAW keep a sign-in of their own.
+- The keys I-IIII in the bottom bar (MIDI CC 75-78) switch what the rig has assigned to them, or modules A-D if
+  it has nothing. Right-click a key to choose something else, then STORE the rig to keep it.
 - KernAmp is a working prototype. It has not been compared systematically with a real Profiler. Classic
   Profiling and the Rig Manager link are experimental. Creating profiles with Profiling 2.0 is not supported,
   but rigs made with it play.

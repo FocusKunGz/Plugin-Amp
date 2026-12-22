@@ -1382,17 +1382,36 @@ int main(int argc, char** argv) {
       const std::string f = L.popupValue;
       check(a == "On" && b == "Off" && c == "On" && d == "x" && f == "Off", "CC 80: momentary follows press / release, latching toggles per press",
             a + " " + b + " / " + c + " " + d + " " + f);
-      e.SetLatchPedal(true);   // a latching pedal sends 127 and 0 on alternate presses: each one flips the morph
-      e.HandleMidiCC(80, 127);
-      const std::string l1 = L.popupValue;
-      e.HandleMidiCC(80, 0);
-      const std::string l2 = L.popupValue;
-      e.HandleMidiCC(80, 127);
-      const std::string l3 = L.popupValue;
-      e.HandleMidiCC(80, 0);
+      std::string seq;
+      e.SetLatchPedal(true);   // a latching pedal sends 127 and 0 on alternate presses: the value is the state, whatever came before
+      for (int v : {0, 127, 127, 0, 0, 127, 0}) { e.HandleMidiCC(80, v); seq += L.popupValue + " "; }
       e.SetLatchPedal(false);
-      check(l1 == "On" && l2 == "Off" && l3 == "On" && L.popupValue == "Off", "CC 80 from a latching pedal: every message toggles",
-            l1 + " " + l2 + " " + l3 + " " + L.popupValue);
+      check(seq == "Off On On Off Off On Off ", "CC 80 from a latching pedal: 127 = morph on, 0 = off", seq);
+      {   // with the rig's tempo on the morph times are note values and follow it (manual 14.2, "Morphing")
+        const int nOn = fw.nrpnFor("Patch/TempoEnable"), nT = fw.nrpnFor("Patch/Tempo"), nRise = fw.nrpnFor("Patch/MorphRampRise");
+        const int on0 = e.Model().Value(nOn), t0 = e.Model().Value(nT), rise0 = e.Model().Value(nRise);
+        std::string shown[2];
+        double sec[2];
+        for (int on : {0, 1}) {
+          for (auto kv : std::vector<std::pair<int, int>>{{nRise, 43}, {nT, 60 * 64}, {nOn, on}}) e.Model().Receive(kv.first, kv.second, false);
+          e.Model().PressModule(Module::Rig);
+          e.Model().SetPage(1);
+          for (int k = 0; k < 4; ++k) if (L.knobLabel[(size_t)k] == "Rise Time") shown[on] = L.knobValue[(size_t)k];
+          e.Model().PressModule(Module::Rig);
+          e.SetMorphPosition(0);
+          const auto start = std::chrono::steady_clock::now();
+          auto since = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(); };
+          for (e.HandleMidiCC(80, 1); e.MorphPosition() < 16383 && since() < 3; std::this_thread::sleep_for(std::chrono::milliseconds(5))) e.Idle(0);
+          sec[on] = since();
+          e.HandleMidiCC(80, 0);
+        }
+        e.SetMorphPosition(0);
+        for (auto kv : std::vector<std::pair<int, int>>{{nRise, rise0}, {nT, t0}, {nOn, on0}}) e.Model().Receive(kv.first, kv.second, false);
+        check(shown[0] == "0.50 s" && shown[1].find("1/4") != std::string::npos && sec[0] > 0.48 && sec[0] < 0.75 && sec[1] > 0.98 && sec[1] < 1.25,
+              "morph rise time: seconds, with the rig's tempo on a note value (1/4 at 60 bpm = 1 s)",
+              shown[0] + ": " + std::to_string(sec[0]) + " s, " + shown[1] + ": " + std::to_string(sec[1]) + " s");
+        R.render(1);   // the ramps ran without audio: empty the ring
+      }
       const auto list = e.BrowseList();
       const auto it = std::find(list.begin(), list.end(), e.Settings().rigPath);
       if (it != list.end() && e.Mode() == 2) {
@@ -1410,9 +1429,28 @@ int main(int argc, char** argv) {
       e.Model().Receive(nMode, 0, false);
       for (int i = 0; i < 4; ++i) e.Idle(0);
     }
+    // the assignment a rig file brings along (func 6, id and values 5 x 7 bit), written out here byte by byte: II = X on / off
+    {
+      std::ifstream f(e.Settings().rigPath, std::ios::binary);
+      std::vector<uint8_t> b((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+      const uint8_t ev[] = {0, 0xF0, 33, 0x00, 0x20, 0x33, 2, 0, 6, 0, /*0x5220*/ 0, 0, 1, 0x24, 0x20, /*0x5101*/ 0, 0, 1, 0x22, 1,
+                            0, 0, 0, 0, 1, 0, 0, 0, 0, 1, /*7171*/ 0, 0, 0, 0x38, 3, 0xF7};
+      size_t t = 0;
+      while (t + 8 < b.size() && memcmp(b.data() + t, "KTrk", 4) != 0) ++t;
+      const size_t len = (size_t)b[t + 4] << 24 | (size_t)b[t + 5] << 16 | (size_t)b[t + 6] << 8 | b[t + 7];
+      b.insert(b.begin() + (long)(t + 8 + len), ev, ev + sizeof ev);
+      for (int k = 0; k < 4; ++k) b[t + 4 + (size_t)k] = (uint8_t)((len + sizeof ev) >> (24 - 8 * k));
+      KiprRig r;
+      std::string err;
+      int src = 0, nr = 0;
+      const bool read = ParseKipr(b, r, err) && r.value(0x5220, src) && r.value(0x5223, nr);
+      check(read && src == 0x5101 && nr == fw.nrpnFor(stompP(5, "[EnableParam]")) && BuildRigStream(r, fw) == BuildRigStream(e.Rig(), fw),
+            "a rig file's own effect buttons are read, the DSP stream stays the same", "II: source " + std::to_string(src) + ", target " + std::to_string(nr));
+    }
     // effect buttons I-IIII (CC 75-78)
     {
       R.dspReports = true;
+      for (const char* p : {"ModMatrix/Slot1/Source", "ModMatrix/Slot2/Source"}) e.Model().Receive(fw.nrpnFor(p), 0, false);   // not the rig's own
       const int tA = fw.nrpnFor(stompP(1, "Type")), enA = fw.nrpnFor(stompP(1, "[EnableParam]"));
       const int t0 = e.Model().Value(tA), e0 = e.Model().Value(enA);
       if (!t0) { e.Model().SetValue(tA, 115); e.Model().SetValue(enA, 1); e.Flush(nullptr); R.render(1); }
@@ -1432,6 +1470,14 @@ int main(int argc, char** argv) {
       e.HandleMidiCC(75, 1);
       e.HandleMidiCC(75, 0);
       e.Flush(nullptr);
+      {   // held for a second or more the button is momentary: the release puts it back (manual 14.2, "Latched / Momentary")
+        e.HandleMidiCC(75, 1);
+        const int held = e.Model().Value(enA);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1050));
+        e.HandleMidiCC(75, 0);
+        check(held == !before && e.Model().Value(enA) == before, "CC 75 held for a second: module A goes back at the release", L.popupValue);
+        e.Flush(nullptr);
+      }
       {   // a latching pedal sends 127 and 0 on alternate presses: its value is the state (on / off), so every press counts;
           // the key in the bottom bar still inverts once per click
         auto click = [&] { e.EffectButton(0, true); e.EffectButton(0, false); };
@@ -1499,8 +1545,8 @@ int main(int argc, char** argv) {
       e.Model().Receive(src, 0, false);
       if (!t0) { e.Model().SetValue(tA, t0); e.Model().SetValue(enA, e0); e.Flush(nullptr); R.render(1); }
     }
-    // effect-button assignment page (right-click on a key in the bottom bar; the plug-in's "hold the key, press the
-    // module keys"), LEDs, and STORE of the assignment (no rig file at hand carries one: appended blocks)
+    // effect-button assignment page (Alt-click on a key in the bottom bar; the plug-in's "hold the key, press the
+    // module keys"), LEDs, STORE of the assignment, and the key's right-click menu
     {
       const auto& targets = fw.matrixTargets();
       auto p = [&](const char* w, int t) {
@@ -1517,7 +1563,7 @@ int main(int argc, char** argv) {
             std::to_string(targets.size()) + (targets.size() > 7 ? ", [7] = " + targets[7].second : std::string()));
       e.OpenEffectButtonPage(1);
       check(e.EffectButtonPage() == 1 && !L.home && L.title == "Effect Button II" && L.knobValue[0] == targets[0].second,
-            "right-click II: its assignment page, nothing assigned", L.title + ": " + L.knobLabel[0] + " = " + L.knobValue[0]);
+            "Alt-click II: its assignment page, nothing assigned", L.title + ": " + L.knobLabel[0] + " = " + L.knobValue[0]);
       e.HandleButton(RackButton::Delay);   // module key: DLY on / off into the first free target
       check(e.Model().Value(p("NRPN", 1)) == enD && e.Model().Value(p("Source", 0)) == 0x1101 && L.knobValue[0] == targets[33].second &&
             L.softButton[0] == fw.matrixModifierText(1) && e.EffectButtonPage() == 1,
@@ -1540,7 +1586,8 @@ int main(int argc, char** argv) {
       check(led0 == (d0 != 0 && e.Model().Value(fw.nrpnFor(stompP(7, "Type"))) != 0) && e.Model().Value(enD) == !d0 &&
             led1.on == (e.Model().Value(enD) != 0 && e.Model().Value(fw.nrpnFor(stompP(7, "Type"))) != 0),
             "LED II = target 1 (DLY on/off), follows the key", std::string(led0 ? "on" : "off") + " -> " + (led1.on ? "on" : "off"));
-      // STORE: the slot goes into the rig file as an appended block, comes back, and the DSP stream does not change
+      // STORE: the slot goes into the rig file's own block (appended to a file without one), comes back, and the DSP
+      // stream does not change
       {
         std::ifstream f(e.Settings().rigPath, std::ios::binary);
         const std::vector<uint8_t> orig((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
@@ -1553,15 +1600,45 @@ int main(int argc, char** argv) {
         const bool ok = WriteKipr(orig, e.Model().Edits(), {}, out, err) && WriteKipr(orig, other, {}, without, err) &&
                         ParseKipr(without, a, err) && ParseKipr(out, b, err) &&
                         b.value(p("NRPN", 1), nr) && b.value(p("Source", 0), src) && b.value(p("Modifier", 2), mod2);
-        check(ok && nr == enD && src == 0x1101 && mod2 == 0 && out.size() > orig.size(),
+        check(ok && nr == enD && src == 0x5101 && mod2 == 0 && out.size() == orig.size() + (a.params.count(0x5220) ? 0 : 81),
               "STORE: the assignment is written into the rig file and read back", err + " " + std::to_string(out.size() - orig.size()) + " bytes more");
         check(ok && BuildRigStream(a, fw, false, 4) == BuildRigStream(b, fw, false, 4), "...the DSP stream of the stored rig is the same (ARM-side)");
+        // the same with a file that has no block for II (its event renamed to an id of its own): one is appended
+        const uint8_t head[] = {0x00, 0x20, 0x33, 2, 0, 6, 0, 0, 0, 1, 0x24, 0x20};
+        std::vector<uint8_t> bare = orig;
+        const auto at = std::search(bare.begin(), bare.end(), head, head + sizeof head);
+        if (at != bare.end()) *(at + 9) = 7;
+        KiprRig c;
+        const bool added = WriteKipr(bare, e.Model().Edits(), {}, out, err) && ParseKipr(out, c, err);
+        const std::vector<int> want = {0x5101, 1, 1, enD, 1, 0, frD, 1, 1, 0, 1, 1, 0};   // targets 3 and 4: the firmware's defaults
+        check(added && c.params[0x5220] == want && out.size() == bare.size() + 81, "...also into a rig file without that block",
+              err + " " + std::to_string(out.size() - bare.size()) + " bytes more");
       }
       e.HandleButton(RackButton::Delay);   // again: out
       check(e.Model().Value(p("NRPN", 1)) == 0 && e.Model().Value(p("Source", 0)) == 0x1101 && L.knobValue[0] == targets[0].second,
             "DLY key again: removed (freeze still assigned, Source stays)", L.knobValue[0]);
       e.HandleButton(RackButton::Exit);
       check(e.EffectButtonPage() == -1 && L.title != "Effect Button II", "EXIT closes the page", L.title);
+      {   // the menu: a pick replaces what the button had, "Also switch" adds or removes, one undo step each
+        const int enX = fw.nrpnFor(stompP(5, "[EnableParam]"));
+        auto now = [&] {
+          std::string s = e.EffectButtonLed(1).what + ":";
+          for (const auto& c : e.EffectButtonChoices(1)) if (c.on) s += " " + std::to_string(c.nrpn);
+          return s;
+        };
+        const std::string D = std::to_string(enD), X = std::to_string(enX);
+        e.AssignEffectButton(1, enD, false);
+        const std::string m1 = now();
+        e.AssignEffectButton(1, enX, true);
+        const std::string m2 = now();
+        e.AssignEffectButton(1, enD, true);
+        const std::string m3 = now();
+        e.HandleButton(RackButton::Undo);
+        const std::string m4 = now();
+        e.AssignEffectButton(1, 0, false);
+        check(m1 == "DLY: " + D && (m2 == "DLY+: " + X + " " + D || m2 == "DLY+: " + D + " " + X) && m3 == "X: " + X && m4 == m2 && now() == "B:",
+              "II's menu: DLY, also X, DLY off again, undo, not assigned", m1 + " / " + m2 + " / " + m3 + " / " + m4 + " / " + now());
+      }
       for (int t = 1; t <= 4; ++t) e.Model().Receive(p("NRPN", t), 0, false);
       e.Model().Receive(p("Source", 0), 0, false);
       e.HandleMidiCC(76, 1);   // DLY back where it was
@@ -1910,6 +1987,8 @@ int main(int argc, char** argv) {
       const int sb0 = e.Model().Value(bass);
       e.Model().SetValue(bass, sb0 > 8192 ? 2000 : 14000);
       const int sb1 = e.Model().Value(bass);
+      const int enR = fw2.nrpnFor("Effects/StompEffects/Stomp 8/[EnableParam]");
+      e.AssignEffectButton(0, enR, false);   // effect button I = REV, from its menu
       check(e.SetRigString(1, "Slot From RM"), "a slot of a bank performance takes Rig Manager's string edits");
       e.HandleButton(RackButton::Store);
       check(L2.dialog && L2.softButton[0] == fw2.uiText(ArmDisplay::UiText::Replace), "STORE in performance mode offers Replace (the slot)",
@@ -1923,6 +2002,9 @@ int main(int argc, char** argv) {
       std::string err;
       const auto& stored = pb.Get(bankId).slots[(size_t)slot];
       const bool parsed = !stored.empty() && ParseKipr(PerformanceLibrary::WrapRigTrack(stored.data(), stored.size()), sr, err);
+      int fs = -1, fn = -1;
+      check(parsed && sr.value(0x5200, fs) && fs == 0x5100 && sr.value(0x5203, fn) && fn == enR && e.EffectButtonLed(0).what == "REV",
+            "...with the effect button assigned in performance mode", "I: source " + std::to_string(fs) + ", target " + std::to_string(fn));
       check(parsed && sr.value(bass, sv) && sv == sb1 && sr.strings[1] == "Slot From RM" && pb.Get(bankId).overlay &&
             e.Model().Edits().empty() && countFiles(tmp + "/Performances") == 1,
             "STORE writes the slot into its performance (Performances/<id>.kipf), edits cleared",

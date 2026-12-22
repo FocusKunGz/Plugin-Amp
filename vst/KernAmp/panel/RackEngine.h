@@ -270,8 +270,14 @@ class RackEngine {
   void EffectButton(int index, bool press) { effectButton(index, press); }
   void OpenEffectButtonPage(int index);   // the same index again closes it
   int EffectButtonPage() const { return m_fxPage; }
-  struct FxLed { bool on = false; uint32_t rgb = 0; };
+  struct FxLed { bool on = false; uint32_t rgb = 0; std::string what; };   // what: short name of what it switches ("DLY")
   FxLed EffectButtonLed(int index) const;
+  // The key's menu (2026-12-22): what it can switch in this rig -- every module, the functions the loaded effects have
+  // (freeze, infinity, rotary speed), and whatever else it has already -- and the pick. AssignEffectButton: only
+  // `nrpn` from now on (0: nothing, module A..D again); also: next to what it does now, or no longer. A rig edit.
+  struct FxChoice { int nrpn = 0; std::string name; bool on = false; };
+  std::vector<FxChoice> EffectButtonChoices(int index) const;
+  void AssignEffectButton(int index, int nrpn, bool also);
   int MorphPosition() const { return m_morphPos; }
   void EditMorphTarget(int nrpn, double delta01);   // UI: Option + soft knob in the Rig Manager: moves the parameter's Morph value
   void SetMorphPosition(int p) { m_morphRamp.on = false; setMorph(p); }   // UI: the Rig Manager's morph bar   // 0 = the rig's sound, 16383 = its morph sound
@@ -294,8 +300,8 @@ class RackEngine {
   // tempo edited by hand. TAP then only moves the beat; with the transport running the TAP key flashes on
   // the host's beats. Not a rig edit, not undoable.
   void SetFollowHostTempo(bool on) { m_followHost.store(on, std::memory_order_relaxed); }
-  // A pedal whose switch latches (one message per press, 127 and 0 in turn): every CC 80 / 50-54 message is a press, and
-  // CC 75-78 (effect buttons) switch on / off with the value
+  // A pedal whose switch latches (one message per press, 127 and 0 in turn): CC 80 (morph) and CC 75-78 (effect buttons)
+  // switch on / off with the value; CC 50-54, a slot or rig each, count every message as a press
   void SetLatchPedal(bool on) { m_latchPedal = on; }   // UI thread
   void SetSoftTap(bool on) { m_softTap.store(on, std::memory_order_relaxed); }   // TAP measured by tap() instead of the DSP
   bool FollowsHostTempo() const { return m_followHost.load(std::memory_order_relaxed); }
@@ -427,18 +433,22 @@ class RackEngine {
   std::chrono::steady_clock::time_point m_tapEditUntil{};   // DSP tempo reports until then are the tap's (rig edits)
   bool m_dspTapHeld = false, m_beatScan = false;
   // Effect buttons I-IIII (CC 75-78; the Remote / Stage UI/KeystateFLB_STOMP_n): the rig's ModMatrix slot n
-  // (Remote I..IIII, NRPN 0x5200 + 32 (n-1): Source, then 4 x {Type, Modifier, NRPN}). Source != 0 = assigned
-  // (the device's assign macro writes 0x5100 + n-1, the key). Type 0 Off / 1 Simple; Modifier 0 Thru (the target
+  // (Remote I..IIII, NRPN 0x5200 + 32 (n-1): Source, then 4 x {Type, Modifier, NRPN}), read from the rig file since
+  // 2026-12-22. Source != 0 = assigned (0x5100 + n-1, the key). Type 0 Off / 1 Simple; Modifier 0 Thru (the target
   // follows the key: press 1, release 0) / 1 Toggle (each press inverts the target). Nothing assigned: the key
-  // switches module A..D like the original Remote's I-IIII (inferred, see AGENTS.md). latch = from a latching pedal
+  // switches module A..D (the plug-in's own choice: the device leaves it dark). latch = from a latching pedal
   // (m_latchPedal): `press` is the button's state, on / off, not a press / release.
   void effectButton(int index, bool press, bool latch = false);
   bool m_fxBtnHeld[4] = {false, false, false, false};
+  std::chrono::steady_clock::time_point m_fxBtnAt[4];   // the press
+  std::map<int, int> m_fxBtnWas[4];                     // what it switched: NRPN -> the value before
   int m_fxPage = -1;                 // the effect button whose assignment page is open
   double m_fxKnobAcc[4] = {0, 0, 0, 0};
   int fxParam(int index, const char* what, int target = 0) const;   // ModMatrix/Slot<n>/[Target<t>/]<what> NRPN
   void updateFxPage();
-  void fxSetTarget(int index, int target, int nrpn);
+  std::vector<int> fxTargets(int index) const;
+  void fxSetTargets(int index, const std::vector<std::pair<int, int>>& set);
+  void fxToggleTarget(int index, int nrpn);
   bool fxPageButton(RackButton b);   // a key while the assignment page is open; true if it was used
   std::string fxTargetName(int nrpn) const;
   // The morph button (CC 80; CC 50-54 on the slot / rig already loaded): the rig's Patch/MorphSwitchMode (16658)

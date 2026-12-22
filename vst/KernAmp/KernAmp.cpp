@@ -1503,7 +1503,7 @@ void KernAmp::DumpUiTestState(const std::string& name)
     const auto led = mRack.EffectButtonLed(i);
     char c[16];
     snprintf(c, sizeof c, "%06X", (unsigned)led.rgb);
-    o << "fx.led" << i << " " << led.on << " " << c << "\n";
+    o << "fx.led" << i << " " << led.on << " " << c << " " << led.what << "\n";
   }
   o << "fx.page " << mRack.EffectButtonPage() << "\n";
   for (int i = 0; i < 4; ++i) o << "lcd.soft" << i << " " << L.softButton[(size_t)i] << (L.softButtonOn[(size_t)i] ? " [on]" : "") << "\n";
@@ -1543,7 +1543,7 @@ void KernAmp::RunUiTestStep()
   else if (cmd == "rmlink") { ToggleRmLink(); }       // the "RM Link" button
   else if (cmd == "live") { ToggleLiveMode(); }       // the "Live" button
   else if (cmd == "fx") { int i = 0, v = 0; in >> i >> v; mRack.EffectButton(i, v != 0); FlushPanelWrites(); RedrawPanel(); }   // effect key press 1 / release 0
-  else if (cmd == "fxpage") { int i = 0; in >> i; mRack.OpenEffectButtonPage(i); RedrawPanel(); }   // its assignment page (right-click)
+  else if (cmd == "fxpage") { int i = 0; in >> i; mRack.OpenEffectButtonPage(i); RedrawPanel(); }   // its assignment page (Alt-click)
   else if (cmd == "mode") { int m = 2; in >> m; SetMode(m); }   // the mode knob: 0 off .. 4 profiler
   else if (cmd == "cc")   // a MIDI Control Change: cc <number> <value>, through the audio thread's hand-off
   {

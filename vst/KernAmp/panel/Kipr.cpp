@@ -25,6 +25,17 @@ size_t varlen(const std::vector<uint8_t>& b, size_t i, uint32_t& v) {
   return i;
 }
 
+// func 6 events: ids and values are 5 x 7 bit, high bits first
+uint32_t get35(const uint8_t* p) {
+  uint32_t v = 0;
+  for (int k = 0; k < 5; ++k) v = (v << 7) | (p[k] & 0x7F);
+  return v;
+}
+
+void put35(uint8_t* p, uint32_t v) {
+  for (int k = 4; k >= 0; --k, v >>= 7) p[k] = (uint8_t)(v & 0x7F);
+}
+
 using Msg = std::vector<uint8_t>;
 
 Msg encBlob(int bank, const std::vector<uint8_t>& payload, int func = 7) {
@@ -218,8 +229,8 @@ bool ParseKipr(const std::vector<uint8_t>& b, KiprRig& rig, std::string& err) {
       // as many morph values; seen for DLY / REV (7680 / 7808) in rigs with morphing. The first half are the
       // parameters. Before, these blocks were skipped and such rigs loaded without their delay and reverb.
       // (tools/kipr2stream.py does the same; the two must stay byte-identical.)
-      // rest[0]: the bits above 14 -- ids >= 16384 are ARM-side parameters (the effect-button slots, ModMatrix
-      // 0x5200.., which STORE appends since 2026-11-21); rigPayload picks DSP units by id, so they never reach the DSP
+      // rest[0]: the bits above 14, always 0 in the device's files; STORE wrote the effect-button slots (ModMatrix
+      // 0x5200..) this way from 2026-11-21 until 2026-12-22, when the device's own form was found (func 6 below)
       const int nrpn = rest[0] * 16384 + rest[1] * 128 + rest[2];
       std::vector<int> vals;
       for (size_t k = 3; k + 1 < rest.size(); k += 2) vals.push_back(rest[k] * 128 + rest[k + 1]);
@@ -228,6 +239,12 @@ bool ParseKipr(const std::vector<uint8_t>& b, KiprRig& rig, std::string& err) {
         vals.resize(vals.size() / 2);
       }
       rig.params[nrpn] = vals;
+    } else if (func == 6 && rest.size() >= 6 && get35(&rest[1]) >= 16384) {
+      // The ARM's own parameters (2026-12-22): the effect buttons' assignments (ModMatrix 0x5200 + 32 k), morph rise /
+      // fall / switch mode (0x4110..), ... rigPayload picks the DSP's units by id, so they never reach the DSP.
+      std::vector<int> vals;
+      for (size_t k = 6; k + 5 <= rest.size(); k += 5) vals.push_back((int)get35(&rest[k]));
+      rig.params[(int)get35(&rest[1])] = vals;
     } else if (func == 4 && rest.size() >= 7) {
       rig.blobs[rest[2]] = std::vector<uint8_t>(rest.begin() + 7, rest.end());
     } else if (func == 3 && rest.size() >= 3) {
@@ -237,7 +254,7 @@ bool ParseKipr(const std::vector<uint8_t>& b, KiprRig& rig, std::string& err) {
       rig.strings[sid] = s;
     }
   }
-  if (rig.params.empty()) { err = "no parameter blocks in the rig file"; return false; }
+  if (rig.params.empty() || rig.params.begin()->first >= 16384) { err = "no parameter blocks in the rig file"; return false; }
   return true;
 }
 
@@ -257,10 +274,14 @@ bool WriteKipr(const std::vector<uint8_t>& b, const std::map<int, int>& values,
     while (v >>= 7) tmp[n++] = (uint8_t)(0x80 | (v & 0x7F));
     while (n) o.push_back(tmp[--n]);
   };
+  // An edited value as a func 6 event stores it. An effect button's Source is the Remote key 0x5100 + k, more than the
+  // model's 14 bits: there anything but 0 means "assigned".
+  auto armValue = [&](int id) {
+    const int v = values.at(id), k = id - 0x5200;
+    return (uint32_t)(v && k >= 0 && k < 128 && k % 32 == 0 ? 0x5100 + k / 32 : v);
+  };
   std::vector<uint8_t> track, tail;
   std::set<int> carried;              // parameter ids the file has blocks for
-  uint8_t product = 0, device = 0;    // of the file's own Kemper SysEx, for appended blocks
-  bool haveIds = false;
   size_t i = start;
   while (i < end) {
     const size_t evStart = i;
@@ -282,7 +303,6 @@ bool WriteKipr(const std::vector<uint8_t>& b, const std::map<int, int>& values,
       const int func = p[5];
       const bool f7 = p.back() == 0xF7;
       const size_t restEnd = p.size() - (f7 ? 1 : 0);
-      if (!haveIds) { product = p[3]; device = p[4]; haveIds = true; }
       if (func == 2 || func == 8) {   // <slot> <id_hi> <id_lo> <val_hi val_lo>* (func 8: + morph targets, kept)
         const int base = p[6] * 16384 + p[7] * 128 + p[8];
         const size_t nVals = (restEnd - 9) / 2;
@@ -294,6 +314,12 @@ bool WriteKipr(const std::vector<uint8_t>& b, const std::map<int, int>& values,
           const int v = std::max(0, std::min(16383, it->second));
           p[k] = (uint8_t)(v >> 7);
           p[k + 1] = (uint8_t)(v & 0x7F);
+        }
+      } else if (func == 6 && restEnd >= 12 && get35(&p[7]) >= 16384) {   // <slot> <id: 5 x 7 bit> (<value: 5 x 7 bit>)*
+        int id = (int)get35(&p[7]);
+        for (size_t k = 12; k + 5 <= restEnd; k += 5, ++id) {
+          carried.insert(id);
+          if (values.count(id)) put35(&p[k], armValue(id));
         }
       } else if (func == 4 && p.size() >= 13) {   // <slot> 00 <bank> 00 00 <len_hi> <len_lo> <data>
         auto it = blobs.find(p[8]);
@@ -325,24 +351,18 @@ bool WriteKipr(const std::vector<uint8_t>& b, const std::map<int, int>& values,
     putVarlen(track, (uint32_t)p.size());
     track.insert(track.end(), p.begin(), p.end());
   }
-  // The effect-button slots (ModMatrix "Remote I..IIII", 0x5200 + 32 k, 13 values: Source, 4 x Type / Modifier / NRPN;
-  // 2026-11-21): no rig file at hand carries them, so assignments made here are appended as parameter blocks of their
-  // own -- the whole unit, values not edited at the firmware's defaults (Source 0, Type 1, Modifier 1, NRPN 0). The
-  // byte before the id holds the bits above 14 (ParseKipr reads it back).
+  // The effect-button slots (ModMatrix "Remote I..IIII", 0x5200 + 32 k, 13 values: Source, 4 x Type / Modifier / NRPN): a
+  // file without them gets the whole unit, as the device's files have it (product 2, func 6), values not edited at the
+  // firmware's defaults (Source 0, Type 1, Modifier 1, NRPN 0).
   for (int k = 0; k < 4; ++k) {
     const int base = 0x5200 + 32 * k;
     bool edited = false;
     for (int j = 0; j < 13; ++j) if (values.count(base + j) && !carried.count(base + j)) edited = true;
     if (!edited) continue;
-    std::vector<uint8_t> p = {0x00, 0x20, 0x33, product, device, 0x02, (uint8_t)(base >> 14), (uint8_t)((base >> 7) & 0x7F),
-                              (uint8_t)(base & 0x7F)};
-    for (int j = 0; j < 13; ++j) {
-      auto it = values.find(base + j);
-      const int def = j == 0 ? 0 : (j % 3 == 0 ? 0 : 1);   // Source / NRPN 0, Type / Modifier 1
-      const int v = std::max(0, std::min(16383, it != values.end() ? it->second : def));
-      p.push_back((uint8_t)(v >> 7));
-      p.push_back((uint8_t)(v & 0x7F));
-    }
+    std::vector<uint8_t> p = {0x00, 0x20, 0x33, 0x02, 0x00, 0x06, 0x00};
+    p.resize(12 + 5 * 13);
+    put35(&p[7], (uint32_t)base);
+    for (int j = 0; j < 13; ++j) put35(&p[12 + 5 * (size_t)j], values.count(base + j) ? armValue(base + j) : j % 3 ? 1 : 0);
     p.push_back(0xF7);
     putVarlen(track, 0);
     track.push_back(0xF0);

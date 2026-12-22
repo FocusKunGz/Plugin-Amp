@@ -261,6 +261,7 @@ void RackEngine::rigChanged() {
   for (const auto& kv : m_dspWrites)
     if (kv.first >= 16000) m_panel.Receive(kv.first, kv.second, false);
   if (m_fxPage >= 0) updateFxPage();   // the new rig's effect-button assignments
+  for (auto& w : m_fxBtnWas) w.clear();   // a button held across the change has nothing to put back in the new rig
   // morph: the new rig's targets, the rig's own sound (its stream carries the parameters, not morphed)
   m_morphTarget.clear();
   m_panel.SetMorphShown({});
@@ -1869,14 +1870,16 @@ void RackEngine::EditMorphTarget(int n, double d01) {
   setMorph(m_morphPos);
 }
 
-// Patch/MorphRampRise / Fall: an index 0..115 into the firmware's RiseFallListTime ("0 s" .. "32.0 s")
+// Patch/MorphRampRise / Fall: an index 0..115 into the firmware's RiseFallListTime ("0 s" .. "32.0 s"). With the rig's
+// tempo on they are note values and follow it (manual 14.2, "Morphing"): RiseFallListNote is that list at 120 bpm.
 double RackEngine::morphRampSeconds(bool rise) const {
   const char* path = rise ? "Patch/MorphRampRise_AsTime" : "Patch/MorphRampFall_AsTime";
   const int n = nrpn(rise ? "Patch/MorphRampRise" : "Patch/MorphRampFall");
   const ParamFormat* f = m_fw.paramFormat(path);
   const int idx = n >= 0 ? m_panel.Value(n, f && f->def >= 0 ? f->def : 67) : 67;
   const std::string s = m_fw.formatValue(path, idx);
-  return s.empty() ? 2.0 : std::max(0.0, std::atof(s.c_str()));
+  const double at120 = s.empty() ? 2.0 : std::max(0.0, std::atof(s.c_str()));
+  return m_panel.Value(nrpn("Patch/TempoEnable"), 0) ? at120 * 120.0 / TempoBpm() : at120;
 }
 
 bool RackEngine::HandleMidiCC(int cc, int v) {
@@ -1898,7 +1901,10 @@ bool RackEngine::HandleMidiCC(int cc, int v) {
     // Looper Start / Stop (the doc: 1 when the button is hit, 0 at release): the Remote's first two looper keys,
     // Record / Play / Overdub and Stop (NRPN 125/88, 125/89)
     case 81: case 82: looperKey(cc - 81, v != 0); return true;
-    case 80: morphButton(v != 0); return true;   // the morph button (1 press / 0 release; Momentary per rig)
+    case 80:   // the morph button (1 press / 0 release; Momentary per rig); from a latching pedal the value is the state
+      if (m_latchPedal) startMorphRamp(v != 0 ? 16383 : 0);
+      else morphButton(v != 0);
+      return true;
     case 17: case 18: case 19: case 20: ccSetModule(cc - 16, v != 0, false); return true;   // A..D
     case 22: ccSetModule(5, v != 0, false); return true;                                    // X
     case 24: ccSetModule(6, v != 0, false); return true;                                    // MOD
@@ -2100,7 +2106,7 @@ bool RackEngine::HandleKnob(RackKnob k, double delta) {
           int idx = 0;
           for (size_t k2 = 0; k2 < list.size(); ++k2) if (list[k2].first == cur) idx = (int)k2;
           idx = std::max(0, std::min((int)list.size() - 1, idx + steps));
-          fxSetTarget(m_fxPage, i + 1, list[(size_t)idx].first);
+          fxSetTargets(m_fxPage, {{i + 1, list[(size_t)idx].first}});
         }
         return true;
       }
@@ -2327,7 +2333,12 @@ void RackEngine::effectButton(int i, bool press, bool latch) {
     effectButton(i, true);
   }
   m_fxBtnHeld[i] = press;
-  const int source = fxParam(i, "Source");
+  // A quick press latches; held for a second or more the button is momentary: the release puts back what the press
+  // switched (manual 14.2, "Latched / Momentary")
+  auto& was = m_fxBtnWas[i];
+  const auto now = std::chrono::steady_clock::now();
+  if (press) { m_fxBtnAt[i] = now; was.clear(); }
+  if (!press && now - m_fxBtnAt[i] < std::chrono::seconds(1)) was.clear();
   std::string what;
   // a target's name for the LCD: module on/off, the module's freeze / infinity / rotary speed, else the path's tail
   auto targetName = [&](int n) -> std::string {
@@ -2351,7 +2362,7 @@ void RackEngine::effectButton(int i, bool press, bool latch) {
     }
     return false;
   };
-  if (source >= 0 && m_panel.Value(source, 0) != 0) {   // assigned in the rig
+  if (!fxTargets(i).empty()) {   // assigned in the rig
     int flip = -1;   // invert the Toggle targets? The first one decides
     for (int t = 1; t <= 4; ++t) {
       const int type = m_panel.Value(fxParam(i, "Type", t), 1), mod = m_panel.Value(fxParam(i, "Modifier", t), 1);
@@ -2363,16 +2374,20 @@ void RackEngine::effectButton(int i, bool press, bool latch) {
         const int cur = m_panel.Value(n, 0) ? 1 : 0;
         if (flip < 0) flip = latch ? cur != press : 1;
         val = cur ^ flip;
-      } else continue;
+        if (!latch) was[n] = cur;
+      } else if (was.count(n)) val = was[n];
+      else continue;
       if (isControl(n)) m_panel.SetGlobal(n, val);
       else m_panel.SetValue(n, val);
       what += (what.empty() ? "" : ", ") + targetName(n) + (val ? " On" : " Off");
     }
-  } else if (press || latch) {   // nothing assigned: module A..D on / off
-    const int st = i + 1, base = ccSlotBase(st), en = nrpn(ccStomp(st, "[EnableParam]").c_str());
+  } else if (const int st = i + 1, base = ccSlotBase(st), en = nrpn(ccStomp(st, "[EnableParam]").c_str());
+             press || latch || was.count(en)) {   // nothing assigned: module A..D on / off
     if (base < 0 || en < 0 || m_panel.Value(base, 0) == 0) what = std::string(kCcModuleName[st]) + " empty";
     else {
-      const bool on = latch ? press : m_panel.Value(en, 0) == 0;
+      const int cur = m_panel.Value(en, 0) ? 1 : 0;
+      const bool on = latch ? press : press ? !cur : was[en] != 0;
+      if (press && !latch) was[en] = cur;
       m_panel.SetValue(en, on ? 1 : 0);
       what = std::string(kCcModuleName[st]) + (on ? " On" : " Off");
     }
@@ -2426,23 +2441,80 @@ void RackEngine::updateFxPage() {
   m_panel.SetCustomPage(cp);
 }
 
-void RackEngine::fxSetTarget(int index, int target, int n) {
+// What the rig has on an effect button: the NRPNs its targets switch, in order; empty = nothing assigned
+std::vector<int> RackEngine::fxTargets(int index) const {
+  std::vector<int> r;
+  if (m_panel.Value(fxParam(index, "Source"), 0) == 0) return r;
+  for (int t = 1; t <= 4; ++t) {
+    const int n = m_panel.Value(fxParam(index, "NRPN", t), 0);
+    if (n > 0 && n < 16384 && m_panel.Value(fxParam(index, "Type", t), 1) != 0) r.push_back(n);
+  }
+  return r;
+}
+
+// {target 1..4, NRPN (0 = nothing)}, one after the other, as one undo step; rig edits (STORE writes them)
+void RackEngine::fxSetTargets(int index, const std::vector<std::pair<int, int>>& set) {
   // as the device's assign macro (PedalLogic MatrixSetSlot<n> -> Modmatrix::Assign): Source = the Remote key
-  // (UI/KeystateFLB_STOMP_<n>, ProfMIDI2.xml 0x5100 + n-1) while anything is assigned, else 0. Its range is wider than
-  // a 14-bit value (and the model, the file and Rig Manager carry 14 bits): the key's low 14 bits, 0x1100 + n-1 --
-  // how the device writes it into a file is not known (no rig at hand has one); anything non-zero is "assigned".
+  // (UI/KeystateFLB_STOMP_<n>, ProfMIDI2.xml 0x5100 + n-1) while anything is assigned, else 0. The model carries 14
+  // bits: the key's low ones, 0x1100 + n-1; WriteKipr stores the key.
   constexpr int kKeystateFlbStomp1 = 0x5100 & 0x3FFF;
-  std::vector<std::pair<int, int>> w;
-  w.emplace_back(fxParam(index, "NRPN", target), n);
-  w.emplace_back(fxParam(index, "Type", target), n ? 1 : 0);
-  if (n && m_panel.Value(fxParam(index, "Modifier", target), -1) < 0) w.emplace_back(fxParam(index, "Modifier", target), 1);   // Toggle
-  bool any = n != 0;
+  std::array<bool, 5> used{};
   for (int t = 1; t <= 4; ++t)
-    if (t != target && m_panel.Value(fxParam(index, "NRPN", t), 0) > 0 && m_panel.Value(fxParam(index, "Type", t), 1) != 0) any = true;
-  w.emplace_back(fxParam(index, "Source"), any ? kKeystateFlbStomp1 + index : 0);
+    used[(size_t)t] = m_panel.Value(fxParam(index, "NRPN", t), 0) > 0 && m_panel.Value(fxParam(index, "Type", t), 1) != 0;
+  std::vector<std::pair<int, int>> w;
+  for (const auto& s : set) {
+    w.emplace_back(fxParam(index, "NRPN", s.first), s.second);
+    w.emplace_back(fxParam(index, "Type", s.first), s.second ? 1 : 0);
+    if (s.second && !used[(size_t)s.first]) w.emplace_back(fxParam(index, "Modifier", s.first), 1);   // Toggle; rigs have 0 on unused targets
+    used[(size_t)s.first] = s.second != 0;
+  }
+  w.emplace_back(fxParam(index, "Source"), used[1] || used[2] || used[3] || used[4] ? kKeystateFlbStomp1 + index : 0);
   for (const auto& kv : w) if (kv.first < 0) return;   // a firmware without the ModMatrix units
-  m_panel.ApplyValues(w, true);   // one undo step; rig edits (STORE writes them)
+  m_panel.ApplyValues(w, true);
   updateFxPage();
+}
+
+// One more target on the button, or that target off it again (the device: hold the effect button, press the module keys)
+void RackEngine::fxToggleTarget(int index, int n) {
+  int spot = 0;
+  for (int t = 4; t >= 1; --t) {
+    const int v = m_panel.Value(fxParam(index, "NRPN", t), 0);
+    const bool used = v > 0 && m_panel.Value(fxParam(index, "Type", t), 1) != 0;
+    if (used && v == n) { fxSetTargets(index, {{t, 0}}); return; }
+    if (!used) spot = t;
+  }
+  if (spot) fxSetTargets(index, {{spot, n}});
+  else ShowKnobValue("Effect Button", "4 targets in use");
+}
+
+std::vector<RackEngine::FxChoice> RackEngine::EffectButtonChoices(int i) const {
+  std::vector<FxChoice> r;
+  const auto have = fxTargets(i);
+  for (const auto& t : m_fw.matrixTargets()) {
+    const int n = t.first;
+    FxChoice c{n, t.second, std::find(have.begin(), have.end(), n) != have.end()};
+    bool fits = c.on;
+    for (int st = 1; st <= 8 && n > 0; ++st) {
+      const int base = ccSlotBase(st), type = m_panel.Value(base, 0);
+      if (base < 0) continue;
+      if (n == nrpn(ccStomp(st, "[EnableParam]").c_str())) {
+        fits = true;
+        c.name += "  (" + (type ? m_fw.typeName(type) : std::string("empty")) + ")";
+      } else if (n == base + kCcRotarySpeed) fits |= type == kCcRotaryType;
+      else if (n == base + kCcInfinity) fits |= ccIsDelay(type);
+      else if (n == nrpn(ccStomp(st, "Freeze").c_str())) fits |= ccIsDelay(type) || ccIsReverb(type);
+    }
+    if (fits) r.push_back(c);
+  }
+  return r;
+}
+
+void RackEngine::AssignEffectButton(int i, int n, bool also) {
+  if (i < 0 || i > 3) return;
+  const int own = nrpn(ccStomp(i + 1, "[EnableParam]").c_str());   // what it switches with nothing assigned
+  if (!also) fxSetTargets(i, {{1, 0}, {2, 0}, {3, 0}, {4, 0}, {1, n}});
+  else if (n != own && fxTargets(i).empty() && m_panel.Value(ccSlotBase(i + 1), 0) != 0) fxSetTargets(i, {{1, own}, {2, n}});
+  else fxToggleTarget(i, n);
 }
 
 bool RackEngine::fxPageButton(RackButton b) {
@@ -2465,15 +2537,7 @@ bool RackEngine::fxPageButton(RackButton b) {
       // the module keys")
       const int st = b == B::X ? 5 : b == B::Mod ? 6 : b == B::Delay ? 7 : b == B::Reverb ? 8 : (int)b - (int)B::StompA + 1;
       const int en = nrpn(ccStomp(st, "[EnableParam]").c_str());
-      if (en < 0) return true;
-      for (int t = 1; t <= 4; ++t)
-        if (m_panel.Value(fxParam(m_fxPage, "NRPN", t), 0) == en) { fxSetTarget(m_fxPage, t, 0); return true; }
-      for (int t = 1; t <= 4; ++t)
-        if (m_panel.Value(fxParam(m_fxPage, "NRPN", t), 0) <= 0 || m_panel.Value(fxParam(m_fxPage, "Type", t), 1) == 0) {
-          fxSetTarget(m_fxPage, t, en);
-          return true;
-        }
-      ShowKnobValue("Effect Button", "4 targets in use");
+      if (en >= 0) fxToggleTarget(m_fxPage, en);
       return true;
     }
     default:   // any other key leaves the page and does its own thing
@@ -2486,10 +2550,14 @@ bool RackEngine::fxPageButton(RackButton b) {
 RackEngine::FxLed RackEngine::EffectButtonLed(int i) const {
   FxLed r;
   if (i < 0 || i > 3) return r;
-  const int src = fxParam(i, "Source");
-  if (src >= 0 && m_panel.Value(src, 0) != 0) {   // assigned: the firmware's FlbSlotOnOff, target 1's state
-    const int n = m_panel.Value(fxParam(i, "NRPN", 1), 0), type = m_panel.Value(fxParam(i, "Type", 1), 1);
-    if (n <= 0 || type == 0) return r;
+  const auto have = fxTargets(i);
+  if (!have.empty()) {   // assigned: the firmware's FlbSlotOnOff, target 1's state
+    const int n = have[0];
+    r.what = fxTargetName(n);   // "DLY: on/off" -> "DLY", "DLY: Freeze" -> "Freeze", "Fixed Transpose" -> "Transpose"
+    const size_t colon = r.what.find(": ");
+    if (colon != std::string::npos) r.what = r.what.substr(colon + 2) == "on/off" ? r.what.substr(0, colon) : r.what.substr(colon + 2);
+    else if (r.what.compare(0, 6, "Fixed ") == 0) r.what.erase(0, 6);
+    if (have.size() > 1) r.what += "+";
     r.on = m_panel.Value(n, 0) != 0;
     r.rgb = 0xFFFFFF;
     for (int st = 1; st <= 8; ++st) {
@@ -2508,6 +2576,7 @@ RackEngine::FxLed RackEngine::EffectButtonLed(int i) const {
   const auto& led = m_panel.State().moduleLed[(size_t)Module::StompA + (size_t)i];   // nothing assigned: A..D
   r.on = led.on;
   r.rgb = led.rgb;
+  r.what = std::string(1, (char)('A' + i));
   return r;
 }
 

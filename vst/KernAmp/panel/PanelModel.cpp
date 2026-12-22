@@ -317,6 +317,8 @@ bool PanelModel::ItemVisible(const ViewItem& it, int slot) const {
       }
     }
   }
+  if (e == "Patch/Tempo Enabled")   // the rig's tempo switch: note values with it, times without (RIG page: morph Rise / Fall Time)
+    return (Value(m_fw->nrpnFor("Patch/TempoEnable"), 0) != 0) != neg;
   // Other conditions are not evaluated yet. Of a "X" / "!X" pair show the "X" branch, so mutually
   // exclusive alternatives (e.g. a time knob vs. its note-value twin) do not both appear.
   return !neg;

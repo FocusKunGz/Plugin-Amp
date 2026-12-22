@@ -2,10 +2,12 @@
 // Copyright (C) 2026 Zamphenom and KernAmp contributors. GPLv3 or later (see LICENSE).
 //
 // EffectButtonsView (2026-11-21): the four effect buttons I-IIII of the PROFILER Remote / Stage, which the rack front
-// panel does not have, as keys in the plug-in's bottom bar. A click is a press and a release (held = held, for targets
-// in Thru mode such as a freeze); right-click, or a click with Alt / Ctrl / Cmd, opens the button's assignment page on
-// the LCD (RackEngine::OpenEffectButtonPage), the plug-in's counterpart of "hold the effect button and press the module
-// keys". Each key has an LED like the Remote's (RackEngine::EffectButtonLed: target 1's state in its module's colour).
+// panel does not have, as keys in the plug-in's bottom bar. A click is a press and a release: a quick one latches, held
+// for a second or more it is momentary (RackEngine::effectButton). Right-click (or Ctrl / Cmd-click) opens a menu of what
+// the button can switch in this rig (2026-12-22, RackEngine::EffectButtonChoices), the plug-in's counterpart of "hold the
+// effect button and press the module keys"; Alt-click opens the same assignment on the LCD in browser mode
+// (RackEngine::OpenEffectButtonPage: Thru / Toggle per target). Each key has an LED like the Remote's and names what it
+// switches (RackEngine::EffectButtonLed).
 //
 // Threading: UI thread only.
 #pragma once
@@ -30,6 +32,7 @@ class EffectButtonsView : public iplug::igraphics::IControl {
   bool IsDirty() override;   // also when an LED or the open page changed
 
  private:
+  void openMenu(int i, float x, float y);
   int keyAt(float x, float y) const;
   iplug::igraphics::IRECT keyRect(int i) const;
 
@@ -38,6 +41,7 @@ class EffectButtonsView : public iplug::igraphics::IControl {
   int m_down = -1;   // the key held by the mouse
   std::array<RackEngine::FxLed, 4> m_drawn{};
   int m_drawnPage = -2;
+  iplug::igraphics::IPopupMenu m_menu;   // a member: on macOS the menu outlives the call that opens it
 };
 
 }  // namespace kernamp

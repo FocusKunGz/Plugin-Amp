@@ -126,7 +126,7 @@ Kemper Profiler 自己的 DSP 固件来出声，并封装为 VST3 插件。不�
   **踏板**（2026-11-21，ARM 逆向，见 `research/AGENTS.md`）：ARM 的 `DSPOutFilter` 把 `Controller00x_ToDSP`（400001 / 400004 / 400007）以 **DSP 参数 1 / 4 / 7** 发出，
   所以 CC 1 / 4 / 7（哇音 / 移调 / 音量）= 写 DSP 参数 1 / 4 / 7（`RackEngine::sendPedal`，不进模型、不算修改；换音色和重新预热后按当前位置重发）。
   **Morph** 在 ARM 计算（`Parameter::GetMorphedValueRaw`：`a + (((b − a) × m + 0x2000) >> 14)`）：音色 func 8 块的后一半是 Morph 值（`KiprRig::morph`），
-  CC 11 = 位置，CC 80 = Morph 键（1 按下 / 0 松开），按音色的 Rise / Fall（`RiseFallListTime`）渐变（`Idle` 推进）；有 Morph 值的参数按公式写 DSP，模型保留基础值；离散参数在中点切换（推断）；
+  CC 11 = 位置，CC 80 = Morph 键（1 按下 / 0 松开），按音色的 Rise / Fall（`RiseFallListTime`）渐变（`Idle` 推进；**2026-12-22 之前没从音色文件读，一直是 2 s，见文末“效果键 I–IIII 可以指定成 A–D 以外的”一节**）；有 Morph 值的参数按公式写 DSP，模型保留基础值；离散参数在中点切换（推断）；
   换音色回到 0。验证：`research/pedal_probe`（参数 7：−80 / −32 / −24 dBFS；哇音重心 1012 → 1601 Hz；移调 108 → 221 Hz）、`research/morph_probe`
   （D'Lux 65 Vib：8 个值与公式逐个相同，CC 80 用 2.02 s，Rise 2.0 s）、`rack_e2e`（CC 7 −64.8 dB、踏板不算修改、换音色后保持）。
   **踏板联动**（2026-11-21，系统设置 "Pedal Links"，从 PanelLogic / SystemMIDI / Stomps.xml 的逻辑引擎表读出）：SYSTEM 页第 2 页的 4 个开关
@@ -157,7 +157,7 @@ Kemper Profiler 自己的 DSP 固件来出声，并封装为 VST3 插件。不�
   引擎重建（设置变化、宿主停用再激活）会丢掉循环。
   **Morph 键**（2026-11-21）：CC 80 和"再按一次当前槽 / 音色"的 CC 50–54 都走 `RackEngine::morphButton`：音色的 `Patch/MorphSwitchMode`（16658，
   Off / On；音色文件里没有时取固件默认值 0）On = 按住生效（按下渐变到 Morph 声音、松开回来），Off = 每按一次切换、松开不管。以前 CC 80 总是 1 = Morph、
-  0 = 基础声音（相当于 On）。出厂 363 个音色都没存这个参数。
+  0 = 基础声音（相当于 On）。~~出厂 363 个音色都没存这个参数。~~（存了，在 func 6 事件里，手头的音色都是 0；Latching 踏板的 CC 80 不走 `morphButton`：均见文末“效果键 I–IIII 可以指定成 A–D 以外的”一节。）
   **TAP / Beat Scanner**（2026-11-21，反汇编 + `research/AGENTS.md`）：TAP 键在 DSP 里：`Global/Tap`（16002，ProfMIDI2.xml）按下 1 / 松开 0，
   DSP 自己测间隔并回报 `Patch/Tempo`（512）；按住时 DSP 开 Beat Scanner（回报 `Global/BeatDetectionActive` 16086 = 16383，松开 = 0），按听到的拍子
   不断回报速度（132 bpm 的点击声：3 s 130.1、10 s 131.8）。插件的 TAP 键和 CC 30 不再自己算速度（`tap()` 只在跟随宿主速度时用：只移动拍点），
@@ -170,18 +170,18 @@ Kemper Profiler 自己的 DSP 固件来出声，并封装为 VST3 插件。不�
   `ModMatrixTargetNRPNs`（模块开关、Rotary Speed、Freeze、Infinity、固定效果）里选。Type：0 Off / 1 Simple；Modifier：0 Thru / 1 Toggle（固件默认
   1 / 1）。插件（`RackEngine::effectButton`）：Source ≠ 0 时，Toggle = 每次按下把目标取反，Thru = 目标跟着键（按下 1、松开 0）；模块和固定效果开关
   算音色修改，Freeze / Infinity / Rotary 是演奏操作（`SetGlobal`）；LCD 弹出 "Effect Button II = Delay On, …"。**这两种模式的含义是按名字推断的**
-  （真正的按键处理在 ARM 原生代码 `Pedals::PedalMatrix` 里，没追完）。（锁存式踏板见文末 2026-12-22 “效果键 I–IIII 也按 Latching”。）**没有分配时切换模块 A–D**（原始 Remote 的 I–IIII，推断）：手头 477 个音色
-  （出厂 363 + PROFILING 2-0 Pack + 其他）没有一个存了 ModMatrix，所以实际几乎总走这条。验证：`rack_e2e`（CC 75 → A 开关；模拟分配
+  （真正的按键处理在 ARM 原生代码 `Pedals::PedalMatrix` 里，没追完；**手册 14.2 的说法见文末“效果键 I–IIII 可以指定成 A–D 以外的”一节**：快按 = 锁定，按住 1 s 以上 = 松开就还原）。（锁存式踏板见文末 2026-12-22 “效果键 I–IIII 也按 Latching”。）**没有分配时切换模块 A–D**（原始 Remote 的 I–IIII，推断）：手头 477 个音色
+  （出厂 363 + PROFILING 2-0 Pack + 其他）没有一个存了 ModMatrix，所以实际几乎总走这条（**错的，已被文末“效果键 I–IIII 可以指定成 A–D 以外的”一节取代**：存在 func 6 事件里，以前没读）。验证：`rack_e2e`（CC 75 → A 开关；模拟分配
   II = DLY Toggle + DLY Freeze Thru：按下 DLY 翻转且 Freeze 1、松开 Freeze 0、再按 DLY 回来、之后静音输入无残留 −87.6 dBFS）；App 的 `cc 75`。
   **效果键、分配页和灯**（2026-11-21，`panel/EffectButtonsView`）：底栏有 I–IIII 四个键（单击 = 按下 / 松开，按住就是按住），
-  右键（或 Alt / Ctrl / Cmd + 单击）打开该键的分配页（`RackEngine::OpenEffectButtonPage`，LCD 上的 `PanelModel::CustomPage`）：软旋钮 n 在固件的
+  右键（或 Alt / Ctrl / Cmd + 单击；**2026-12-22 起右键 = 菜单，只有 Alt + 单击是这个页**）打开该键的分配页（`RackEngine::OpenEffectButtonPage`，LCD 上的 `PanelModel::CustomPage`）：软旋钮 n 在固件的
   目标列表里选目标 n（Matrix.xml 的 `ModMatrixTargetList 8Stomps` 名字 + 按位置对应的 `ModMatrixTargetNRPNs`，`FirmwareUi::matrixTargets`，41 项，
   第 0 项 Clear），软键 n 切换它的 Thru / Toggle（文字取 `ModifierList`），模块键（A–D、X、MOD、DLY、REV）把该模块的开关加入第一个空目标或移除
   （设备上"按住效果键再按模块键"），EXIT 或其他键关闭。每次修改是一步 UNDO、算音色修改；Source 在有目标时写 0x5100 + n−1 的低 14 位（0x1100 + n−1：
-  它的范围超过 14 位，设备怎么存进文件未知，非 0 即"已分配"），全部清空时写 0。灯（`RackEngine::EffectButtonLed`，固件的 FlbSlotOnOff）= 目标 1 的
+  它的范围超过 14 位，设备怎么存进文件未知，非 0 即"已分配"；**现在知道了：文件里是完整的 0x5100 + n−1，见文末**），全部清空时写 0。灯（`RackEngine::EffectButtonLed`，固件的 FlbSlotOnOff）= 目标 1 的
   状态，颜色取那个模块的效果类型颜色；没有分配时 = 模块 A–D 的灯。**STORE**：音色文件里的参数块一直按"高位字节 + 14 位 id"读写，现在 `ParseKipr` /
   `kipr2stream.py` 把第一个字节当作 id 的第 14 位以上（所有现有文件都是 0，不影响）；`WriteKipr` 对文件里没有的 ModMatrix 单元追加完整的参数块
-  （0x5200 + 32 k，13 个值，没改的取固件默认值），放在末尾的非 SysEx 数据之前。这些是 ARM 端参数，`rigPayload` 按 id 选单元，不会发给 DSP。
+  （0x5200 + 32 k，13 个值，没改的取固件默认值），放在末尾的非 SysEx 数据之前（**格式已被文末“效果键 I–IIII 可以指定成 A–D 以外的”一节取代**：func 6，和设备写的一样）。这些是 ARM 端参数，`rigPayload` 按 id 选单元，不会发给 DSP。
   验证：`rack_e2e`（分配页、DLY 键加入 / 移除、软旋钮 2 选到 "DLY: Freeze"、软键 2 = Thru、按 CC 76 后灯跟着、I 的灯 = 模块 A 的灯、STORE 后读回、
   存入的音色和不带效果键的同一音色 DSP 流相同）；C++ / Python 流仍逐字节相同；App 截图（底栏四个键、LCD 分配页）。界面测试命令 `fx <i> <0|1>`、
   `fxpage <i>`，dump 里有 `fx.led<i>` / `fx.page`。RM 怎么显示这些分配、设备写出的文件格式都没有对照过。出厂音色没有一个带 Morph 值。验证：`rack_e2e` 的 "MIDI CC / NRPN, knob reset"（模块开关 + LED、CC 16、CC 26 发 StompMuteTail、连续量、NRPN、TAP 每次按下算一次、
@@ -382,7 +382,7 @@ cmake --build vst/KernAmp/build --config Release --target KernAmp-vst3
   参数块，但带 220 个值（前 110 个是参数，后 110 个是 Morph 目标值）。以前 `Kipr.cpp` 和 `tools/kipr*.py` 只认 func 2，这种音色
   加载后整个延迟 / 混响槽丢失（类型为空）。现在取前一半；`WriteKipr` 只改前一半，Morph 部分原样保留。PROFILING 2-0 Pack 里
   D'Lux 65 两个音色是这种格式，修复后尾音比 EFFECTS 旁路时高 20 dB。仍未发送：640–680 的 fixed effects 块（Python 版同样不发，
-  研究记录里追加它们输出变化 ≤ 0.2 dB）、func 6 事件（含义未知）。
+  研究记录里追加它们输出变化 ≤ 0.2 dB）、func 6 事件（~~含义未知~~：ARM 端参数，2026-12-22 起读写，见文末“效果键 I–IIII 可以指定成 A–D 以外的”一节；仍不发给 DSP）。
 - **速度上限**：Patch/Tempo 是一个 14 位值，单位 1/64 BPM，固件范围 1280–16383 = 20–256 BPM。宿主速度 > 256 时只能夹到 256。
 - **VST3 里的界面缩放**：`PLUG_HOST_RESIZE 1`，`OnParentWindowResize` 把宿主给的窗口尺寸换算成固定布局的缩放比例，
   `ConstrainEditorResize` 保持 1400:440。以前是 0，iPlug2 的 `onSize` 返回 kResultFalse，宿主把窗口改回去，Size 菜单只在 App 里有效。
@@ -920,7 +920,7 @@ imported performance (`loadPerformance`), not just highlight its row.
 ### 3b. PERFORM 的 MIDI Program Change（`RackEngine::SelectPerformanceProgram`）
 - 依据 Kemper 手册和论坛：**每个槽**有固定地址，所有槽按顺序编号，128 个程序一个 bank：`at = (bank-1)*128 + program`，  演出 = `at/5`，槽 = `at%5`（演出 1 槽 1 = bank 1 / program 0；演出 125 槽 5 = bank 5 / program 112，面板显示从 1 起）。
 - `HandleMidiCC` 处理 CC 32（Bank Select LSB，夹到 1..5，返回 false 不触发重绘）；CC 0（MSB）忽略。`KernAmp::Idle`：  `mPendingProgram` 在 PERFORM 模式走 `SelectPerformanceProgram`，其余模式保持原来的 Browse 行为。空槽不加载（和设备一样）。
-- **假设**：Bank Select LSB 取 1..5（手册写 "between 1 and 5"）；0 被当成 bank 1。如果控制器发 0..4，会差一页——用 bank 1 / program 0 实测。
+- Bank Select LSB 取 1..5；0 被当成 bank 1。（以前写的是“假设”；2026-12-22 对照 Main Manual 14.2 “Rig Change in Performance Mode”：演出 1 槽 1 = LSB 1 / program 1，演出 125 槽 5 = LSB 5 / program 113，和这里的公式一致。）
 - PERFORM LCD 左边的 `MIDI Prg # / MIDI Bank #` 用同一个公式显示当前槽（先前按演出编号算的版本是错的，已改）。
 
 ### 4. LCD 外观与文字（`LcdRaster.cpp`）
@@ -949,7 +949,7 @@ imported performance (`loadPerformance`), not just highlight its row.
 ### 9. 下一步（按价值排序）
 1. 完整构建后点一遍：PERFORM 里双击 LCD 改名、Perf Slot / Other Slot 选择器、空槽、Program Change。
 2. 对着真机或 Rig Manager 核对 Fuzz / Double Tracker / Slicer 的参数配对（见 5；2026-12-13 已按 profiler.bin 改过，剩下没核对的见“固件没有页面的 5 种效果”一条末尾）。
-3. 核对 Bank Select LSB 的起点（见 3b）。
+3. ~~核对 Bank Select LSB 的起点（见 3b）。~~（手册已确认，1..5）
 4. 按设备实际行为决定要不要做 Slot Settings / Arrange Perf.s / External Storage 页签。
 5. ~~文件演出的"导入"按钮~~（2026-12-13 已做：Rig Manager 视图 "Import Performance..."）。
 
@@ -1402,7 +1402,7 @@ imported performance (`loadPerformance`), not just highlight its row.
 ## 2026-12-22 Settings... 菜单：MIDI 踏板开关类型 Momentary / Latching（所有者：MeloAudio MIDI 踏板的 Morph 要按两次才生效）
 
 - 原因（推断，没看过所有者踏板实际发的消息；旁证见文末“效果键 I–IIII 也按 Latching”一节）：踏板开关若是锁存式，一次按下发 127、下一次发 0；CC 80（以及当前槽 / 音色上的 CC 50–54）把 0 当作"松开"，Morph 切换模式下忽略，所以每隔一次按下没反应。
-- 改动：`KernAmpConfig::latchPedal`（"0" 默认 / "1"，所有实例共用），Settings... 菜单新增两项（tag 400 / 401），`RackEngine::SetLatchPedal`。Latching 时 CC 80 和 CC 50–54 的每条消息（包括 0）都算一次按下，Morph 每次翻转，
+- 改动：`KernAmpConfig::latchPedal`（"0" 默认 / "1"，所有实例共用），Settings... 菜单新增两项（tag 400 / 401），`RackEngine::SetLatchPedal`。Latching 时 CC 80 和 CC 50–54 的每条消息（包括 0）都算一次按下，Morph 每次翻转（**CC 80 已改成按值：127 = 开、0 = 关，见文末“效果键 I–IIII 可以指定成 A–D 以外的”一节；CC 50–54 不变**），
   不看音色的 `Patch/MorphSwitchMode`；CC 50–54 的 0 也能换槽 / 音色。默认 Momentary，行为不变。其它 CC（16–35、75–78 等）不受影响（**75–78 已被文末“效果键 I–IIII 也按 Latching”一节取代**）。踏板其实是瞬时式却选 Latching 时，一按一放会翻转两次。
 - 检查：`RackEngine.cpp`、`KernAmpConfig.cpp`、`rack_e2e.cpp` `-fsyntax-only` 通过；小 harness（`RackEngine` + 真实固件目录和音色，不跑 DSP）发 127 / 0 / 127 / 0：Momentary 时 On / 无 / Off / 无，Latching 时 On / Off / On / Off，CC 80 和 CC 50 都一样；
   config 写入读出往返。`rack_e2e` 加了一条检查但**没跑**。**没有**：编译 `KernAmp.cpp`（菜单）、在 App / 宿主里点过、接真实 MeloAudio 踏板。
@@ -1434,7 +1434,7 @@ imported performance (`loadPerformance`), not just highlight its row.
   所有者的踏板（MeloAudio）是锁存式现在有旁证：所有者说 Neural DSP 里也一样，把映射改成 “CC absolute” 就好了；网上用户也说 MIDI Commander 第一踩发 127、第二踩发 0（有的固件是 64 / 0，代码只看是否为 0）。所有者踏板实际发的消息仍没看过。
 - **改动**（`RackEngine::effectButton` 新参数 `latch`，只有 CC 路径传 `m_latchPedal`；底栏的 I–IIII 键仍是按下 / 松开）：Latching 时消息的值 = 键的状态（所有者要的 absolute：127 开、0 关），不是翻转：
   没分配 = 模块 A–D 设成该值；已分配 = Thru 目标设成该值，Toggle 目标里第一个设成该值、其余只在第一个改变时跟着取反（一个键交换两个效果的分配仍然能用）。值和当前状态相同时什么都不改（不算修改、不进 UNDO），LCD 仍弹出当前状态：
-  换音色后模块本来就开着、踏板又发 127 时，那一踩看起来没反应，这是 absolute 本来的含义。Morph（CC 80）和槽 / 音色键（CC 50–54）不变，Latching 时仍是每条消息算一次按下。菜单标题改成 "MIDI pedal: Morph / slots / buttons I-IIII"。默认 Momentary，行为不变。
+  换音色后模块本来就开着、踏板又发 127 时，那一踩看起来没反应，这是 absolute 本来的含义。Morph（CC 80）和槽 / 音色键（CC 50–54）不变，Latching 时仍是每条消息算一次按下（**CC 80 已被文末“效果键 I–IIII 可以指定成 A–D 以外的”一节取代**）。菜单标题改成 "MIDI pedal: Morph / slots / buttons I-IIII"。默认 Momentary，行为不变。
 - **没改、锁存式踏板同样会碰到的**（小 harness 实测，两种设置都一样）：TAP（CC 30，独立 App 的软件 TAP）隔一次才算，按 240 bpm 踩量出 119.9；演出模式的 CC 48 / 49 踩一次就一直滚动到下一踩（2 s 走了 8 个演出）。Looper（CC 81 / 82）的 0 会被当作长按后的松开（只读代码得出，没测）。所有者没提到这几个，已告知。
   **补充（同日，所有者说自己的踏板 TAP 每次都发 CC 30 = 127，没有 0）**：这种发法 TAP 是正常的，没改。实测：独立 App（软件 TAP）240 → 239.6 bpm；插件走 DSP 的 TAP（没有宿主速度时）120 → 119.9、100 → 99.9、80 → 80.0、60 → 60.3，
   和 127 / 0 成对发的结果相同；之后换音色，速度是新音色自己的，也不算修改。一个没修的例外（只在插件、不跟随宿主速度时）：DSP 收到过一次松开之后（例如先点过面板的 TAP 键），踏板只踩一下就停，DSP 认为一直按住，Beat Scanner 开着直到下一踩。
@@ -1466,3 +1466,27 @@ imported performance (`loadPerformance`), not just highlight its row.
   （`gh api repos/<owner>/<repo>/actions/jobs/<id>/logs`）：临时加一步把截图 `sips` 缩小后 `base64` 打进日志，本地解出来看，合并前删掉。
 - **看截图时发现、没改**：独立 App 里打开 Rig Manager，屏幕放不下时窗口右边有一条空白（浅色模式是白的，深色模式几乎看不出）。原因：macOS 上 iPlug2 的 `GetScaleForScreen` 是恒返回 1 的桩（`IGraphics_include_in_plug_hdr.h`），窗口按原宽度要，系统把高度压到屏幕内，
   `OnParentWindowResize` 再按高度缩小界面，宽度就多出来一截。
+
+## 2026-12-22 效果键 I–IIII 可以指定成 A–D 以外的 / CC 80 在 Latching 时按值 / 对照 Main Manual 14.2（所有者的两个问题，随后给了手册 PDF）
+
+- **音色文件里早就有效果键的分配，以前没读**。func 6 事件 = ARM 端参数：`00 20 33 02 00 06 <slot> <id: 5 × 7 bit> (<值: 5 × 7 bit>)* F7`，id ≥ 0x4000。里面有 ModMatrix I–IIII（0x5200 / 5220 / 5240 / 5260，各 13 个值，
+  Source = 0x5100 + n−1）和 Morph 的 Rise / Fall / Momentary（0x4110–0x4112）。`ParseKipr` 现在把它们放进 `rig.params`（`rigPayload` 按 id 选单元，不发给 DSP）；`WriteKipr` 在原来的事件里改值，文件里没有某个 ModMatrix 单元时才追加一个（81 字节）。
+  2026-11-21 到 12-22 之间 STORE 写出的旧式追加块（func 2、首字节 1）仍能读、原地更新。
+  统计（`ParseKipr`）：所有者的 403 个音色里 168 个有作者自己的分配（158 个至少有一个键不是对应的 A–D；10 个把固定效果放在键上，多数是 IIII = Fixed Transpose），出厂 363 个里 142 个。有目标的都是 Type 1 / Modifier 1（Toggle）。
+- **所以现在 I–IIII 跟着每个音色自己的分配**，没有分配的仍切换 A–D（手册说设备上没分配的键灯不亮；保留 A–D 是插件一直以来的做法）。底栏每个键下面写着它切换什么（`EffectButtonLed().what`：DLY、Freeze、X+……，+ = 不止一个）。
+- **怎么分配**：右键（或 Ctrl / Cmd + 单击）底栏的键 → 菜单（`RackEngine::EffectButtonChoices`：8 个模块的开关、已装效果有的 Freeze / Infinity / Rotary Speed、已经分配的）：选一项 = 只切换它；"Also switch" 子菜单 = 再加一个 / 去掉（最多 4 个）；
+  "Not assigned" = 回到 A–D。一步 UNDO，算音色修改，STORE / Save 写进音色或演出槽。固定效果不列（插件不把它们发给 DSP，按了没声音），音色里已经分配的除外。Alt + 单击仍是 LCD 上的分配页（只在 BROWSER 模式；能选 Thru）。
+- **CC 80 在 Latching 时按值**：127 = Morph 声音、0 = 基础声音，不管之前是什么（以前每条消息翻转一次，错开一拍就变成 0 = 开）。CC 50–54 仍是每条消息算一次按下。
+- **按手册 14.2 改的**：(1) "Latched / Momentary"：效果键快按 = 锁定；按住 1 s 以上 = 松开时把这一按改过的都还原（`m_fxBtnAt` / `m_fxBtnWas`，换音色时清掉；底栏按住鼠标也一样）。顺带的好处：锁存式踏板没选 Latching 时，隔 1 s 以上踩第二下（0）就是关。
+  (2) "Morphing"：音色的 Tempo 开着时 Rise / Fall 是音符值、跟着速度（`RiseFallListNote` 就是 `RiseFallListTime` 在 120 bpm 的值，67 = 2.0 s = 1/1），所以时间 × 120 / bpm。以前没读文件，永远是 2 s；所有者带 Morph 声音的 19 个音色里 18 个是 0 / 0，现在立即切换。
+  (3) 页面条件 `Patch/Tempo Enabled` 现在按音色的 Tempo 开关求值（`PanelModel::ItemVisible`）：RIG 页的 Rise / Fall Time 显示秒或音符。Flanger / Phaser 页的 Rate 也用这个条件：Tempo 关着时从没有单位的数字变成时间（2.0 s）；Tremolo 两种显示一样。
+- **手册和插件不一样、这次没改的**：CC 33 / 34 / 35（Rotary / Infinity / Freeze）手册说任何值都切换，插件是 1–127 = 开、0 = 关；没有分配时的 Autoassign（按信号链从左到右把前四个效果给 I–IIII）、锁定模块时一起锁定它的效果键、
+  Rig Button Morph 选项、槽停用后 CC 50–54 不加载、Morph 声音打开时拧旋钮改的是 Morph 值并能 STORE：都没有。手册还说不能发松开消息的踏板应当总是发 0（CC 30 只测速度、不开 Beat Scanner；CC 48 / 49 只走一步、不滚动），插件已经支持这样发。
+  设备上分配的方法是按住效果键再按模块键；插件没做成踏板 + 面板按键，因为锁存式踏板（所有者的）发完 127 就一直算“按住”，之后按模块键会悄悄改分配。
+- **检查**：767 个音色（所有者 403 + 出厂，新旧 `Kipr.cpp`）：发给 DSP 的流（MK1 / MK2 / slim）相同，不改任何值时 `WriteKipr` 逐字节还原原文件；把文件里的单元去掉再让 `WriteKipr` 追加，3064 个事件都和设备自己写的逐字节相同。
+  `rack_e2e` 250 通过 / 7 失败（失败的 7 项和改前一样）。它的 Morph 时间测试不渲染音频，环会满，之后的写入要到下一次 `Idle` 才送出：测试里先渲染 1 s 清空。
+  不出声的小 harness（`RackEngine` + 真实固件和音色）：读出音色自己的分配、菜单的每种选择、UNDO / REDO、STORE 后重新加载、演出槽；按住 / 快按在五种踏板发法下（按下 + 松开、交替、只发 127、只发 0、鼠标）、按住时换音色。
+  `EffectButtonsView` 用代替 iPlug2 的小桩编译，模拟右键和选菜单，看过渲染图；真实 iPlug2 头文件 `-fsyntax-only` 通过。
+- **顺带查到的**：`rack_e2e` 那 7 项失败里的 "...the loaded slot reloads with it" 应该是 Linux 才有的：libstdc++ 的 `file_clock` 纪元是 2174 年，现在的文件时间是负数，`PerfBank::OverlayStamp` 取的最大值一直是 0，
+  所以文件数不变、只是被改写的 `.kipf` 不算变化。macOS（libc++）和 Windows 不受影响，代码没改。
+- **没验证**：`KernAmp.cpp` 本地没编译（只改了界面测试的一行输出和注释）；没在 Mac 上看过菜单和键上的字；没接真实踏板；设备读插件写出的文件没试过（只对照了设备自己写的格式）；手册 "Momentary" 里 “immediate return” 是否跳过 Fall Time 没法确认（插件按 Fall Time 渐变）。
