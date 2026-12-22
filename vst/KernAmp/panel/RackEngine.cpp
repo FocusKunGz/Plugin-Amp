@@ -1972,7 +1972,7 @@ bool RackEngine::HandleMidiCC(int cc, int v) {
     case 50: case 51: case 52: case 53: case 54: {
       // "value 0 closes transaction"; the slot / rig that is already loaded: its 1 and 0 are the morph button
       // ("subsequent #50 with alternating value 1 and 0 trigger Morphing", Rise / Fall / Momentary apply)
-      if (v == 0) {
+      if (v == 0 && !m_latchPedal) {
         if (m_ccSlotMorphHeld) { m_ccSlotMorphHeld = false; morphButton(false); }
         return true;
       }
@@ -2297,8 +2297,8 @@ void RackEngine::morphButton(bool press) {
     const ParamFormat* f = m_fw.paramFormat(path);
     mode = f && f->def >= 0 ? f->def : 0;
   }
-  if (mode != 0) startMorphRamp(press ? 16383 : 0);
-  else if (press) startMorphRamp((m_morphRamp.on ? m_morphRamp.to : m_morphPos) >= 8192 ? 0 : 16383);
+  if (mode != 0 && !m_latchPedal) startMorphRamp(press ? 16383 : 0);
+  else if (press || m_latchPedal) startMorphRamp((m_morphRamp.on ? m_morphRamp.to : m_morphPos) >= 8192 ? 0 : 16383);
 }
 
 void RackEngine::perfPreselectStep(int dir) {
