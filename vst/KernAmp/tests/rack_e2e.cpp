@@ -1685,8 +1685,9 @@ int main(int argc, char** argv) {
           std::to_string(r.imported) + " / " + std::to_string(r.skipped) + " / " + std::to_string(r.failed) + " " + r.error);
     const auto after = e4.BrowseList();
     check(after.size() == before + 2, "the rig browser lists them", std::to_string(before) + " -> " + std::to_string(after.size()));
+    check(std::count(after.begin(), after.end(), r.last) == 1, "ImportResult::last is one of them (Rig Exchange plays it)", r.last);
     const auto again = e4.ImportRigFolder(src);
-    check(again.imported == 0 && again.skipped == 3, "importing again copies nothing", std::to_string(again.imported) + " / " + std::to_string(again.skipped));
+    check(again.imported == 0 && again.skipped == 3 && again.last == r.last, "importing again copies nothing", std::to_string(again.imported) + " / " + std::to_string(again.skipped));
     RackEngine e5;   // no rig folder yet: a clear error, nothing written
     check(!e5.ImportRigFolder(src).error.empty(), "without a rig folder: refused with a message");
     std::system(("rm -rf \"" + dst + "\" \"" + src + "\"").c_str());

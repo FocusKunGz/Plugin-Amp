@@ -13,7 +13,9 @@
 // laid out like Kemper's Rig Manager: a source tree on the left (All Rigs > Local Library > the filters, All Performances >
 // Local Library, Import buttons), the table in the middle (Name, Date, Author, Gain bars, Favorite, Amp Name; sorted by a click on
 // a header), the details of the selected rig on the right, the loaded rig's effect chain along the bottom and a status line with
-// Duplicate (Store New Rig) and Save (Replace). Only what the plug-in knows is shown: no Rig Exchange / packs.
+// Duplicate (Store New Rig) and Save (Replace). Only what the plug-in knows is shown: no rig packs.
+// Rig Exchange (2026-12-22): Kemper's own page in a web view over the table and the details (macOS; elsewhere the entry opens the
+// browser). A rig downloaded on it is copied into the rig folder and played.
 // Performances (2026-12-22, owner: "like this, slots on the right"): the table is #, Name, Date, Author, Comment; the right
 // column is Performance Settings (name, author, tempo, comment) and one card per slot (slot name, on / off, Rig Name, Amp,
 // Cabinet). A click on a card plays that slot, a double-click renames it. Settings and on / off are shown, not edited.
@@ -35,11 +37,14 @@
 
 namespace kernamp {
 
+class ExchangeWeb;   // the web view of the Rig Exchange source (RigManagerView.cpp, macOS)
+
 class RigManagerView : public iplug::igraphics::IControl {
  public:
   RigManagerView(const iplug::igraphics::IRECT& bounds, RackEngine& engine, std::function<void()> onClose);
 
   void Open();    // refreshes the list and shows the view
+  void Hide(bool hide) override;
   void Draw(iplug::igraphics::IGraphics& g) override;
   void OnMouseDown(float x, float y, const iplug::igraphics::IMouseMod& mod) override;
   void OnMouseDrag(float x, float y, float dX, float dY, const iplug::igraphics::IMouseMod& mod) override;
@@ -79,15 +84,18 @@ class RigManagerView : public iplug::igraphics::IControl {
   void save(bool asNew);
   void importPerformance();
   void importFolder();
+  void showExchange();                              // Rig Exchange source: show / hide the site's page over the table
+  void exchangeFile(const std::string& path);       // a file downloaded there ("" = failed): into the rig folder, and play it
   bool renameAt(float x, float y);   // double-click on a name: Rigs = the rig, Performances = the performance or one of its slots
-  int rowCount() const { return m_tab == 1 ? (int)m_perfRows.size() : (int)m_rows.size(); }
+  int rowCount() const { return m_tab == 1 ? (int)m_perfRows.size() : m_tab == 2 ? 0 : (int)m_rows.size(); }
   void loadPerformance(int row, int slot = 0);
   std::string m_note;                         // result of the last import / save / rename
   int m_nRigs = 0, m_nPerfs = 0;              // sidebar counts (set by refresh)
 
   RackEngine& m_engine;
   std::function<void()> m_onClose;
-  int m_tab = 0;                              // 0 = Rigs, 1 = Performances (the same list the PERFORM mode walks)
+  int m_tab = 0;                              // 0 = Rigs, 1 = Performances (the same list the PERFORM mode walks), 2 = Rig Exchange (web page)
+  ExchangeWeb* m_web = nullptr;               // made when Rig Exchange is first opened; owned by IGraphics like this view
   std::vector<int> m_perfRows;                // Performances tab: indices into RackEngine::Performances(), empty ones left out
   std::vector<std::string> m_rows;            // rig paths, in display order
   std::string m_search;

@@ -146,7 +146,7 @@ class RackEngine {
   bool StoreSnapshot(std::string* written = nullptr);
   bool DeleteRig(std::string* movedTo = nullptr);
   // Copies every rig (.kipr / .krig, also in folders below) from `srcDir` into the rig folder; see the .cpp.
-  struct ImportResult { int imported = 0, skipped = 0, failed = 0; std::string error; };
+  struct ImportResult { int imported = 0, skipped = 0, failed = 0; std::string error, last; };   // last: the last rig copied or already there
   ImportResult ImportRigFolder(const std::string& srcDir);
   // Copies a performance file (.kipf / .kperformance, any name) into the first empty performance position.
   // Returns the position (1..125), 0 on failure (`err` says why).

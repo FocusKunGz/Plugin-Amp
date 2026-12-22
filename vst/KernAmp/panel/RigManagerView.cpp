@@ -3,6 +3,14 @@
 #include "RigManagerView.h"
 
 #include "IGraphics.h"
+#ifdef KERNAMP_RIG_EXCHANGE
+#include "IWebViewControl.h"
+#include "unzip.h"    // WDL/zlib
+
+#include <filesystem>
+#include <fstream>
+#include <unistd.h>   // mkdtemp
+#endif
 
 #include <algorithm>
 #include <cctype>
@@ -67,7 +75,45 @@ std::string clip(const std::string& s, float w, float px) {
   while (n > 0 && (s[n] & 0xC0) == 0x80) --n;
   return s.substr(0, n) + "..";
 }
+// Rig Exchange, scrolled to its search field and table. KERNAMP_EXCHANGE_URL: another page (tests/uitest/exchange_test.py)
+const char* exchangeUrl() {
+  const char* test = getenv("KERNAMP_EXCHANGE_URL");
+  return test ? test : "https://www.kemper-amps.com/rig/exchange#rigexchange-list";
+}
+#ifdef KERNAMP_RIG_EXCHANGE
+// The files in a .zip, written to `dir` without the folders they are in; nothing when `path` is not a zip.
+void unzip(const std::string& path, const std::string& dir) {
+  unzFile z = unzOpen(path.c_str());
+  for (int e = z ? unzGoToFirstFile(z) : UNZ_ERRNO; e == UNZ_OK; e = unzGoToNextFile(z)) {
+    char name[512] = "", buf[4096];
+    if (unzGetCurrentFileInfo(z, nullptr, name, sizeof name - 1, nullptr, 0, nullptr, 0) != UNZ_OK || unzOpenCurrentFile(z) != UNZ_OK) continue;
+    std::ofstream f(dir + "/" + baseName(name), std::ios::binary);
+    for (int n; (n = unzReadCurrentFile(z, buf, sizeof buf)) > 0;) f.write(buf, n);
+    unzCloseCurrentFile(z);
+  }
+  if (z) unzClose(z);
+}
+#endif
 }  // namespace
+
+#ifdef KERNAMP_RIG_EXCHANGE
+// Kemper's Rig Exchange site in the system's web view, used as in a browser (signing in included). A file the page offers for
+// download goes to a new temporary folder and then to `onFile` ("" = it failed), not to the Downloads folder.
+class ExchangeWeb : public IWebViewControl {
+ public:
+  ExchangeWeb(const IRECT& r, std::function<void(const std::string&)> onFile)
+      : IWebViewControl(r, true, [](IWebViewControl* w) { w->LoadURL(exchangeUrl()); }), m_onFile(std::move(onFile)) {}
+  void OnGetLocalDownloadPathForFile(const char* name, WDL_String& path) override {
+    std::string dir = (std::filesystem::temp_directory_path() / "KernAmp-XXXXXX").string();
+    if (mkdtemp(dir.data())) path.Set((dir + "/" + name).c_str());
+  }
+  void OnDownloadedFile(const char* path) override { m_onFile(path); }
+  void OnFailedToDownloadFile(const char*) override { m_onFile(""); }
+
+ private:
+  std::function<void(const std::string&)> m_onFile;
+};
+#endif
 
 RigManagerView::RigManagerView(const IRECT& bounds, RackEngine& engine, std::function<void()> onClose)
     : IControl(bounds), m_engine(engine), m_onClose(std::move(onClose)) {
@@ -133,6 +179,44 @@ void RigManagerView::refresh() {
   if (m_tab == 1) refreshPerfs(); else refreshRigs();
   m_scroll = std::max(0, std::min(m_scroll, rowCount() - visibleRows()));
   if (m_sel >= rowCount()) m_sel = rowCount() - 1;
+  showExchange();
+}
+
+void RigManagerView::Hide(bool hide) {
+  IControl::Hide(hide);
+  showExchange();
+}
+
+void RigManagerView::showExchange() {
+#ifdef KERNAMP_RIG_EXCHANGE
+  const bool show = m_tab == 2 && !IsHidden();
+  if (show && !m_web) {
+    const IRECT sr = sideRect();
+    m_web = new ExchangeWeb(IRECT(sr.R, sr.T, mRECT.R, sr.B), [this](const std::string& f) { exchangeFile(f); });
+    GetUI()->AttachControl(m_web);
+    m_web->OnRescale();   // the page's zoom follows the window's scale
+  }
+  if (m_web && m_web->IsHidden() == show) m_web->Hide(!show);
+#endif
+}
+
+void RigManagerView::exchangeFile(const std::string& path) {
+#ifdef KERNAMP_RIG_EXCHANGE
+  if (path.empty()) m_note = "Rig Exchange: the download failed";
+  else {
+    const std::string dir = path.substr(0, path.size() - baseName(path).size() - 1);
+    unzip(path, dir);   // the site's files could not be looked at without an account: a rig file or a .zip with one, both work
+    const auto r = m_engine.ImportRigFolder(dir);
+    std::filesystem::remove_all(dir);
+    if (r.last.empty()) m_note = m_engine.BrowseFolder().empty() ? r.error : "not a rig: " + baseName(path);
+    else {
+      m_note = (r.imported ? "added from Rig Exchange: " : "already in your rig folder: ") + baseName(r.last);
+      m_engine.SelectRig(r.last);
+    }
+  }
+  refresh();
+  SetDirty(false);
+#endif
 }
 
 void RigManagerView::ensureVisible(int row) {
@@ -209,6 +293,7 @@ void RigManagerView::drawSidebar(IGraphics& g) {
       if (!RackEngine::FilterSupported(e.first)) continue;
       row(2, 30, e.second, -1, m_tab == 0 && m_engine.RigFilter() == e.first, false, 0, e.first);
     }
+  row(0, 14, "Rig Exchange", -1, m_tab == 2, false, 2, 2);
   y += 8;
   row(0, 0, "All Performances", m_nPerfs, false, true, 2, 1);
   row(1, 14, "Local Library", m_nPerfs, m_tab == 1, false, 2, 1);
@@ -509,7 +594,7 @@ void RigManagerView::Draw(IGraphics& g) {
   g.FillRect(kBack, mRECT);
   // title bar: "Rigs (Local Library)" in the middle, close at the right
   g.FillRect(kTitle, IRECT(mRECT.L, mRECT.T, mRECT.R, mRECT.T + kTitleH));
-  g.DrawText(IText(13.f, kText, "Roboto-Regular", EAlign::Center, EVAlign::Middle), m_tab == 1 ? "Performances (Local Library)" : "Rigs (Local Library)",
+  g.DrawText(IText(13.f, kText, "Roboto-Regular", EAlign::Center, EVAlign::Middle), m_tab == 1 ? "Performances (Local Library)" : m_tab == 2 ? "Rigs (Rig Exchange)" : "Rigs (Local Library)",
              IRECT(mRECT.L, mRECT.T, mRECT.R, mRECT.T + kTitleH));
   const IRECT cr = closeRect();
   g.FillRoundRect(IColor(255, 68, 68, 72), cr, 4.f);
@@ -541,6 +626,7 @@ void RigManagerView::Draw(IGraphics& g) {
     const size_t sep = cur.find_last_of("\\/");
     std::string left = !m_note.empty() ? m_note
         : m_tab == 1 ? std::string("Click a performance or a slot to play it. Double-click a name to rename it (saved at once).")
+        : m_tab == 2 ? std::string("Download a rig on the page: it goes into your rig folder and plays.")
         : sep == std::string::npos ? std::string("(no rig folder -- choose a rig with Rig...)")
         : cur.substr(0, sep) + "   |   double-click a name to rename";
     g.DrawText(dim, clip(left, st.W() - 520, 12).c_str(), IRECT(st.L + kPad, st.T, st.R - 480, st.B));
@@ -679,7 +765,14 @@ void RigManagerView::OnMouseDown(float x, float y, const IMouseMod& mod) {
           m_engine.SetRigSort(code);
           break;
         }
-        case 2: if (m_tab != h.value) { m_tab = h.value; m_scroll = 0; m_sel = -1; } break;
+        case 2:
+#ifdef KERNAMP_RIG_EXCHANGE
+          if (h.value == 2 && m_tab == 2) m_web->LoadURL(exchangeUrl());   // clicked again: back to the list
+#else
+          if (h.value == 2) { GetUI()->OpenURL(exchangeUrl()); return; }   // no web view here: the browser, then Import Folder...
+#endif
+          if (m_tab != h.value) { m_tab = h.value; m_scroll = 0; m_sel = -1; }
+          break;
         case 3: importFolder(); return;
         case 4: importPerformance(); return;
         case 5: save(true); break;

@@ -33,4 +33,7 @@ Script steps (coordinates in the 1400 x 392 panel design space; `#` starts a com
 `panel_walkthrough.txt` walks EQ, reverb on/off, noise gate, master volume, amplifier paging and a
 rig step. No firmware, rig or audio ships here: point the app's config at your own data first.
 
+`exchange_test.py <KernAmp.app>` checks Rig Manager > Rig Exchange (the web view: downloads, typing, closing) on macOS with a
+page and rigs of its own; the macOS build runs it.
+
 The engine-level counterpart without any UI is `rack_e2e` (tests/rack_e2e.cpp).

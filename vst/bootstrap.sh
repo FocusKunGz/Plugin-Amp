@@ -58,6 +58,10 @@ echo "== iPlug2 patches (vst/patches/iplug2-*.patch) =="
 #   iplug2-vst3-program-change.patch (2026-12-13): iPlug2's VST3 wrapper has no Program Change in its IMidiMapping, so
 #   REAPER (which delivers PCs to a VST3 only that way) never reached ProcessMidiMsg. Adds a "Program Change" parameter
 #   (controller 130, program / 127), maps every MIDI channel to it, and reads kLegacyMIDICCOutEvent as MIDI too.
+#   iplug2-webview-site.patch (2026-12-22): iPlug2's macOS web view is made for a plug-in's own HTML UI; for a web site (Rig Exchange)
+#   it cancelled every key outside <input type=text> (no typing into a password field), gave Cmd+C / V / X / A to the host's menu
+#   (the standalone app has no Edit menu), and took a download only by its MIME type. Now keys stay in the page, those four edit
+#   it, and a file is, as in a browser, what the view cannot show or the site sends as an attachment.
 for p in "$HERE"/patches/iplug2-*.patch; do
   [ -e "$p" ] || continue
   if git -C "$IPLUG2_DIR" apply --reverse --check "$p" 2>/dev/null; then

@@ -254,6 +254,24 @@ foreach(_t ${PROJECT_NAME}-app ${PROJECT_NAME}-vst3 ${PROJECT_NAME}-au)
   endif()
 endforeach()
 
+# Rig Exchange in the Rig Manager view: Kemper's site in iPlug2's IWebViewControl (WKWebView). macOS only: Windows needs the WebView2
+# SDK (iPlug2::Extras::IWebViewControl fetches it) and has not been tried, so there the entry opens the browser. The source is added
+# to each plugin target, not taken from iPlug2's object library: there its Objective-C classes would have the same names in the app,
+# the VST3 and the AU (and in every other iPlug2 plug-in a host loads); here they get the target's prefix (IPlugOBJCPrefix.pch).
+# WDL's unzip code is for downloads that are a .zip.
+if(APPLE)
+  set(_web "${IPLUG2_DIR}/IPlug/Extras/WebView")
+  set(_zip unzip.c ioapi.c inflate.c inftrees.c inffast.c zutil.c crc32.c adler32.c)
+  list(TRANSFORM _zip PREPEND "${IPLUG2_DIR}/WDL/zlib/")
+  set_source_files_properties("${_web}/IPlugWebView_mac.mm" PROPERTIES COMPILE_FLAGS "-fobjc-arc")
+  foreach(_t ${PROJECT_NAME}-app ${PROJECT_NAME}-vst3 ${PROJECT_NAME}-au)
+    target_sources(${_t} PRIVATE "${_web}/IPlugWebView_mac.mm" ${_zip})
+    target_include_directories(${_t} PRIVATE "${_web}")
+    target_link_libraries(${_t} PRIVATE "-framework WebKit")
+    target_compile_definitions(${_t} PRIVATE KERNAMP_RIG_EXCHANGE=1)
+  endforeach()
+endif()
+
 # USB/IP export of a software Profiler MK1 USB device (USB librarian bring-up). POSIX sockets: not on
 # Windows yet. Descriptors come from the user's unpacked update at run time (see usb/KemperUsbDevice.h).
 if(NOT WIN32)

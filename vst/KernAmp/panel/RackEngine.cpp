@@ -1200,10 +1200,11 @@ RackEngine::ImportResult RackEngine::ImportRigFolder(const std::string& srcDir) 
     splitPath(f, dir, stem, ext);
     const std::string same = dst + "/" + stem + ext;
     std::vector<uint8_t> there;
-    if (readFile(same, there) && there == bytes) { ++r.skipped; continue; }
+    if (readFile(same, there) && there == bytes) { ++r.skipped; r.last = same; continue; }
     const std::string path = uniquePath(dst, stem, ext);
     if (!writeFile(path, bytes)) { ++r.failed; continue; }
     ++r.imported;
+    r.last = path;
   }
   return r;
 }

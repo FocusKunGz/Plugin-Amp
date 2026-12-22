@@ -14,7 +14,7 @@ KernAmp is an independent project. It is not affiliated with or endorsed by Kemp
 You need your own firmware
 --------------------------
 
-This package contains no Kemper firmware, DSP program, rigs or audio, and KernAmp downloads none. You need the
+This package contains no Kemper firmware, DSP program, rigs or audio, and KernAmp downloads none by itself. You need the
 update file (kaos.bin) of Profiler OS 14.2.1 or 14.2.2, from an official Profiler OS update package. Other OS
 versions are not expected to work.
 
@@ -72,6 +72,9 @@ Good to know
   DSP Info page shows the live load.
 - The firmware adds 4.4 ms of latency (2.9 ms with Live mode on). At sample rates other than 44.1 kHz the
   resampler adds about 2.3 ms. This latency is not reported to the host.
+- Rig Manager > Rig Exchange shows Kemper's Rig Exchange page inside KernAmp (macOS 11.3 or newer; on Windows
+  it opens your browser). Sign in there with your own Kemper account; a rig you download goes into your rig
+  folder and plays. The standalone app and each DAW keep a sign-in of their own.
 - KernAmp is a working prototype. It has not been compared systematically with a real Profiler. Classic
   Profiling and the Rig Manager link are experimental. Creating profiles with Profiling 2.0 is not supported,
   but rigs made with it play.
