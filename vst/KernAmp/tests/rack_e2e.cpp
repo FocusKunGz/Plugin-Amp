@@ -1432,6 +1432,20 @@ int main(int argc, char** argv) {
       e.HandleMidiCC(75, 1);
       e.HandleMidiCC(75, 0);
       e.Flush(nullptr);
+      {   // a latching pedal sends 127 and 0 on alternate presses: its value is the state (on / off), so every press counts;
+          // the key in the bottom bar still inverts once per click
+        auto click = [&] { e.EffectButton(0, true); e.EffectButton(0, false); };
+        std::string on;
+        e.SetLatchPedal(true);
+        for (int v : {127, 0, 127, 0}) { e.HandleMidiCC(75, v); on += std::to_string(e.Model().Value(enA)); }
+        click();
+        on += " " + std::to_string(e.Model().Value(enA));
+        e.SetLatchPedal(false);
+        if (e.Model().Value(enA) != before) click();
+        e.Flush(nullptr);
+        R.render(1);
+        check(on == "1010 1", "CC 75 from a latching pedal: module A follows the value, 127 on / 0 off", on);
+      }
       // assigned (as a rig with effect buttons stores it): II = DLY on / off (Toggle) + DLY freeze (Thru, held)
       const int src = fw.nrpnFor("ModMatrix/Slot2/Source");
       const int nT1 = fw.nrpnFor("ModMatrix/Slot2/Target1/Type"), nM1 = fw.nrpnFor("ModMatrix/Slot2/Target1/Modifier"), nN1 = fw.nrpnFor("ModMatrix/Slot2/Target1/NRPN");
@@ -1456,6 +1470,28 @@ int main(int argc, char** argv) {
       e.Flush(nullptr);
       R.render(1);
       check(e.Model().Value(enD) == d0, "...pressed again: DLY back", std::to_string(e.Model().Value(enD)));
+      {   // latching pedal, and REV as a third target in the opposite state: DLY and freeze follow the value, DLY / REV still swap
+        const int enR = fw.nrpnFor(stompP(8, "[EnableParam]")), r0 = e.Model().Value(enR);
+        const int nN3 = fw.nrpnFor("ModMatrix/Slot2/Target3/NRPN");
+        e.Model().SetValue(enR, !d0);
+        for (auto kv : std::vector<std::pair<int, int>>{{fw.nrpnFor("ModMatrix/Slot2/Target3/Type"), 1}, {fw.nrpnFor("ModMatrix/Slot2/Target3/Modifier"), 1}, {nN3, enR}})
+          e.Model().Receive(kv.first, kv.second, false);
+        std::string on;
+        e.SetLatchPedal(true);
+        for (int v : {0, 127, 0, 127, 0}) {
+          e.HandleMidiCC(76, v);
+          e.Flush(nullptr);
+          R.renderFrames(4410);
+          on += std::to_string(sent(enD)) + std::to_string(sent(frD)) + std::to_string(e.Model().Value(enR)) + " ";
+        }
+        e.SetLatchPedal(false);
+        check(on == "001 110 001 110 001 ", "CC 76 from a latching pedal: DLY, freeze = the value, REV the opposite", on);
+        e.Model().Receive(nN3, 0, false);
+        e.Model().SetValue(enD, d0);
+        e.Model().SetValue(enR, r0);
+        e.Flush(nullptr);
+        R.render(1);
+      }
       R.muteFrames = 44100 * 3;
       R.render(1);
       R.render(1);

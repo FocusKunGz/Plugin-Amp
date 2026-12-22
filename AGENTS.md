@@ -170,7 +170,7 @@ Kemper Profiler 自己的 DSP 固件来出声，并封装为 VST3 插件。不�
   `ModMatrixTargetNRPNs`（模块开关、Rotary Speed、Freeze、Infinity、固定效果）里选。Type：0 Off / 1 Simple；Modifier：0 Thru / 1 Toggle（固件默认
   1 / 1）。插件（`RackEngine::effectButton`）：Source ≠ 0 时，Toggle = 每次按下把目标取反，Thru = 目标跟着键（按下 1、松开 0）；模块和固定效果开关
   算音色修改，Freeze / Infinity / Rotary 是演奏操作（`SetGlobal`）；LCD 弹出 "Effect Button II = Delay On, …"。**这两种模式的含义是按名字推断的**
-  （真正的按键处理在 ARM 原生代码 `Pedals::PedalMatrix` 里，没追完）。**没有分配时切换模块 A–D**（原始 Remote 的 I–IIII，推断）：手头 477 个音色
+  （真正的按键处理在 ARM 原生代码 `Pedals::PedalMatrix` 里，没追完）。（锁存式踏板见文末 2026-12-22 “效果键 I–IIII 也按 Latching”。）**没有分配时切换模块 A–D**（原始 Remote 的 I–IIII，推断）：手头 477 个音色
   （出厂 363 + PROFILING 2-0 Pack + 其他）没有一个存了 ModMatrix，所以实际几乎总走这条。验证：`rack_e2e`（CC 75 → A 开关；模拟分配
   II = DLY Toggle + DLY Freeze Thru：按下 DLY 翻转且 Freeze 1、松开 Freeze 0、再按 DLY 回来、之后静音输入无残留 −87.6 dBFS）；App 的 `cc 75`。
   **效果键、分配页和灯**（2026-11-21，`panel/EffectButtonsView`）：底栏有 I–IIII 四个键（单击 = 按下 / 松开，按住就是按住），
@@ -1401,9 +1401,9 @@ imported performance (`loadPerformance`), not just highlight its row.
 
 ## 2026-12-22 Settings... 菜单：MIDI 踏板开关类型 Momentary / Latching（所有者：MeloAudio MIDI 踏板的 Morph 要按两次才生效）
 
-- 原因（推断，没看过所有者踏板实际发的消息）：踏板开关若是锁存式，一次按下发 127、下一次发 0；CC 80（以及当前槽 / 音色上的 CC 50–54）把 0 当作"松开"，Morph 切换模式下忽略，所以每隔一次按下没反应。
+- 原因（推断，没看过所有者踏板实际发的消息；旁证见文末“效果键 I–IIII 也按 Latching”一节）：踏板开关若是锁存式，一次按下发 127、下一次发 0；CC 80（以及当前槽 / 音色上的 CC 50–54）把 0 当作"松开"，Morph 切换模式下忽略，所以每隔一次按下没反应。
 - 改动：`KernAmpConfig::latchPedal`（"0" 默认 / "1"，所有实例共用），Settings... 菜单新增两项（tag 400 / 401），`RackEngine::SetLatchPedal`。Latching 时 CC 80 和 CC 50–54 的每条消息（包括 0）都算一次按下，Morph 每次翻转，
-  不看音色的 `Patch/MorphSwitchMode`；CC 50–54 的 0 也能换槽 / 音色。默认 Momentary，行为不变。其它 CC（16–35、75–78 等）不受影响。踏板其实是瞬时式却选 Latching 时，一按一放会翻转两次。
+  不看音色的 `Patch/MorphSwitchMode`；CC 50–54 的 0 也能换槽 / 音色。默认 Momentary，行为不变。其它 CC（16–35、75–78 等）不受影响（**75–78 已被文末“效果键 I–IIII 也按 Latching”一节取代**）。踏板其实是瞬时式却选 Latching 时，一按一放会翻转两次。
 - 检查：`RackEngine.cpp`、`KernAmpConfig.cpp`、`rack_e2e.cpp` `-fsyntax-only` 通过；小 harness（`RackEngine` + 真实固件目录和音色，不跑 DSP）发 127 / 0 / 127 / 0：Momentary 时 On / 无 / Off / 无，Latching 时 On / Off / On / Off，CC 80 和 CC 50 都一样；
   config 写入读出往返。`rack_e2e` 加了一条检查但**没跑**。**没有**：编译 `KernAmp.cpp`（菜单）、在 App / 宿主里点过、接真实 MeloAudio 踏板。
 
@@ -1427,3 +1427,15 @@ imported performance (`loadPerformance`), not just highlight its row.
 - **检查**：在 Linux 上用一个代替 iPlug2 的小桩（只记录绘制调用，输出 SVG，不入库）编译 `RigManagerView.cpp` + 引擎 + 真实固件数据：看过渲染图（示例演出和空演出，5 张卡片放得下），点卡片 3 加载了该槽的 rig、连点两下弹出改名框、改名写进覆盖层；
   `rack_e2e` 241 通过 / 7 失败，和改前相同的 7 项。
 - **没验证**：用真实 iPlug2 编译整个插件、macOS 上的实际画面 / 字体、真实双击。`.kperformance` 文件来的演出里这些字段是否都在没单独查（缺的就留空 / 开关默认开）。
+
+## 2026-12-22 效果键 I–IIII 也按 Latching（CC 75–78；所有者：stomp I–IIII 和 Morph 一样要踩两次）
+
+- **原因**：和 Morph 同一个。锁存式踏板每踩一次只发一条消息，127 和 0 交替；CC 75–78 把 0 当作“松开”，模块 A–D / Toggle 目标不动，所以隔一次没反应。上次加的 Settings... > Latching 只管 CC 80 和 50–54。
+  所有者的踏板（MeloAudio）是锁存式现在有旁证：所有者说 Neural DSP 里也一样，把映射改成 “CC absolute” 就好了；网上用户也说 MIDI Commander 第一踩发 127、第二踩发 0（有的固件是 64 / 0，代码只看是否为 0）。所有者踏板实际发的消息仍没看过。
+- **改动**（`RackEngine::effectButton` 新参数 `latch`，只有 CC 路径传 `m_latchPedal`；底栏的 I–IIII 键仍是按下 / 松开）：Latching 时消息的值 = 键的状态（所有者要的 absolute：127 开、0 关），不是翻转：
+  没分配 = 模块 A–D 设成该值；已分配 = Thru 目标设成该值，Toggle 目标里第一个设成该值、其余只在第一个改变时跟着取反（一个键交换两个效果的分配仍然能用）。值和当前状态相同时什么都不改（不算修改、不进 UNDO），LCD 仍弹出当前状态：
+  换音色后模块本来就开着、踏板又发 127 时，那一踩看起来没反应，这是 absolute 本来的含义。Morph（CC 80）和槽 / 音色键（CC 50–54）不变，Latching 时仍是每条消息算一次按下。菜单标题改成 "MIDI pedal: Morph / slots / buttons I-IIII"。默认 Momentary，行为不变。
+- **没改、锁存式踏板同样会碰到的**（小 harness 实测，两种设置都一样）：TAP（CC 30，独立 App 的软件 TAP）隔一次才算，按 240 bpm 踩量出 119.9；演出模式的 CC 48 / 49 踩一次就一直滚动到下一踩（2 s 走了 8 个演出）。Looper（CC 81 / 82）的 0 会被当作长按后的松开（只读代码得出，没测）。所有者没提到这几个，已告知。
+- **检查**：`rack_e2e` 加了两条（没分配的 I：127 / 0 / 127 / 0 → A 开 / 关 / 开 / 关，底栏单击仍只翻转一次；分配的 II：DLY Toggle + DLY Freeze Thru + REV Toggle（相反状态），第一条消息是 0）：改前的引擎上这两条失败（`0011 0`、`100 011 001 110 100`），改后通过；
+  其余逐条结果相同（243 通过 / 7 失败，失败的 7 项和改前一样）。`EffectButtonsView.cpp` 用真实 iPlug2 头文件 `-fsyntax-only` 通过。
+- **没验证**：`KernAmp.cpp`（只改了菜单标题的字符串）没编译；没在 App / 宿主里点过，没接真实踏板。
