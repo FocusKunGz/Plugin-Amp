@@ -1457,7 +1457,8 @@ imported performance (`loadPerformance`), not just highlight its row.
   所以 .kipr / .krig 和 .zip 都支持。登录后的链接如果开新窗口，iPlug2 会交给系统浏览器，那时要改 `IPlugWKWebViewUIDelegate.mm`。
 - **检查**：
   - Mac 真机（GitHub 的 macos-26 arm64 runner，构建出来的 App，`tests/uitest/exchange_test.py`：自带的测试网页 + 编造的音色，不需要固件，用真实的鼠标 / 键盘事件）：三种下载（附件、没有 Content-Disposition 的 .zip、text/plain 附件，其中两个同时进行）
-    都进了音色文件夹；密码框里打字和 Cmd+V；隐藏 / 显示 / 关闭 / 重开；页面还开着时 Cmd+Q 正常退出（退出码 0）。macOS 构建每次都跑它（`continue-on-error`，只是信息，看这一步的日志）。
+    都进了音色文件夹；密码框里打字和 Cmd+V；隐藏 / 显示 / 关闭 / 重开；页面还开着时 Cmd+Q 正常退出（退出码 0）。macOS 构建每次都跑它（`continue-on-error`，只是信息：这一步失败时整个构建仍是绿的，要看这一步的日志里有没有 FAIL）。
+    慢的那个文件要先发 10 KB：只先发 9 个字节时它没有到（WebKit 还没把它当成下载，下一个导航取代了它；浏览器里响应还没到就点下一个链接也是这样）。
   - 同一台 Mac 上打开过一次 Kemper 的真实页面并截图：位置、缩放、搜索框和表格都正常（第一次会弹出网站自己的 cookie 选择）。
   - Linux 上：用一个假的 `IWebViewControl` 编译 `RigManagerView.cpp` + 引擎 + 真实音色，21 项（.kipr、带目录 / `../` / 资源分支的 .zip、重复下载、不是音色的文件、失败、切换标签）；`rack_e2e` 244 通过 / 7 失败（失败的 7 项和改前一样，多出的 1 项是 `ImportResult::last`）；8 个 iPlug2 补丁在固定版本的干净副本上按顺序都能打上。
 - **没验证**：登录后从网站真正下载一个音色（要账号）；在 DAW 里（VST3 / AU）打开这个页面、在里面打字（有的宿主会截走按键，例如空格）；macOS 26 以外的系统；Windows 上的“打开浏览器”（没编译）。

@@ -45,7 +45,7 @@ PAGE = b"""<!doctype html><title>test</title>
 <input id=p type=password placeholder="test page" style="position:fixed;inset:0;width:100%;height:100%;font-size:60px">
 <script>
 p.oninput = () => fetch('/typed?' + p.value);
-[['/a', 1000], ['/Rigs.zip', 1500], ['/c', 4000]].forEach(([file, ms]) => setTimeout(() => location = file, ms));
+[['/a', 1000], ['/Rigs.zip', 2000], ['/c', 5000]].forEach(([file, ms]) => setTimeout(() => location = file, ms));
 </script>"""
 
 
@@ -57,8 +57,8 @@ def rig(tempo):   # a rig file with one parameter block (Patch/Tempo)
 zipped = io.BytesIO()
 with zipfile.ZipFile(zipped, "w", zipfile.ZIP_DEFLATED) as z:
     z.writestr("Folder/In Zip.kipr", rig(2))
-RIGS = {"Attachment.kipr": rig(1), "In Zip.kipr": rig(2), "Text.kipr": rig(3)}
-FILES = {"/a": ("application/x-kipr", "Attachment.kipr", rig(1)),          # slow: the next one starts and ends before it
+RIGS = {"Attachment.kipr": rig(1) + bytes(9999), "In Zip.kipr": rig(2), "Text.kipr": rig(3)}
+FILES = {"/a": ("application/x-kipr", "Attachment.kipr", RIGS["Attachment.kipr"]),   # slow: the next one starts and ends before it
          "/Rigs.zip": ("application/zip", None, zipped.getvalue()),        # no Content-Disposition: a type the view cannot show
          "/c": ("text/plain", "Text.kipr", rig(3))}                        # a type it could show, sent as an attachment
 typed = []
@@ -75,9 +75,9 @@ class Site(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Disposition", f'attachment; filename="{name}"')
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body[:9])
-        time.sleep(1.5 if self.path == "/a" else 0)
-        self.wfile.write(body[9:])
+        self.wfile.write(body[:-9])   # of /a 10 KB: with only a few bytes there it is no download yet, and the next one replaces it
+        time.sleep(3 if self.path == "/a" else 0)
+        self.wfile.write(body[-9:])
 
     def log_message(self, *args):
         pass
