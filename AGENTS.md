@@ -1475,7 +1475,8 @@ imported performance (`loadPerformance`), not just highlight its row.
   统计（`ParseKipr`）：所有者的 403 个音色里 168 个有作者自己的分配（158 个至少有一个键不是对应的 A–D；10 个把固定效果放在键上，多数是 IIII = Fixed Transpose），出厂 363 个里 142 个。有目标的都是 Type 1 / Modifier 1（Toggle）。
 - **所以现在 I–IIII 跟着每个音色自己的分配**，没有分配的仍切换 A–D（手册说设备上没分配的键灯不亮；保留 A–D 是插件一直以来的做法）。底栏每个键下面写着它切换什么（`EffectButtonLed().what`：DLY、Freeze、X+……，+ = 不止一个）。
 - **怎么分配**：右键（或 Ctrl / Cmd + 单击）底栏的键 → 菜单（`RackEngine::EffectButtonChoices`：8 个模块的开关、已装效果有的 Freeze / Infinity / Rotary Speed、已经分配的）：选一项 = 只切换它；"Also switch" 子菜单 = 再加一个 / 去掉（最多 4 个）；
-  "Not assigned" = 回到 A–D。一步 UNDO，算音色修改，STORE / Save 写进音色或演出槽。固定效果不列（插件不把它们发给 DSP，按了没声音），音色里已经分配的除外。Alt + 单击仍是 LCD 上的分配页（只在 BROWSER 模式；能选 Thru）。
+  "Not assigned" = 回到 A–D。一步 UNDO，算音色修改，STORE / Save 写进音色或演出槽。固定效果（640–684）不列，因为在插件里没有作用，音色里已经分配的除外：实测（220 Hz 正弦，14.2.2）把 Fixed Transpose 的 640 / 641 / 642（Arm、开、−5 半音）实时写给 DSP，或者把这些块加进音色流，都不移调
+  （同一个测试里普通的 Transpose 效果 −5 → 164.8 Hz），ARM 还做了别的，没再查。Alt + 单击仍是 LCD 上的分配页（只在 BROWSER 模式；能选 Thru）。
 - **CC 80 在 Latching 时按值**：127 = Morph 声音、0 = 基础声音，不管之前是什么（以前每条消息翻转一次，错开一拍就变成 0 = 开）。CC 50–54 仍是每条消息算一次按下。
 - **按手册 14.2 改的**：(1) "Latched / Momentary"：效果键快按 = 锁定；按住 1 s 以上 = 松开时把这一按改过的都还原（`m_fxBtnAt` / `m_fxBtnWas`，换音色时清掉；底栏按住鼠标也一样）。顺带的好处：锁存式踏板没选 Latching 时，隔 1 s 以上踩第二下（0）就是关。
   (2) "Morphing"：音色的 Tempo 开着时 Rise / Fall 是音符值、跟着速度（`RiseFallListNote` 就是 `RiseFallListTime` 在 120 bpm 的值，67 = 2.0 s = 1/1），所以时间 × 120 / bpm。以前没读文件，永远是 2 s；所有者带 Morph 声音的 19 个音色里 18 个是 0 / 0，现在立即切换。
