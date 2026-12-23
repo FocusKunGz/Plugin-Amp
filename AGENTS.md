@@ -1310,7 +1310,7 @@ imported performance (`loadPerformance`), not just highlight its row.
 
 ## 2026-12-18 Rig Manager 模块页补全（Morph 条 / 锁 / 更多菜单 / 滚动条 / Morph 点）+ Tempo Sync 切换 Time ↔ 音符（所有者要求，除 Kemper 标志外全做）
 
-- `RigManagerView::drawChain` 模块页：头部中间 Morph 条（红 = rig 的声音，蓝 = Morph 声音，拖动 = `RackEngine::SetMorphPosition`，新增的公开方法，先停掉渐变再 `setMorph`）；右边电源图标（原有）、锁（`ToggleLock`，开 = 绿）、"更多"圆点菜单（Copy / Paste / Undo / Redo，走 `HandleButton`）；每排固定 10 个，超过两排时右侧出现滚动条（滚轮在链条区域、点滚动条上 / 下半部 = 翻一排；`m_modScroll`，换模块归零）；rig 有 Morph 目标的旋钮在弧外画红点（rig 值）、蓝点（Morph 值）和蓝弧。`PanelModel::ModuleControl` 增加 `nrpn`，新增 `PanelModel::Norm01`（`Knob01` 改用它，结果不变）。没做：Kemper 标志（所有者明确不要）、Morph 条上的踏板图标、滚动条拖动。
+- `RigManagerView::drawChain` 模块页：头部中间 Morph 条（红 = rig 的声音，蓝 = Morph 声音，拖动 = `RackEngine::SetMorphPosition`，新增的公开方法，先停掉渐变再 `setMorph`）；右边电源图标（原有）、锁（`ToggleLock`，开 = 绿）、"更多"圆点菜单（Copy / Paste / Undo / Redo，走 `HandleButton`；**2026-12-23 之前四项都是 Redo，见文末**）；每排固定 10 个，超过两排时右侧出现滚动条（滚轮在链条区域、点滚动条上 / 下半部 = 翻一排；`m_modScroll`，换模块归零）；rig 有 Morph 目标的旋钮在弧外画红点（rig 值）、蓝点（Morph 值）和蓝弧。`PanelModel::ModuleControl` 增加 `nrpn`，新增 `PanelModel::Norm01`（`Knob01` 改用它，结果不变）。没做：Kemper 标志（所有者明确不要）、Morph 条上的踏板图标、滚动条拖动。
 - **Tempo Sync**：`PanelModel::ItemVisible` 里，参数名含 `Notation` / `AsNote` 的旋钮 = 同步开时显示，含 `AsTime` 的 = 同步关时显示；同步开关取该页里参数名或标签含 Tempo / Sync 的 togglebutton（其值，`Value`）。这样 Delay 页打开 Tempo Sync 后 Time（ms）换成 Note Value，Slicer / Autopanner 的 Rate 也一样（取代 FirmwareUi 里"Rate 总显示音符那个"的限制说明）。**这个规则是猜的**：本机没有固件资源，没见过 Delay 页的实际可见条件和参数名，只是按 Slicer 的 `ModulationRateTremoloAsNotation / AsTime` 命名外推；如果 Delay 的参数名不含这些字样，效果不会变，需要用 `FirmwareUi` harness 看实际参数名。
 - **没验证**：`PanelModel.cpp` / `RackEngine.cpp` `-fsyntax-only` 通过；`RigManagerView.cpp` 本机没有 iPlug2，**没编译**；没看画面、没点过、没跑 `rack_e2e`。
 
@@ -1390,7 +1390,7 @@ imported performance (`loadPerformance`), not just highlight its row.
 
 - 效果链原来是一格 "Amp / Cab"（点开只有放大器页，EQ 在面板的 EQ 键里）。现在 13 格：Amp、Cabinet（`CAB` + `Stack/Cabinet/NameTag`，点开 = `Module::Cab`，灯 = `Stack/Cabinet/[EnableParam]`，新加 `LcdState::cabName / cabOn`）。
   Amp 页多出音色栈（Tonestack）的旋钮：`PanelModel::SetAmpWithEq(true)`，只在 Rig Manager 打开期间有效（`KernAmp::SetRigMgrLayout`），`CollectPage` 因此不再把 EQ 块从 Amp 页滤掉；机架面板的 Amp / EQ 页不变。
-  旋钮在 Amp 页的顺序 = 固件页面里的顺序（EQ 块是该页第一个块，所以 Bass / Mid / Treble 在最前面）；Rig Manager 里的 Amp 页因此变长（超过两排会出滚动条）。
+  旋钮在 Amp 页的顺序 = 固件页面里的顺序（EQ 块是该页第一个块，所以 Bass / Mid / Treble 在最前面）（**2026-12-23 起最前面是 Gain，见文末**）；Rig Manager 里的 Amp 页因此变长（超过两排会出滚动条）。
 - 检查：`PanelModel.cpp` `-fsyntax-only` 通过；`RigManagerView.cpp` 只剩 iPlug2 平台头的老报错（`FONT_DESCRIPTOR_TYPE` / `fmodf`）；`KernAmp.cpp` 没编译。
   **没有**：完整构建、`rack_e2e`、看画面（13 格后每格更窄，Cabinet 名可能被截断）、实际点击；EQ 的启用开关（Tonestack on/off）没放进 Amp 页。
 
@@ -1491,3 +1491,17 @@ imported performance (`loadPerformance`), not just highlight its row.
 - **顺带查到的**：`rack_e2e` 那 7 项失败里的 "...the loaded slot reloads with it" 应该是 Linux 才有的：libstdc++ 的 `file_clock` 纪元是 2174 年，现在的文件时间是负数，`PerfBank::OverlayStamp` 取的最大值一直是 0，
   所以文件数不变、只是被改写的 `.kipf` 不算变化。macOS（libc++）和 Windows 不受影响，代码没改。
 - **没验证**：`KernAmp.cpp` 本地没编译（只改了界面测试的一行输出和注释）；没在 Mac 上看过菜单和键上的字；没接真实踏板；设备读插件写出的文件没试过（只对照了设备自己写的格式）；手册 "Momentary" 里 “immediate return” 是否跳过 Fall Time 没法确认（插件按 Fall Time 渐变）。
+
+## 2026-12-23 Rig Manager 的 Amp 页加上 Gain / 修好 ••• 菜单（所有者：“Rig Manager ไม่มีตั้ง gain ใน amp”）
+
+- **原因**：模块页的旋钮来自固件的 `ProfilerViews.xml`，它的 "Amplifier" 页没有 Gain，因为真机上 GAIN 是前面板自己的旋钮。Rig Manager 打开时盖住前面板，那时就没有地方能调 Gain。
+- **改动**：`PanelModel::CollectPage` 在 Rig Manager 打开时（`m_ampWithEq`）给 Amp 页最前面加一个 Gain（`Stack/Amp/Gain`，NRPN 1284，和前面板 GAIN、宿主参数 Gain 是同一个值）。14 个旋钮 + EQ Position，两排放得下，不用滚动；机架 LCD 的 Amp 页不变。
+  拖动、滚轮、双击还原、Option = Morph 值、UNDO、Save 都和别的旋钮一样。
+- **Liquid Profile 的数字和真机不同**（前面板的 GAIN 一直如此，没改）：手册 14.2 说这种音色的 GAIN 显示放大器型号自己的增益，另有一个 "Generic Gain"；插件显示的是后者。数据里的对应：1284 = Generic，1300 `AmpModelGain` = 型号增益（按名字和数值推断：Type = 1 的音色两者相同）。
+  所有者 403 个音色里有 58 个两者不同（6505 #2：6.9 / 3.7），出厂 363 个里 54 个。
+- **顺带修的 bug**：模块页右上角 ••• 菜单的 Copy / Paste / Undo 从 2026-12-18 起全都是 Redo：`AddItem(名字, 序号)` 的第二个参数是插入位置，不是 tag（和 2026-12-22 Amp / Cabinet 菜单同一个错）。改成 `new IPopupMenu::Item(名字, kNoFlags, 序号)`。
+- **检查**：用代替 iPlug2 的小桩编译 `RigManagerView.cpp`，接真实引擎、14.2.2 固件和 6505 #2，宿主参数镜像按 `KernAmp.cpp` 的逻辑模拟：看过渲染图；14 个旋钮逐个拖动，各自只改自己的参数；Gain 拖到 0 / 10 后值留住、宿主参数和 DSP 都收到，
+  220 Hz 正弦的谐波 / 基波 = −71 / −13 dB（原来 6.9 时 −15）；双击、滚轮、Option、Duplicate 写进文件；••• 四项。旧代码上同一个测试失败 7 项（Gain 5 项、菜单 2 项）。`RigManagerView.cpp` 用真实 iPlug2 头文件 `-fsyntax-only` 通过。
+  `rack_e2e` 加了一条：251 通过 / 7 失败，失败的 7 项和改前一样，其余逐条相同。
+- **没验证**：没在 Mac / 宿主里点过；`KernAmp.cpp` 没改。
+- **没做，已问所有者**：前面板的 VOLUME（Rig Volume）在 Rig Manager 里也没有：它在固件的 Rig 页，而效果链的 RIG 格点不开（2026-12-18 起）。让它可点只要改 `drawChain` 里那一格的 `false`；Rig 页是 9 个旋钮 + 7 个开关，两排放得下。
