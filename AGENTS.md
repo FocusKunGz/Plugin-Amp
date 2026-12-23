@@ -1503,5 +1503,6 @@ imported performance (`loadPerformance`), not just highlight its row.
 - **检查**：用代替 iPlug2 的小桩编译 `RigManagerView.cpp`，接真实引擎、14.2.2 固件和 6505 #2，宿主参数镜像按 `KernAmp.cpp` 的逻辑模拟：看过渲染图；14 个旋钮逐个拖动，各自只改自己的参数；Gain 拖到 0 / 10 后值留住、宿主参数和 DSP 都收到，
   220 Hz 正弦的谐波 / 基波 = −71 / −13 dB（原来 6.9 时 −15）；双击、滚轮、Option、Duplicate 写进文件；••• 四项。旧代码上同一个测试失败 7 项（Gain 5 项、菜单 2 项）。`RigManagerView.cpp` 用真实 iPlug2 头文件 `-fsyntax-only` 通过。
   `rack_e2e` 加了一条：251 通过 / 7 失败，失败的 7 项和改前一样，其余逐条相同。
-- **没验证**：没在 Mac / 宿主里点过；`KernAmp.cpp` 没改。
+- **没验证**：没在 Mac / 宿主里点过；`KernAmp.cpp` 没改。**macOS 构建还没跑**：2026-12-23 起 GitHub 拒绝启动所有 job（annotation："recent account payments have failed or your spending limit needs to be increased"，重试一次相同）。
+  仓库是 private，构建要算额度：12-14 建库以来 macOS 46 次约 340 分钟、Windows 37 次约 204 分钟（每次改动构建两次：PR 一次，merge 后 `main` 一次）。要所有者在 github.com/settings/billing 处理，之后重跑 PR #17 的构建。
 - **没做，已问所有者**：前面板的 VOLUME（Rig Volume）在 Rig Manager 里也没有：它在固件的 Rig 页，而效果链的 RIG 格点不开（2026-12-18 起）。让它可点只要改 `drawChain` 里那一格的 `false`；Rig 页是 9 个旋钮 + 7 个开关，两排放得下。
