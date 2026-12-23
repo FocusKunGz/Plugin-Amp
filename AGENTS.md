@@ -1268,7 +1268,7 @@ imported performance (`loadPerformance`), not just highlight its row.
 ## 2026-12-18 Rig Manager：chain 显示效果名 + 软旋钮（所有者：Stomp A..Reverb 改成用的效果名，并能像真机一样转旋钮；旋钮要"鸡头"样式）
 
 - **改了什么**：`LcdState::chainName`（`PanelModel::Rebuild`：`FirmwareUi::typeName`，放大器用 NameTag，空槽为空）；`RigManagerView::drawChain` 里每格下面的标签从 "Stomp B" 改成效果全名（超宽截断 `..`，空槽 / 固定格仍是原标签）。点击一格 = `RackEngine::HandleButton`（和面板上的键同一条路径，面板也跟着打开该模块；已打开的不会再点一次关掉），当前模块的格子有橙色框。链条下面新增一行（`kChainH` 86 → 190）：模块名、页码 `< n/m >`、On/Off、4 个软旋钮（鸡头旋钮：LED 弧 + 暗色旋钮体 + 后宽前窄的指针；上下拖动 150 px = 全范围，滚轮，400 ms 内再按一次 = `ResetKnob` 回到 rig 载入时的值）、该页的软键开关（Position / Freeze 之类）。旋钮走 `HandleKnob(Soft1..4)`，所以撤销 / 重做、算 rig 修改、LCD 弹出都和面板一致。窗口设计高度 780 → 884（`kRigMgrDesignH`、`PLUG_MAX_HEIGHT`），表格高度不变。
-- **限制（如实）**：一次只显示当前页的 4 个旋钮（模型一次只开一页），真机截图是整个模块一屏；要看其它参数用 `<` `>` 翻页。Rig 格不可点。
+- **限制（如实）**：一次只显示当前页的 4 个旋钮（模型一次只开一页），真机截图是整个模块一屏；要看其它参数用 `<` `>` 翻页。Rig 格不可点（**2026-12-23 起可以点开，见文末“RIG 格可以点开”一节**）。
 - **检查**：`RigManagerView.cpp` 用 iPlug2 固定版本头文件 + VST3 接口头 `-fsyntax-only` 通过；`PanelModel.cpp` 语法通过。**没有**：完整构建、看过实际画面（坐标 / 旋钮大小是估的）、宿主里测窗口高度、`rack_e2e`、拖动手感。`tests/uitest` 里点 Rig Manager 的坐标仍是旧的。
 - 改动的文件：`panel/PanelModel.{h,cpp}`、`panel/RigManagerView.{h,cpp}`、`KernAmp.cpp`、`config.h`。
 
@@ -1503,6 +1503,24 @@ imported performance (`loadPerformance`), not just highlight its row.
 - **检查**：用代替 iPlug2 的小桩编译 `RigManagerView.cpp`，接真实引擎、14.2.2 固件和 6505 #2，宿主参数镜像按 `KernAmp.cpp` 的逻辑模拟：看过渲染图；14 个旋钮逐个拖动，各自只改自己的参数；Gain 拖到 0 / 10 后值留住、宿主参数和 DSP 都收到，
   220 Hz 正弦的谐波 / 基波 = −71 / −13 dB（原来 6.9 时 −15）；双击、滚轮、Option、Duplicate 写进文件；••• 四项。旧代码上同一个测试失败 7 项（Gain 5 项、菜单 2 项）。`RigManagerView.cpp` 用真实 iPlug2 头文件 `-fsyntax-only` 通过。
   `rack_e2e` 加了一条：251 通过 / 7 失败，失败的 7 项和改前一样，其余逐条相同。
-- **没验证**：没在 Mac / 宿主里点过；`KernAmp.cpp` 没改。**macOS 构建还没跑**：2026-12-23 起 GitHub 拒绝启动所有 job（annotation："recent account payments have failed or your spending limit needs to be increased"，重试一次相同）。
-  仓库是 private，构建要算额度：12-14 建库以来 macOS 46 次约 340 分钟、Windows 37 次约 204 分钟（每次改动构建两次：PR 一次，merge 后 `main` 一次）。要所有者在 github.com/settings/billing 处理，之后重跑 PR #17 的构建。
-- **没做，已问所有者**：前面板的 VOLUME（Rig Volume）在 Rig Manager 里也没有：它在固件的 Rig 页，而效果链的 RIG 格点不开（2026-12-18 起）。让它可点只要改 `drawChain` 里那一格的 `false`；Rig 页是 9 个旋钮 + 7 个开关，两排放得下。
+- **没验证**：没在 Mac / 宿主里点过；`KernAmp.cpp` 没改。macOS 构建通过（run 51281870062，`exchange_test` 和 auval 也通过）。那天 GitHub 先拒绝启动所有 job（annotation："recent account payments have failed or your spending limit needs to be increased"），
+  所有者处理了账单后重跑。仓库是 private，构建要算额度：12-14 建库以来 macOS 46 次约 340 分钟、Windows 37 次约 204 分钟（每次改动构建两次：PR 一次，merge 后 `main` 一次）。
+- 前面板的 VOLUME（Rig Volume）当时在 Rig Manager 里也没有：已加，见下一节。
+
+## 2026-12-23 Rig Manager 的 RIG 格可以点开：Rig Volume（所有者：“เพิ่ม Rig Volume”）
+
+- **改动**：效果链最左边的 RIG 格和别的格一样可以点了（`drawChain`、`ModuleOfButton`），打开固件的 Rig 页：Panorama、Transpose、DLY+REV R.、**Rig Volume**（第 4 个旋钮，`Patch/Volume`，NRPN 513，和前面板 VOLUME、宿主参数是同一个值）、
+  Range / Location（音量踏板）、Parallel Mix / Path、Tempo、Rise / Fall Time、Momentary、Spillover Off。9 个旋钮 + 7 个开关，两排，不用滚动。
+- **这一页带出来的旧问题，一起修了**（前两个在机架 LCD 的 RIG 页上也有）：
+  (1) Rise / Fall Time 是 0..115 的序号（`Patch/MorphRampRise / Fall`，16656 / 16657），旋钮却按 14 位转，拧一点就从 2.0 s 变成 290 s，STORE 会写进音色。现在一档一档转、夹在范围里（`PanelModel::SemitoneFormat`）。
+  不能对所有“声明范围 < 128”的参数都这样做：`ModulationRate` 声明 0..127，音色里存的却是它的 128 倍（到 16256），那样会弄坏 Flanger / Phaser / Chorus 的 Rate。
+  (2) Tempo 能转到 20 bpm 以下直到 0：`TurnSoftKnob` 不再低于固件声明的最小值（1280 = 20 bpm）。
+  (3) Option + 拖 Rise / Fall Time 会给它一个 Morph 值并发给 DSP，而 ≥ 16384 的号发出去会变成别的参数（16656 → 272）：`EditMorphTarget` 直接返回。
+  (4) 右键 IN / Amp / Cabinet / OUT 会弹出选了没反应的效果菜单；右键已经打开的效果槽会关掉它的页面、不弹菜单（`chooseEffect`）。
+  (5) 多选项的控件（固件的 `modeselection`：Location、Main Output、Imprint Select、Pedal Mode……）把当前值写在名字的位置，下面总是 "Off"（例如 "Input / Off"）；现在名字在上、当前值在下（`ModuleControl::value`）。
+- **没有作用、没改的**（机架 LCD 上也一样）：这一页的 Volume Pedal（真机的 Lock Volume Pedal）和 Lock Tempo 两个开关（`UI/LockState…`，插件里没有代码用它们）；这一页的锁图标和 ••• 的 Copy / Paste。
+- **检查**：和上一节同一种测试（真实引擎、14.2.2 固件、6505 #2、代替 iPlug2 的小桩；看过渲染图）：每个旋钮和开关只改自己的参数；Rig Volume 拖到 +12 dB / 0 dB / −∞ 时 220 Hz 正弦的输出是 −4.2 / −16.2 / −240 dBFS，宿主参数和 DSP 都收到；
+  双击、滚轮、Option、Duplicate 写进文件；右键 11 种情况。改之前的代码同一个测试失败 12 项。另外量了声音：Panorama、Transpose、Parallel Path / Mix、Range 都有作用；
+  DLY+REV R. 拉到 +100% 时干声的混响消失、延迟不变（TwoTap Delay + Easy Reverb：短音之后 0.15–0.5 s 的尾音 −57.9 → −102 dBFS），和手册一致。
+  `rack_e2e` 加了两条：253 通过 / 7 失败，失败的 7 项和改前一样，其余逐条相同。`RigManagerView.cpp` 用真实 iPlug2 头文件 `-fsyntax-only` 通过。
+- **没验证**：没在 Mac / 宿主里点过；`KernAmp.cpp` 没改。
