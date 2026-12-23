@@ -346,7 +346,7 @@ cmake --build vst/KernAmp/build --config Release --target KernAmp-vst3
 - Rig Manager（**2026-12-17 起外观和窗口大小已被文末“Rig Manager 改成真机样子”取代**；下面是旧的列表式说明，功能仍有效）（`panel/RigManagerView`，底栏按钮打开，盖在面板上）：列出音色目录（与 `BrowseList` 同一筛选 / 排序），可搜索，
   点一行加载，上下键切换，Esc 关闭。UI 测试脚本支持 `rigmgr` / `key up|down|esc`。
 - 其余按键：TYPE 按固件 `ClassicTypes`（96 种）切换效果，新效果用固件声明的参数默认值；COPY / PASTE 以模块的 ProfMIDI unit 为单位
-  （音色页 = 整个音色），粘贴是一步 UNDO；LOCK 记下打开模块的参数，换音色后重新写入；STOMPS / STACK / EFFECTS 切换
+  （音色页 = 整个音色），粘贴是一步 UNDO；LOCK 记下打开模块的参数，换音色后重新写入（**AMP / CAB / 整个音色都只带参数，不带 profile 和名字，见文末“前面板对照手册”一节**）；STOMPS / STACK / EFFECTS 切换
   `Effects/StompEffects/Mute` / `Stack/Mute` / `Effects/Mute`（576–578）。**这三个 "Mute" 参数 1 = 区段生效、0 = 旁路**（所有音色文件
   都是 1；Stack/Mute = 0 时输出低约 25 dB）。SYSTEM / QUICK 的页面定义（ProfilerGUI*.xml）不在更新包里，暂不亮。
 - 模式旋钮：TUNER 发 `Global/Tuner/TunerSelected` = 1（16080），DSP 按 TunerMute（启动流里是 1）自己静音（实测 −69 dB）；LCD 上的音高
@@ -1151,7 +1151,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 
 ## 2026-12-15（更正 2）TAP：插件跟宿主、standalone 自己算（所有者：插件应该固定跟 DAW；standalone 应该能 tap，但不行）
 
-- **撤销**：上一版 `KernAmp::ButtonPressed` 里“跟宿主时按 TAP 先关 Tempo Sync”的改动已删除。插件里 Tempo Sync 开着且宿主给了速度时，TAP 只移动拍点，速度跟 DAW（原设计）。
+- **撤销**：上一版 `KernAmp::ButtonPressed` 里“跟宿主时按 TAP 先关 Tempo Sync”的改动已删除（**2026-12-23 查到：那段代码还在，见文末“前面板对照手册”一节**）。插件里 Tempo Sync 开着且宿主给了速度时，TAP 只移动拍点，速度跟 DAW（原设计）。
 - **standalone**：DSP 自己的 TAP（`dspTap`）在 standalone 里不起作用（插件里关了 Sync 后同一条路径是好的，原因没找到；两边的差别只在 APP 的 64 帧分块 / 无宿主，代码里没有 TAP 专属的分支）。
   现在 APP 构建里 `mRack.SetSoftTap(true)`（`KernAmp::ProcessBlock`，在 `SetFollowHostTempo(false)` 旁），面板 TAP 和 CC 30 走 `RackEngine::tap()`（UI 时钟量间隔，最近 5 次的平均，停顿 > 2 s 重新开始，
   写 `Patch/Tempo`，和以前跟宿主时的 `tap()` 是同一段）。代价：standalone 里没有 Beat Scanner（本来鼠标按住也不做）。面板 TAP 的“松开留到下一次 Idle”（`m_tapRelease`）保留，只影响走 DSP 的情况（插件）。
@@ -1585,3 +1585,32 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   - 上面 7 项里的 "...the loaded slot reloads with it" 和 `rm_net_test` 在 Linux 上的 4 项失败（改前的代码也一样）确认是 libstdc++ 文件时间为负的问题：把 `OverlayStamp` 的起始值临时改成最小值后都通过。macOS / Windows 不受影响，代码没改。
   - macOS 构建通过（run 51340321247，第三次才等到 Mac）：引擎单元测试、`exchange_test`（下载间隔 3 s 之后三种下载都到）和 auval 也通过。
 - **没验证**：没在 Mac / 宿主里点过（拖放的手感、菜单的位置）；设备 / 真 Rig Manager 读这些演出没试过。
+
+## 2026-12-23 前面板对照手册（Main Manual 14.2 + Head / Rack Quick Start 2025；只检查，没有改代码；所有者：“เอาตัว rack เป็น reference นะ เช็คว่าหน้าเครื่องทำไรได้”）
+
+- **做法**：`RackEngine` / `PanelModel` + 14.2.2 固件，每个键和旋钮在五个模式里各试一次；真实的 `RackPanel.cpp` 用代替 iPlug2 的小桩画在 CPU 上，并接收点击；有声音的项目用真实 DSP 量电平。页码是 Main Manual 的。
+- **现在是错的**：
+  1. 主页软键 3 = Delete，确认框的 "Yes" 也在软键 3 上：双击就把正在用的音色移进 `Trash`（点击试过，文件数 4 → 3）。设备主页的软键 3 是空的，Delete 在 BROWSE 的列表窗口里（p. 23）。模式旋钮在 OFF 时屏幕是黑的，但所有键和灯照常，这个双击也一样有效。
+  2. COPY / PASTE / LOCK 对 AMP、CAB、整个音色只带参数：blob（0x11 + 0x21 = amp，0x31 + 0x41 = cab）和名字标签仍是目标音色的，锁的标记却亮着。效果槽正确。能带 blob 的现成路径：`SwapProfile` → `PreviewRig`。
+     锁定之后再拧的值也留不住：换音色后回到按 LOCK 那一刻的值（NOISE GATE 8192 → 拧到 9830 → 8192；`m_lock` 只在 `ToggleLock` 里写）；设备上锁定的模块等于全局设置（p. 38）。
+  3. MASTER VOLUME 第一次一碰，声音掉 8.7 dB：面板显示 −12.0 dB（8192），DSP 开始时的实际增益却是 −3.3 dB（以 16383 为 0 dB；3 个音色、3 个频率、左右声道都一样，后台预热也一样）。启动流里的 `encMulti(16256, {8192, …})` 没有生效，预热之后再发同一条就有效，原因没查。
+     改的时候让面板从 −3.3 dB 开始；直接补发 8192 会让所有人的声音小 8.7 dB。其他 44 个主页 / 放大器 / 输出的值重写一遍，声音都不变。
+  4. PERFORM：在一个槽里改的值，换到别的槽再回来就没了（Gain 8028 → 1234 → 8028）；设备保留到换演出为止（p. 328）。另外软键 1–2 亮着但没有标签，按了会改浏览器的筛选 / 排序；COPY 弹出的名字是 "0"；演出名压在框的上边线上，左边 "MIDI Pr.." 被截断。
+  5. TAP：插件跟随宿主速度时，按一次面板 TAP 就把 Tempo Sync 关掉（`KernAmp::ButtonPressed` 开头那段，2026-12-15 就该删掉；这一半只读了代码）。TAP 灯一直闪；设备只在音色的 Tempo 开着时闪（p. 82）。
+  6. 调音器的三个 LED 从来不亮（设备在所有模式都亮，p. 74），OUTPUT 的 LED 也从来不亮。
+- **能用，但和设备不同**：
+  - BROWSE：设备弹出 8 行的音色列表；打开效果时选的是预设；PERFORM 里是选一个音色放进当前槽（p. 23、25–27、37）。插件没有列表，直接换音色（打开的效果页会关掉），PERFORM 里换的是演出。
+  - TYPE：设备只换效果类型、参数不变（p. 37），插件把参数变回默认值；主页上设备是 Views，PERFORM 里是搜索演出，插件里没反应。
+  - 模块键：设备短按 = 开 / 关，按住 = 打开（p. 22）；插件一按就打开。QUICK：默认是 PURE CABINET 开 / 关（p. 36），插件是自己拼的一页。LOCK：设备是按住 LOCK 再按模块键，按住能看总表（p. 38）；插件只锁打开的模块。
+  - INPUT 段（包括 NOISE GATE）在 Browser 模式默认锁定，不跟音色走，PERFORM 里不锁（p. 30）；插件里总是跟音色走。现在的办法：打开 INPUT 按 LOCK。
+  - PERFORM 里 <PAGE> 也能换槽（p. 327），插件里没反应。STORE 没有 Rename、模块预设、演出的编辑页。Views / Sort 一步一步走，没有列表，也没有 My Rigs / Last Imported。
+  - SYSTEM、RIG 只有一部分；OUTPUT 有 7 页，同一项出现两次（别的机型的），还有插件没有的输出；INPUT 第 2 页的 "Source" 显示 "?"。TUNER / PROFILER 模式里按模块键会打开屏幕上看不到的页面。已修改的标记是方块，设备是 "E"。
+  - EQ 键的 ON / OFF 没有作用：1410 和 1409 都不改变声音（低音 / 高音拧到头时也一样）。手册只说 EQ 键是打开 EQ 页的快捷键（p. 184）。
+- **没有的**：工厂预设（见下一条）；按住类功能：TAP = Beat Scanner（p. 83）、RIG 2 s = 收藏（p. 353）；调音器显示升号的选项（设备默认降号，插件总是升号）；音量踏板到底（CC 7 = 0）打开调音器（p. 75）；RIG 菜单里的标签 / Morph / 效果键 / 快照页；
+  Liquid Profile 的几项（Amp Model、Restore……）；PROFILER 模式里 ON/OFF 静音参考放大器（p. 381）。
+- **和设备一样**：模式旋钮、STOMPS / STACK / EFFECTS、GAIN、VOLUME、DELAY / REVERB 四个旋钮、4 个软旋钮、Store Snapshot、UNDO / REDO、EXIT、ON/OFF、RIG 十字、INPUT 灯、调音页的键和 Reference Pitch。
+- **给实现的人**：
+  - 预设就在用户自己的 `F/factory.db` 里（`MiniSqlite` 已经能读）：表 `stomps` 461 个、`amps` 53、`cabs` 18、`stacks` 54、`outputs` 10；`data` 和音色一样是一串 SysEx 事件（func 3 = 字符串，func 2 = 参数块，func 4 = profile），名字的字符串号是 6400 / 1280 / 1536 / 577 / 16268。所以不用往仓库里放任何数据。
+  - `RackHost` 只有 `ButtonPressed`，没有松开事件：所有“按住”的功能都要先加上它。鼠标不能同时按两个键，LOCK + 模块键要做成 LOCK 按下后等下一个键。
+- **没验证**：没在 Mac / 宿主 / 真机上看过；手册写的是现在的机型，旧款 Rack 的 EQ / STOMPS / EFFECTS 键只提到几句。
+- **等所有者决定先做哪个**（建议的顺序）：上面 6 个错 → BROWSE / TYPE 的列表和预设 → 短按 / 按住、QUICK、LOCK、<PAGE>、INPUT 锁定 → 其余的页面和灯。
