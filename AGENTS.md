@@ -1583,4 +1583,5 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   - 值列表（真实 DSP）：Rotary 的快慢经页面开关、CC 33、效果键 II 各一次：6.6 / 0.75 Hz；音程键从 Unison 走完 54 项回到 Unison；新选 Harmonic Pitch / Dual / Melody / Quad Harmonic 的音程 = 64 / 64 / 68 / 73。
     音程的名字和声音对得上（440 Hz 正弦，E 调）：+3rd = +4 半音，-3rd = -3，+5th = +7，±1 Oct = ±12，+2 Oct = +24。
   - 上面 7 项里的 "...the loaded slot reloads with it" 和 `rm_net_test` 在 Linux 上的 4 项失败（改前的代码也一样）确认是 libstdc++ 文件时间为负的问题：把 `OverlayStamp` 的起始值临时改成最小值后都通过。macOS / Windows 不受影响，代码没改。
+  - macOS 构建通过（run 51340321247，第三次才等到 Mac）：引擎单元测试、`exchange_test`（下载间隔 3 s 之后三种下载都到）和 auval 也通过。
 - **没验证**：没在 Mac / 宿主里点过（拖放的手感、菜单的位置）；设备 / 真 Rig Manager 读这些演出没试过。
