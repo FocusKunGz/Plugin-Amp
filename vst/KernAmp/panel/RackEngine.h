@@ -145,7 +145,7 @@ class RackEngine {
   bool StoreRig(bool asNew, std::string* written = nullptr);
   bool StoreSnapshot(std::string* written = nullptr);
   bool DeleteRig(std::string* movedTo = nullptr);
-  // Copies every rig (.kipr / .krig, also in folders below) from `srcDir` into the rig folder; see the .cpp.
+  // Copies every rig (.kipr / .krig, also in folders below) from `srcDir` into the rig folder; see the .cpp. `srcDir` may be one rig file.
   struct ImportResult { int imported = 0, skipped = 0, failed = 0; std::string error, last; };   // last: the last rig copied or already there
   ImportResult ImportRigFolder(const std::string& srcDir);
   // Copies a performance file (.kipf / .kperformance, any name) into the first empty performance position.
@@ -279,9 +279,8 @@ class RackEngine {
   std::vector<FxChoice> EffectButtonChoices(int index) const;
   void AssignEffectButton(int index, int nrpn, bool also);
   int MorphPosition() const { return m_morphPos; }
-  void EditMorphTarget(int nrpn, double delta01);   // UI: Option + soft knob in the Rig Manager: moves the parameter's Morph value
+  bool EditMorphTarget(int nrpn, double delta01);   // UI: Option + soft knob in the Rig Manager: moves the parameter's Morph value
   void SetMorphPosition(int p) { m_morphRamp.on = false; setMorph(p); }   // UI: the Rig Manager's morph bar   // 0 = the rig's sound, 16383 = its morph sound
-  const std::map<int, int>& MorphTargets() const { return m_morphTarget; }
   // Pedal links (SYSTEM page; the firmware's System/MIDI/VolumePedal_to_Wah, PitchPedal_to_Wah, Morph_to_Wah,
   // Morph_to_Pitch). As a 4-digit string for the config ("0011" = the firmware's defaults); "" = defaults.
   void SetPedalLinks(const std::string& links);
@@ -504,12 +503,12 @@ class RackEngine {
   void resendPedals();
   // Morph (CC 11 pedal, CC 80 button): done by the ARM, not the DSP -- Access::LogicEngine::Parameter::GetMorphedValueRaw
   // (0xA00CA1F8): value = base + (((morph - base) * position + 0x2000) >> 14), position 0..16383; the result goes to the
-  // DSP like any write. The rig's morph targets (func 8 blocks, KiprRig::morph) where they differ from the parameter.
+  // DSP like any write. The rig's Morph values are in the model (PanelModel::MorphTargets).
   double m_morphAcc = 0;               // fractional steps of EditMorphTarget
-  std::map<int, int> m_morphTarget;   // nrpn -> morph value
   int m_morphPos = 0;
   struct MorphRamp { bool on = false; int from = 0, to = 0; double seconds = 0; std::chrono::steady_clock::time_point start; } m_morphRamp;
   void setMorph(int position);
+  void sendMorph();
   double morphRampSeconds(bool rise) const;
   std::chrono::steady_clock::time_point m_popupUntil;
 

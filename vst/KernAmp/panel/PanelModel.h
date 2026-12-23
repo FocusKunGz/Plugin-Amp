@@ -225,6 +225,9 @@ class PanelModel {
   bool OpenModuleOn() const { const int n = OnOffNrpn(); return n >= 0 && Value(n, 0) != 0; }
   double SoftKnobValue01(int i) const;
   double Norm01(int nrpn, int value) const;   // a value of that parameter as a knob position 0..1
+  const ParamFormat* SemitoneFormat(int nrpn) const;   // the format of a parameter whose knob goes step by step, else null
+  bool CanMorph(int nrpn) const;              // the firmware can morph it
+  std::map<int, int> MorphTargets() const;    // parameter -> its Morph value (a value of the model under kMorphId), where it has one
   double Knob01(int nrpn) const;
 
   // (nrpn, 14-bit value) writes the DSP should receive, in order; clears the queue.
@@ -277,7 +280,6 @@ class PanelModel {
   PerformView m_perform;
   CustomPage m_custom;
   std::array<double, 4> m_semitoneAcc{};   // soft-knob movement of a pitch parameter not yet a whole semitone
-  const ParamFormat* SemitoneFormat(int nrpn) const;
   ProfilingView m_profiling;
   struct { bool open = false; std::string label, value, orig; float bar = -1; } m_popup;
   std::string m_modeMessage;

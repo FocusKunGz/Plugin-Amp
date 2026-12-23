@@ -262,18 +262,10 @@ void RackEngine::rigChanged() {
     if (kv.first >= 16000) m_panel.Receive(kv.first, kv.second, false);
   if (m_fxPage >= 0) updateFxPage();   // the new rig's effect-button assignments
   for (auto& w : m_fxBtnWas) w.clear();   // a button held across the change has nothing to put back in the new rig
-  // morph: the new rig's targets, the rig's own sound (its stream carries the parameters, not morphed)
-  m_morphTarget.clear();
+  // morph: the rig's own sound (its stream carries the parameters, not morphed)
   m_panel.SetMorphShown({});
   m_morphPos = 0;
   m_morphRamp.on = false;
-  if (m_haveRig)
-    for (const auto& blk : m_rig.morph) {
-      auto it = m_rig.params.find(blk.first);
-      if (it == m_rig.params.end()) continue;
-      for (size_t k = 0; k < blk.second.size() && k < it->second.size(); ++k)
-        if (blk.second[k] != it->second[k]) m_morphTarget[blk.first + (int)k] = blk.second[k];
-    }
   {   // Patch/Tempo for the audio thread's host tempo (it never reads m_fw)
     const int n = nrpn("Patch/Tempo");
     const ParamFormat* pf = n >= 0 ? m_fw.paramFormat("Patch/Tempo") : nullptr;
@@ -334,7 +326,7 @@ bool RackEngine::Copy() {
   Clip c;
   auto take = [&](Module m) {
     std::vector<int> v;
-    for (int n : m_panel.ModuleUnit(m)) v.push_back(m_panel.Value(n));
+    for (int n : m_panel.ModuleUnit(m)) { v.push_back(m_panel.Value(n)); v.push_back(m_panel.Value(kMorphId + n, -1)); }
     if (!v.empty()) c.values[m] = v;
   };
   if (open == Module::Count) {
@@ -367,7 +359,7 @@ bool RackEngine::Paste() {
   std::vector<std::pair<int, int>> w;
   auto put = [&](Module dst, const std::vector<int>& vals) {
     const auto unit = m_panel.ModuleUnit(dst);
-    for (size_t k = 0; k < unit.size() && k < vals.size(); ++k) w.emplace_back(unit[k], vals[k]);
+    for (size_t k = 0; k < unit.size() && 2 * k < vals.size(); ++k) { w.emplace_back(unit[k], vals[2 * k]); w.emplace_back(kMorphId + unit[k], vals[2 * k + 1]); }
   };
   if (open == Module::Count) for (const auto& kv : m_clip.values) put(kv.first, kv.second);
   else put(open, m_clip.values.begin()->second);
@@ -385,7 +377,7 @@ void RackEngine::ToggleLock() {
   if (m_lock.count(open)) m_lock.erase(open);
   else {
     std::vector<std::pair<int, int>> v;
-    for (int n : m_panel.ModuleUnit(open)) v.emplace_back(n, m_panel.Value(n));
+    for (int n : m_panel.ModuleUnit(open)) { v.emplace_back(n, m_panel.Value(n)); v.emplace_back(kMorphId + n, m_panel.Value(kMorphId + n, -1)); }
     if (v.empty()) return;
     m_lock[open] = v;
   }
@@ -631,11 +623,18 @@ void RackEngine::pushUnsent() {
 
 void RackEngine::Flush(const Mirror& mirror) {
   // NRPNs >= 16384 are ARM-side settings the DSP never sees: they stay in the model only.
+  bool morph = false;
   for (const auto& w : m_panel.TakePendingWrites()) {
+    if (w.first >= kMorphId) {   // a Morph value: sendMorph; one taken away: the parameter's own value again
+      if (w.second < 0) queueDsp(w.first - kMorphId, m_panel.Value(w.first - kMorphId));
+      morph = true;
+      continue;
+    }
     if (linkWrite(w.first, w.second)) continue;
     if (mirror && mirror(w.first, w.second)) continue;
     if (w.first >= 0 && w.first < 16384) queueDsp(w.first, w.second);
   }
+  if (morph) sendMorph();
   pushUnsent();
 }
 
@@ -1191,6 +1190,7 @@ RackEngine::ImportResult RackEngine::ImportRigFolder(const std::string& srcDir) 
   if (dst.empty()) { r.error = "no rig folder yet: load a rig first (Rig... or Import kaos.bin...)"; return r; }
   std::vector<std::string> files;
   listRigFilesDeep(srcDir, files);
+  if (files.empty() && hasRigExtension(srcDir)) files.push_back(srcDir);   // one rig file, not a folder
   if (files.empty()) { r.error = "no .kipr / .krig files in " + srcDir; return r; }
   for (const auto& f : files) {
     std::vector<uint8_t> bytes;
@@ -1829,46 +1829,46 @@ void RackEngine::resendPedals() {
   pushUnsent();
 }
 
-// The rig's parameters with morph targets, at morph position `pos` (0..16383). Continuous parameters as the ARM computes
-// them (GetMorphedValueRaw, the rounding included); parameters with a value list or fewer than 128 steps (a delay's
-// note value, a switch) jump at the middle -- an inference: how the ARM's other Parameter classes morph is not traced.
-// The model keeps the rig's values (what the panel shows and STORE writes); a panel edit of a morphed parameter goes to
-// the DSP as is until the position moves again.
-void RackEngine::setMorph(int pos) {
-  m_morphPos = std::max(0, std::min(16383, pos));
+// The rig's parameters with Morph values, at the current morph position (0..16383), as the ARM computes them
+// (GetMorphedValueRaw, the rounding included; all its Parameter classes share it, so a delay's note value steps through
+// the ones in between). The model keeps the rig's values (what the panel shows and STORE writes); a panel edit of a
+// morphed parameter goes to the DSP as is until the position moves again.
+void RackEngine::sendMorph() {
   std::map<int, int> shown;   // what the panel shows at this position (the model keeps the rig's values)
-  for (const auto& kv : m_morphTarget) {
+  for (const auto& kv : m_panel.MorphTargets()) {
     const int n = kv.first, b = kv.second, a = m_panel.Value(n, b);
-    const std::string path = m_fw.pathFor(n);
-    const ParamFormat* f = path.empty() ? nullptr : m_fw.paramFormat(path);
-    const bool discrete = !f || !f->list.empty() || f->max - f->min < 128;
-    const int v = discrete ? (m_morphPos >= 8192 ? b : a) : a + (int)((((int64_t)(b - a) * m_morphPos) + 0x2000) >> 14);
+    const int v = a + (int)((((int64_t)(b - a) * m_morphPos) + 0x2000) >> 14);
     queueDsp(n, v);
     if (v != a) shown[n] = v;
   }
   m_panel.SetMorphShown(shown);
   m_redraw = true;
+}
+
+void RackEngine::setMorph(int pos) {
+  m_morphPos = std::max(0, std::min(16383, pos));
+  sendMorph();
   if (m_link[kLinkMorphToWah]) sendPedal(1, m_morphPos);     // MorphToWah
   if (m_link[kLinkMorphToPitch]) sendPedal(4, m_morphPos);   // MorphToPitch
   pushUnsent();
 }
 
-// Option + soft knob: edit the Morph value of a parameter (it becomes a morph target if it had none). Not written by STORE:
-// WriteKipr keeps the rig file's morph half as it was.
-void RackEngine::EditMorphTarget(int n, double d01) {
-  if (n > 16383) return;   // an ARM-side setting (the morph's own Rise Time ...): the DSP has no such parameter
-  const std::string path = m_fw.pathFor(n);
-  const ParamFormat* f = path.empty() ? nullptr : m_fw.paramFormat(path);
-  const int lo = f ? f->min : 0, hi = f ? f->max : 16383;
-  if (hi <= lo) return;
-  m_morphAcc += d01 * (double)(hi - lo);
-  const int step = (int)m_morphAcc;
-  m_morphAcc -= step;
-  if (!step) return;
-  auto it = m_morphTarget.find(n);
-  const int cur = it != m_morphTarget.end() ? it->second : m_panel.Value(n, f && f->def >= 0 ? f->def : lo);
-  m_morphTarget[n] = std::max(lo, std::min(hi, cur + step));
-  setMorph(m_morphPos);
+// Option + soft knob: move the Morph value of a parameter, from its own value if it has none, in the knob's own range and
+// steps (PanelModel::TurnSoftKnob). An edit of the rig like a knob turn. False: the device cannot morph this parameter,
+// or the rig file has no place for it.
+bool RackEngine::EditMorphTarget(int n, double d01) {
+  int own = 0;
+  if (!m_panel.CanMorph(n) || !m_rig.value(n, own)) return false;
+  const ParamFormat* steps = m_panel.SemitoneFormat(n);
+  const int lo = m_fw.paramFormat(m_fw.pathFor(n))->min, hi = steps ? steps->max : 16383;
+  m_morphAcc += d01 * (double)(steps ? hi - lo : 16383);
+  const int d = (int)m_morphAcc;
+  m_morphAcc -= d;
+  if (!d) return true;
+  own = m_panel.Value(n);
+  const int was = m_panel.Value(kMorphId + n, -1), v = std::max(lo, std::min(hi, (was < 0 ? own : was) + d));
+  m_panel.SetValue(kMorphId + n, v == own ? -1 : v);
+  return true;
 }
 
 // Patch/MorphRampRise / Fall: an index 0..115 into the firmware's RiseFallListTime ("0 s" .. "32.0 s"). With the rig's
@@ -2242,9 +2242,11 @@ void RackEngine::HandleButton(RackButton b) {
       const int n = b == B::Undo ? m_panel.UndoNrpn() : m_panel.RedoNrpn();
       if (n < 0) break;
       if (b == B::Undo) m_panel.Undo(); else m_panel.Redo();
-      const std::string path = m_fw.pathFor(n);
-      const std::string name = path.substr(path.rfind('/') + 1);
-      ShowKnobValue(b == B::Undo ? "Undo" : "Redo", name + ": " + FormatValue(path.c_str(), m_panel.Value(n)));
+      const bool morph = n >= kMorphId;
+      const int v = m_panel.Value(n, morph ? -1 : 0);
+      const std::string path = m_fw.pathFor(morph ? n - kMorphId : n);
+      const std::string name = path.substr(path.rfind('/') + 1) + (morph ? " Morph" : "");
+      ShowKnobValue(b == B::Undo ? "Undo" : "Redo", name + ": " + (v < 0 ? "Off" : FormatValue(path.c_str(), v)));
       break;
     }
     case B::Exit: m_panel.PressExit(); break;

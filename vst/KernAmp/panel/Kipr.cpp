@@ -303,17 +303,29 @@ bool WriteKipr(const std::vector<uint8_t>& b, const std::map<int, int>& values,
       const int func = p[5];
       const bool f7 = p.back() == 0xF7;
       const size_t restEnd = p.size() - (f7 ? 1 : 0);
-      if (func == 2 || func == 8) {   // <slot> <id_hi> <id_lo> <val_hi val_lo>* (func 8: + morph targets, kept)
+      if ((func == 2 || func == 8) && restEnd >= 9) {   // <slot> <id_hi> <id_lo> <val_hi val_lo>* (func 8: + as many morph values)
         const int base = p[6] * 16384 + p[7] * 128 + p[8];
         const size_t nVals = (restEnd - 9) / 2;
-        const size_t edit = func == 8 && nVals % 2 == 0 ? nVals / 2 : nVals;   // func 8: only the parameter half
-        for (size_t idx = 0; idx < edit; ++idx) carried.insert(base + (int)idx);
-        for (size_t k = 9, idx = 0; k + 1 < restEnd && idx < edit; k += 2, ++idx) {
-          auto it = values.find(base + (int)idx);
-          if (it == values.end()) continue;
-          const int v = std::max(0, std::min(16383, it->second));
-          p[k] = (uint8_t)(v >> 7);
-          p[k + 1] = (uint8_t)(v & 0x7F);
+        const size_t half = func == 8 && nVals % 2 == 0 ? nVals / 2 : 0;   // where the morph values start, 0 = none
+        auto old = [&](size_t k) { return p[9 + 2 * k] * 128 + p[10 + 2 * k]; };
+        auto edited = [&](int id, int v) { auto it = values.find(id); return it == values.end() ? v : std::min(16383, it->second); };
+        std::vector<int> own, morph;
+        bool changed = false;
+        for (size_t k = 0; k < (half ? half : nVals); ++k) {
+          const int id = base + (int)k, a = old(k), b = old(half + k);
+          carried.insert(id);
+          own.push_back(std::max(0, edited(id, a)));
+          const int m = edited(kMorphId + id, a == b ? -1 : b);
+          morph.push_back(m < 0 ? own[k] : m);
+          changed |= own[k] != a || morph[k] != b;
+        }
+        if (changed) {
+          p[5] = own == morph ? 2 : 8;
+          if (own != morph) own.insert(own.end(), morph.begin(), morph.end());
+          std::vector<uint8_t> v;
+          for (int x : own) { v.push_back((uint8_t)(x >> 7)); v.push_back((uint8_t)(x & 0x7F)); }
+          p.erase(p.begin() + 9, p.begin() + 9 + (long)(2 * nVals));
+          p.insert(p.begin() + 9, v.begin(), v.end());
         }
       } else if (func == 6 && restEnd >= 12 && get35(&p[7]) >= 16384) {   // <slot> <id: 5 x 7 bit> (<value: 5 x 7 bit>)*
         int id = (int)get35(&p[7]);

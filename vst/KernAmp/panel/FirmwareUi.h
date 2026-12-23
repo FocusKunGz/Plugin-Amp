@@ -46,6 +46,7 @@ struct ParamFormat {
   int def = -1;          // default value (-1: not declared)
   std::string display;   // "Ten:1", "Percent:0", "Scale:1,0", "Tempo:1", "Valuetable:1,21,s", ...
   std::string list;      // enumerated parameters: id of the list holding the value labels
+  bool morph = false;    // linked to Global/Morph: the device can morph it (knobs, note values; no switches, cabinet shape, tempo)
 };
 
 struct ProfUnit {

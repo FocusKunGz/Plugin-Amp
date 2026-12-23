@@ -67,6 +67,14 @@ void PanelModel::SetRig(const KiprRig* rig, const std::vector<uint8_t>* bootStre
   if (rig)
     for (const auto& kv : rig->params)
       for (size_t k = 0; k < kv.second.size(); ++k) m_values[kv.first + (int)k] = kv.second[k];
+  // Its Morph values, where they differ from the parameter. The device ignores a difference in anything its firmware does
+  // not link to the morph (a switch, the cabinet's shape), and so does this.
+  if (rig)
+    for (const auto& kv : rig->morph)
+      for (size_t k = 0; k < kv.second.size(); ++k) {
+        const int n = kv.first + (int)k;
+        if (kv.second[k] != Value(n) && CanMorph(n)) m_values[kMorphId + n] = kv.second[k];
+      }
   m_loaded = m_values;
   m_open = Module::Count;
   m_page = 0;
@@ -100,9 +108,22 @@ const ParamFormat* PanelModel::SemitoneFormat(int nrpn) const {
   return nullptr;
 }
 
+bool PanelModel::CanMorph(int nrpn) const {
+  const ParamFormat* f = m_fw ? m_fw->paramFormat(m_fw->pathFor(nrpn)) : nullptr;
+  return f && f->morph;
+}
+
+std::map<int, int> PanelModel::MorphTargets() const {
+  std::map<int, int> m;
+  for (auto it = m_values.lower_bound(kMorphId); it != m_values.end(); ++it)
+    if (it->second >= 0) m[it->first - kMorphId] = it->second;
+  return m;
+}
+
 void PanelModel::apply(int nrpn, int v, bool record, bool edit) {
   if (nrpn < 0) return;
-  v = std::max(0, std::min(16383, v));
+  const int none = nrpn >= kMorphId ? -1 : 0;   // a Morph value can be missing
+  v = std::max(none, std::min(16383, v));
   const ParamFormat* semi = SemitoneFormat(nrpn);
   if (semi) v = std::max(semi->min, std::min(semi->max, v));
   const int before = Value(nrpn, -1);
@@ -114,7 +135,7 @@ void PanelModel::apply(int nrpn, int v, bool record, bool edit) {
       m_undo.back().after = v;
       m_undo.back().at = t;
     } else {
-      m_undo.push_back({nrpn, before < 0 ? (semi ? (semi->def >= 0 ? semi->def : semi->center) : 0) : before, v, t, m_group});
+      m_undo.push_back({nrpn, before < 0 ? (semi ? (semi->def >= 0 ? semi->def : semi->center) : none) : before, v, t, m_group});
       if (m_undo.size() > 200) m_undo.erase(m_undo.begin());
     }
     m_redo.clear();
@@ -475,6 +496,7 @@ bool PanelModel::SetType(int t) {
   if (const auto* names = m_fw->unitParams(nType))
     for (size_t k = 1; k < names->size(); ++k) {
       const int n = nType + (int)k;
+      SetValue(kMorphId + n, -1);
       if (n == nOn) continue;
       const ParamFormat* f = m_fw->paramFormat(stompPath(slot, (*names)[k].c_str()));
       if (f && f->def >= 0) SetValue(n, f->def);

@@ -423,7 +423,7 @@ bool RmLink::Idle(RackEngine& rack) {
       m_server.Send(rmnet::RmSession::SysexParamMessage(kSelectedMode, values[kSelectedMode]));
       m_server.Send(rmnet::RmSession::ParamMessage(kLastMainMode, values[kLastMainMode]));
       for (const auto& e : model.Edits())   // panel edits not stored in the rig file yet
-        m_server.Send(rmnet::RmSession::ParamMessage(e.first, e.second));
+        if (e.first < kMorphId) m_server.Send(rmnet::RmSession::ParamMessage(e.first, e.second));
       // Also for a rig RM asked for: its editor takes the rig only from the device (2026-11-19, real RM: without
       // the dump a rig RM loaded showed "Amplifier off" and no effects).
       if (m_editorOn) m_dumpPending = true;

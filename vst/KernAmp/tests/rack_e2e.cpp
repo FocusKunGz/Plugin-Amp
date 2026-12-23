@@ -558,7 +558,7 @@ int main(int argc, char** argv) {
     check(got == "0 16383 1280 16383 0 115 0 115 ", "RIG page: Rig Volume, Tempo (from 20 bpm) and Rise / Fall Time stay in their ranges", got);
     const int nRise = fw.nrpnFor("Patch/MorphRampRise");
     q.EditMorphTarget(nRise, -0.5);
-    check(!q.MorphTargets().count(nRise), "...and Rise Time gets no morph value (the DSP has no such parameter)");
+    check(!q.Model().MorphTargets().count(nRise), "...and Rise Time gets no morph value (the DSP has no such parameter)");
   }
 
   // TYPE knob: put Green Scream (type 33) into empty slot B, then back to empty
@@ -1425,6 +1425,23 @@ int main(int argc, char** argv) {
       for (int v : {0, 127, 127, 0, 0, 127, 0}) { e.HandleMidiCC(80, v); seq += L.popupValue + " "; }
       e.SetLatchPedal(false);
       check(seq == "Off On On Off Off On Off ", "CC 80 from a latching pedal: 127 = morph on, 0 = off", seq);
+      {   // a Morph value given in the Rig Manager (Option + a knob, 2026-12-23)
+        const int nGain = fw.nrpnFor("Stack/Amp/Gain"), g0 = e.Model().Value(nGain);
+        R.render(1);
+        e.EditMorphTarget(nGain, g0 > 8192 ? -0.3 : 0.3);
+        const auto t = e.Model().MorphTargets();
+        auto at = [&](int pos) { e.SetMorphPosition(pos); R.render(1); return sent(nGain); };
+        const int on = at(16383), half = at(8192), off = at(0);
+        at(16383);
+        e.Model().Undo();   // no Morph value any more, the morph still on
+        e.Flush(nullptr);
+        R.render(1);
+        const int gone = sent(nGain);
+        e.SetMorphPosition(0);
+        check(t.count(nGain) && on == t.at(nGain) && half == g0 + (((on - g0) * 8192 + 0x2000) >> 14) && off == g0 && gone == g0 && e.Model().Value(nGain) == g0,
+              "a Morph value set in the Rig Manager reaches the DSP with the morph on, UNDO takes it away",
+              std::to_string(off) + " / " + std::to_string(half) + " / " + std::to_string(on) + ", undone " + std::to_string(gone));
+      }
       {   // with the rig's tempo on the morph times are note values and follow it (manual 14.2, "Morphing")
         const int nOn = fw.nrpnFor("Patch/TempoEnable"), nT = fw.nrpnFor("Patch/Tempo"), nRise = fw.nrpnFor("Patch/MorphRampRise");
         const int on0 = e.Model().Value(nOn), t0 = e.Model().Value(nT), rise0 = e.Model().Value(nRise);
@@ -1803,9 +1820,88 @@ int main(int argc, char** argv) {
     check(std::count(after.begin(), after.end(), r.last) == 1, "ImportResult::last is one of them (Rig Exchange plays it)", r.last);
     const auto again = e4.ImportRigFolder(src);
     check(again.imported == 0 && again.skipped == 3 && again.last == r.last, "importing again copies nothing", std::to_string(again.imported) + " / " + std::to_string(again.skipped));
+    if (setup) {   // "Import Rig...": one file
+      const std::string one = src + "/One.kipr", other = src + "/Sub/One.kipr";
+      std::system(("cp \"" + srcDir + "/" + others[0] + "\" \"" + one + "\" && cp \"" + srcDir + "/" + others[1] + "\" \"" + other + "\"").c_str());
+      std::string got;
+      for (const std::string& f : {one, one, other, src + "/Broken.kipr"}) {
+        const auto x = e4.ImportRigFolder(f);
+        got += std::to_string(x.imported) + std::to_string(x.skipped) + std::to_string(x.failed) + " " + x.last.substr(x.last.find_last_of('/') + 1) + ", ";
+      }
+      check(got == "100 One.kipr, 010 One.kipr, 100 One 2.kipr, 001 , ", "import one file: copied; again: already there; same name, another rig: next to it; not a rig: refused", got);
+    }
     RackEngine e5;   // no rig folder yet: a clear error, nothing written
     check(!e5.ImportRigFolder(src).error.empty(), "without a rig folder: refused with a message");
     std::system(("rm -rf \"" + dst + "\" \"" + src + "\"").c_str());
+  }
+
+  // Morph values (Option + a knob in the Rig Manager) are edits of the rig like a turned knob: UNDO, STORE, project. Until
+  // 2026-12-23 STORE left them out, and a knob turned in a block with a Morph value came back with one of its own.
+  {
+    printf("== morph values\n");
+    char t1[] = "/tmp/rack_e2e_morph_XXXXXX";
+    const std::string dir = mkdtemp(t1) ? std::string(t1) : std::string(), a = dir + "/a.kipr", b = dir + "/b.kipr";
+    check(std::system(("cp \"" + std::string(argv[3]) + "\" \"" + a + "\" && cp \"" + a + "\" \"" + b + "\"").c_str()) == 0, "two copies of the rig", dir);
+    auto bytesOf = [](const std::string& p) { std::ifstream f(p, std::ios::binary); return std::vector<uint8_t>((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()); };
+    using Map = std::map<int, int>;
+    auto text = [](const Map& m) { std::string t; for (const auto& kv : m) t += std::to_string(kv.first) + "=" + std::to_string(kv.second) + " "; return t; };
+    RackEngine q;
+    q.Configure(RackSettings{argv[1], argv[2], a});
+    PanelModel& pm = q.Model();
+    auto load = [&](const std::string& p) { q.SelectRig(p); q.Idle(0); };
+    const int nGain = fw.nrpnFor("Stack/Amp/Gain"), nDef = fw.nrpnFor("Stack/Amp/Definition"), nTempo = fw.nrpnFor("Patch/Tempo");
+    const int g0 = pm.Value(nGain), d0 = pm.Value(nDef), t0 = pm.Value(nTempo);
+    const Map own = pm.MorphTargets();   // the rig's, if it has any
+    q.EditMorphTarget(nGain, g0 > 8192 ? -0.2 : 0.2);
+    Map want = own;
+    want[nGain] = g0 + (g0 > 8192 ? -3276 : 3276);
+    const bool set = pm.MorphTargets() == want && pm.Value(nGain) == g0 && pm.State().lcd.edited;
+    q.HandleButton(RackButton::Undo);
+    const bool undone = pm.MorphTargets() == own;
+    q.HandleButton(RackButton::Redo);
+    check(set && undone && pm.MorphTargets() == want, "a Morph value is an edit, the knob's own value stays; UNDO / REDO", text(pm.MorphTargets()));
+    check(!q.EditMorphTarget(nTempo, 0.2) && pm.MorphTargets() == want && pm.Value(nTempo) == t0, "what the device cannot morph takes none (Tempo)");
+    {
+      RackEngine p;   // as KernAmp::UnserializeState does
+      p.Configure(q.Settings());
+      p.Model().ApplyValues(std::vector<std::pair<int, int>>(pm.Edits().begin(), pm.Edits().end()), false);
+      check(p.Model().MorphTargets() == want, "a project keeps it with the other edits", text(p.Model().MorphTargets()));
+    }
+    q.HandleButton(RackButton::Amp);
+    q.ToggleLock();
+    load(b);
+    const Map locked = pm.MorphTargets();
+    q.HandleButton(RackButton::Amp);
+    q.ToggleLock();
+    load(a);
+    check(locked == want && pm.MorphTargets() == own, "a locked amp takes its Morph values into the next rig", text(locked));
+    q.EditMorphTarget(nGain, g0 > 8192 ? -0.2 : 0.2);
+    want = pm.MorphTargets();
+    const bool stored = q.StoreRig(false) && !pm.State().lcd.edited;
+    load(b);
+    const bool other = pm.MorphTargets() == own;
+    load(a);
+    check(stored && other && want.count(nGain) && pm.MorphTargets() == want && pm.Value(nGain) == g0, "STORE, another rig and back: the Morph value is there", text(pm.MorphTargets()));
+    pm.SetValue(nDef, d0 > 8192 ? 1000 : 15000);
+    q.StoreRig(false);
+    load(b);
+    load(a);
+    check(pm.MorphTargets() == want && pm.Value(nDef) == (d0 > 8192 ? 1000 : 15000), "another knob of the amp turned and stored: its value, no Morph value", text(pm.MorphTargets()));
+    pm.SetValue(kMorphId + nGain, -1);   // Option + double-click
+    pm.SetValue(nDef, d0);
+    q.StoreRig(false);
+    load(b);
+    load(a);
+    check(pm.MorphTargets() == own && bytesOf(a) == bytesOf(b), "taken away and stored: the file is the original again");
+    const int nMix = fw.nrpnFor("Effects/StompEffects/Stomp 1/Mix"), nType = fw.nrpnFor("Effects/StompEffects/Stomp 1/Type");
+    q.EditMorphTarget(nMix, pm.Value(nMix) > 8192 ? -0.2 : 0.2);
+    const Map mix = pm.MorphTargets();
+    q.HandleButton(RackButton::StompA);
+    pm.SetType(pm.Value(nType) == 33 ? 34 : 33);
+    const bool fresh = !pm.MorphTargets().count(nMix);
+    q.HandleButton(RackButton::Undo);
+    check(mix.count(nMix) && fresh && pm.MorphTargets() == mix, "another effect starts without the old one's Morph values, UNDO brings them back", text(mix));
+    std::system(("rm -rf \"" + dir + "\"").c_str());
   }
 
   if (stress > 0) {
@@ -2027,6 +2123,8 @@ int main(int argc, char** argv) {
       const int sb1 = e.Model().Value(bass);
       const int enR = fw2.nrpnFor("Effects/StompEffects/Stomp 8/[EnableParam]");
       e.AssignEffectButton(0, enR, false);   // effect button I = REV, from its menu
+      e.EditMorphTarget(bass, -0.1);
+      const auto morph = e.Model().MorphTargets();
       check(e.SetRigString(1, "Slot From RM"), "a slot of a bank performance takes Rig Manager's string edits");
       e.HandleButton(RackButton::Store);
       check(L2.dialog && L2.softButton[0] == fw2.uiText(ArmDisplay::UiText::Replace), "STORE in performance mode offers Replace (the slot)",
@@ -2043,6 +2141,10 @@ int main(int argc, char** argv) {
       int fs = -1, fn = -1;
       check(parsed && sr.value(0x5200, fs) && fs == 0x5100 && sr.value(0x5203, fn) && fn == enR && e.EffectButtonLed(0).what == "REV",
             "...with the effect button assigned in performance mode", "I: source " + std::to_string(fs) + ", target " + std::to_string(fn));
+      PanelModel sm;
+      sm.SetFirmware(&fw2);
+      sm.SetRig(&sr);
+      check(parsed && morph.count(bass) && sm.MorphTargets() == morph, "...and with its Morph values", "bass " + std::to_string(sb1) + " > " + std::to_string(morph.count(bass) ? morph.at(bass) : -1));
       check(parsed && sr.value(bass, sv) && sv == sb1 && sr.strings[1] == "Slot From RM" && pb.Get(bankId).overlay &&
             e.Model().Edits().empty() && countFiles(tmp + "/Performances") == 1,
             "STORE writes the slot into its performance (Performances/<id>.kipf), edits cleared",

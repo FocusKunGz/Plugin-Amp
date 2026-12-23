@@ -571,6 +571,7 @@ void FirmwareUi::loadFormatsCbor(const std::string& path) {
     const auto& a = n.a;
     const int kind = (int)a[0].i;
     const std::string* name = a.size() > 1 ? doc.str(a[1]) : nullptr;
+    if (!name && kind == kParam && a.size() > 1 && a[1].type == cbor::Value::Type::Tag) name = doc.str(a[1].a[0]);   // "DelayVolume{0}": findFmt
     bool pushed = false;
     if (kind == kGroup && a.size() > 1) {
       chain.push_back(name ? *name : std::string("*"));   // tagged (templated) group ids: wildcard
@@ -708,6 +709,7 @@ void FirmwareUi::resolveFormats() {
     for (auto& e : kv.second)
       for (const auto& t : e.strings) {
         if (isDisplayRule(t)) e.f.display = t;
+        else if (t == "Profiler/Global/Morph") e.f.morph = true;
         else if (m_lists.count(t)) e.f.list = t;
       }
   // aliases take the generic parameter's range (and rule/list unless they declare their own)
@@ -733,6 +735,7 @@ const FirmwareUi::FmtEntry* FirmwareUi::findFmt(const std::string& path) const {
   const auto seg = splitPath(path);
   if (seg.empty()) return nullptr;
   auto it = m_fmt.find(seg.back());
+  if (it == m_fmt.end()) it = m_fmt.find(seg.back().substr(0, seg.back().size() - 1) + "{0}");   // DelayVolume1..4
   if (it == m_fmt.end()) {
     // not defined under this name: an alias of a generic parameter may be (DecayTime -> Feedback)
     auto al = m_alias.find(seg.back());
@@ -757,7 +760,9 @@ const FirmwareUi::FmtEntry* FirmwareUi::findFmt(const std::string& path) const {
     }
     if (ok && score > bestScore) { best = &e; bestScore = score; }
   }
-  return best;
+  if (best || seg.size() < 3) return best;
+  const size_t leaf = path.rfind('/');   // in the group around it: Stomps.xml has Feedback2 beside the slots, not in them
+  return findFmt(path.substr(0, path.rfind('/', leaf - 1)) + path.substr(leaf));
 }
 
 const ParamFormat* FirmwareUi::paramFormat(const std::string& path) const {

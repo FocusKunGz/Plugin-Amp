@@ -126,7 +126,7 @@ Kemper Profiler 自己的 DSP 固件来出声，并封装为 VST3 插件。不�
   **踏板**（2026-11-21，ARM 逆向，见 `research/AGENTS.md`）：ARM 的 `DSPOutFilter` 把 `Controller00x_ToDSP`（400001 / 400004 / 400007）以 **DSP 参数 1 / 4 / 7** 发出，
   所以 CC 1 / 4 / 7（哇音 / 移调 / 音量）= 写 DSP 参数 1 / 4 / 7（`RackEngine::sendPedal`，不进模型、不算修改；换音色和重新预热后按当前位置重发）。
   **Morph** 在 ARM 计算（`Parameter::GetMorphedValueRaw`：`a + (((b − a) × m + 0x2000) >> 14)`）：音色 func 8 块的后一半是 Morph 值（`KiprRig::morph`），
-  CC 11 = 位置，CC 80 = Morph 键（1 按下 / 0 松开），按音色的 Rise / Fall（`RiseFallListTime`）渐变（`Idle` 推进；**2026-12-22 之前没从音色文件读，一直是 2 s，见文末“效果键 I–IIII 可以指定成 A–D 以外的”一节**）；有 Morph 值的参数按公式写 DSP，模型保留基础值；离散参数在中点切换（推断）；
+  CC 11 = 位置，CC 80 = Morph 键（1 按下 / 0 松开），按音色的 Rise / Fall（`RiseFallListTime`）渐变（`Idle` 推进；**2026-12-22 之前没从音色文件读，一直是 2 s，见文末“效果键 I–IIII 可以指定成 A–D 以外的”一节**）；有 Morph 值的参数按公式写 DSP，模型保留基础值；~~离散参数在中点切换（推断）~~（也按公式，见文末“Morph 值能保存”一节）；
   换音色回到 0。验证：`research/pedal_probe`（参数 7：−80 / −32 / −24 dBFS；哇音重心 1012 → 1601 Hz；移调 108 → 221 Hz）、`research/morph_probe`
   （D'Lux 65 Vib：8 个值与公式逐个相同，CC 80 用 2.02 s，Rise 2.0 s）、`rack_e2e`（CC 7 −64.8 dB、踏板不算修改、换音色后保持）。
   **踏板联动**（2026-11-21，系统设置 "Pedal Links"，从 PanelLogic / SystemMIDI / Stomps.xml 的逻辑引擎表读出）：SYSTEM 页第 2 页的 4 个开关
@@ -380,7 +380,7 @@ cmake --build vst/KernAmp/build --config Release --target KernAmp-vst3
   UNDO / REDO 显示改回的参数和数值，ON/OFF 显示模块开关，TAP 显示速度。值太宽放不下时用单倍字号。
 - **音色文件里的 func 8 参数块**（2026-11-19 修复）：带 Morph 的音色会把 DLY / REV（7680 / 7808）存成 func 8：和 func 2 一样的
   参数块，但带 220 个值（前 110 个是参数，后 110 个是 Morph 目标值）。以前 `Kipr.cpp` 和 `tools/kipr*.py` 只认 func 2，这种音色
-  加载后整个延迟 / 混响槽丢失（类型为空）。现在取前一半；`WriteKipr` 只改前一半，Morph 部分原样保留。PROFILING 2-0 Pack 里
+  加载后整个延迟 / 混响槽丢失（类型为空）。现在取前一半；~~`WriteKipr` 只改前一半，Morph 部分原样保留~~（两半都写，已被文末“Morph 值能保存”一节取代）。PROFILING 2-0 Pack 里
   D'Lux 65 两个音色是这种格式，修复后尾音比 EFFECTS 旁路时高 20 dB。仍未发送：640–680 的 fixed effects 块（Python 版同样不发，
   研究记录里追加它们输出变化 ≤ 0.2 dB）、func 6 事件（~~含义未知~~：ARM 端参数，2026-12-22 起读写，见文末“效果键 I–IIII 可以指定成 A–D 以外的”一节；仍不发给 DSP）。
 - **速度上限**：Patch/Tempo 是一个 14 位值，单位 1/64 BPM，固件范围 1280–16383 = 20–256 BPM。宿主速度 > 256 时只能夹到 256。
@@ -1256,7 +1256,7 @@ imported performance (`loadPerformance`), not just highlight its row.
   Rig Manager 的矩形改成 1400 × (780 − 48)，RackPanel `Hide(true)`；关闭（× / Esc / 再按底栏 "Rig Manager" / 打开 DSP Info）则全部还原，缩放回到打开前的值（`mScaleBeforeRigMgr`；中途用 Size 菜单选过大小则用 `UiScale()`）。
   `mDesignH` 取代了 `ConstrainEditorResize` / `OnParentWindowResize` / Size 菜单 / `scale` 测试命令里的 `PLUG_HEIGHT`；`mMakeGraphicsFunc` 每次新建编辑器窗口都复位成 rack 尺寸。`config.h` 的 `PLUG_MAX_HEIGHT` 改为 780 × 2。
 - **外观**（`panel/RigManagerView.{h,cpp}` 重写，对着所有者给的 Rig Manager 截图）：标题栏（"Rigs (Local Library)" / "Performances (Local Library)"，右上 ×）；左边源列表（All Rigs > Local Library > 固件的筛选项（原来的筛选 chips），
-  All Performances > Local Library，带数量，底部 Import Folder... / Import Performance... 两个按钮；原来的 Rigs / Performances 标签页改成点这里切换）；中间表格（Name / Date / Author / Gain（10 格小柱）/ Favorite（星）/ Amp Name，点列头排序，已加载的行是绿色）+ 右上搜索框；
+  All Performances > Local Library，带数量，底部 Import Folder... / Import Performance... 两个按钮（2026-12-23 起上面还有 Import Rig...）；原来的 Rigs / Performances 标签页改成点这里切换）；中间表格（Name / Date / Author / Gain（10 格小柱）/ Favorite（星）/ Amp Name，点列头排序，已加载的行是绿色）+ 右上搜索框；
   右边详情（选中的 rig：Name / Author / Instrument / Date / Favorite / File，Amp：Name / Gain；演出：名称、位置、5 个槽——**演出部分已被文末 2026-12-22 “Performances 页” 一节取代**）；下面是已加载 rig 的效果链（Rig / Input / Stomp A–D / Amp / X / Mod / Delay / Reverb / Output，颜色取模块 LED，关着的划斜线），
   最下面状态栏：文件夹或最近一次操作的结果、当前 rig 名、**Duplicate**（= STORE 的 Store New Rig）、**Save**（= Replace）。双击改名、搜索、滚轮、上下键、导入、点一行加载这些功能保持原样。
 - **没有的东西**（RigInfo 里没有数据，没有伪造）：Cabinet 列 / 详情里的 Cabinet 段、Rig Exchange（**2026-12-22 已加，见文末“Rig Manager 里的 Rig Exchange”**）、Rig Packs、MyProfiler、Send to Profiler、效果链下面的旋钮面板、Rating。效果链只是显示，点它不会打开页面。
@@ -1328,8 +1328,8 @@ imported performance (`loadPerformance`), not just highlight its row.
 
 - **分类**（取代上面"按名字关键词归类"的猜测）：`FirmwareUi::typeFamily` 先查一张固定表（所有者从 iPad Rig Manager 抄来的列表：Wah / Distortion / Booster / Shaper / Equalizer / Compressor / Noise Gate / Chorus / Phaser / Flanger / Pitch Shifter / Delay / Pitch Delay / Reverb / Loop），
   按效果名（小写、去括号）整串匹配；表里没有的才回退到原来的 ColorSet / 关键词。名字取自固件 `typeName`，若固件里的拼写和列表不同（例如 "Noise Gate 2:1"）就匹配不上、落到回退。
-- **Option + 软旋钮 = Morph**：Rig Manager 模块页里，按住 Option（`mod.A`）拖动或滚动旋钮改的是该参数的 Morph 值（`RackEngine::EditMorphTarget`：写进 `m_morphTarget`，没有就新建，随后 `setMorph` 按当前 Morph 位置重发）。
-  **不会被 STORE 写进文件**（`WriteKipr` 保留 rig 的 morph 半边原样），所以只是当前会话里的编辑；不算 rig 修改、不进 UNDO。离散参数按档走。
+- **Option + 软旋钮 = Morph**：Rig Manager 模块页里，按住 Option（`mod.A`）拖动或滚动旋钮改的是该参数的 Morph 值（`RackEngine::EditMorphTarget`）。
+  ~~不会被 STORE 写进文件，不算 rig 修改、不进 UNDO~~（2026-12-23 起都算，见文末“Morph 值能保存”一节）。离散参数按档走。
 - 检查：`FirmwareUi.cpp` / `RackEngine.cpp` / `PanelModel.cpp` `-fsyntax-only` 通过；`RigManagerView.cpp` 没有 iPlug2，未编译。没有跑 `rack_e2e`、没看画面、没在宿主里试。
 
 ## 2026-12-18 Delay / Slicer：去掉 Tempo Sync 按钮，Time 旋钮转过头切到音符值（所有者要求，录屏：TwoTap Delay 的 Delay 1 Time / Delay 2 Ratio ↔ Note Value 1 / 2）
@@ -1482,7 +1482,7 @@ imported performance (`loadPerformance`), not just highlight its row.
   (2) "Morphing"：音色的 Tempo 开着时 Rise / Fall 是音符值、跟着速度（`RiseFallListNote` 就是 `RiseFallListTime` 在 120 bpm 的值，67 = 2.0 s = 1/1），所以时间 × 120 / bpm。以前没读文件，永远是 2 s；所有者带 Morph 声音的 19 个音色里 18 个是 0 / 0，现在立即切换。
   (3) 页面条件 `Patch/Tempo Enabled` 现在按音色的 Tempo 开关求值（`PanelModel::ItemVisible`）：RIG 页的 Rise / Fall Time 显示秒或音符。Flanger / Phaser 页的 Rate 也用这个条件：Tempo 关着时从没有单位的数字变成时间（2.0 s）；Tremolo 两种显示一样。
 - **手册和插件不一样、这次没改的**：CC 33 / 34 / 35（Rotary / Infinity / Freeze）手册说任何值都切换，插件是 1–127 = 开、0 = 关；没有分配时的 Autoassign（按信号链从左到右把前四个效果给 I–IIII）、锁定模块时一起锁定它的效果键、
-  Rig Button Morph 选项、槽停用后 CC 50–54 不加载、Morph 声音打开时拧旋钮改的是 Morph 值并能 STORE：都没有。手册还说不能发松开消息的踏板应当总是发 0（CC 30 只测速度、不开 Beat Scanner；CC 48 / 49 只走一步、不滚动），插件已经支持这样发。
+  Rig Button Morph 选项、槽停用后 CC 50–54 不加载、Morph 声音打开时拧旋钮改的是 Morph 值：都没有（Morph 值本身 2026-12-23 起能 STORE）。手册还说不能发松开消息的踏板应当总是发 0（CC 30 只测速度、不开 Beat Scanner；CC 48 / 49 只走一步、不滚动），插件已经支持这样发。
   设备上分配的方法是按住效果键再按模块键；插件没做成踏板 + 面板按键，因为锁存式踏板（所有者的）发完 127 就一直算“按住”，之后按模块键会悄悄改分配。
 - **检查**：767 个音色（所有者 403 + 出厂，新旧 `Kipr.cpp`）：发给 DSP 的流（MK1 / MK2 / slim）相同，不改任何值时 `WriteKipr` 逐字节还原原文件；把文件里的单元去掉再让 `WriteKipr` 追加，3064 个事件都和设备自己写的逐字节相同。
   `rack_e2e` 250 通过 / 7 失败（失败的 7 项和改前一样）。它的 Morph 时间测试不渲染音频，环会满，之后的写入要到下一次 `Idle` 才送出：测试里先渲染 1 s 清空。
@@ -1515,7 +1515,7 @@ imported performance (`loadPerformance`), not just highlight its row.
   (1) Rise / Fall Time 是 0..115 的序号（`Patch/MorphRampRise / Fall`，16656 / 16657），旋钮却按 14 位转，拧一点就从 2.0 s 变成 290 s，STORE 会写进音色。现在一档一档转、夹在范围里（`PanelModel::SemitoneFormat`）。
   不能对所有“声明范围 < 128”的参数都这样做：`ModulationRate` 声明 0..127，音色里存的却是它的 128 倍（到 16256），那样会弄坏 Flanger / Phaser / Chorus 的 Rate。
   (2) Tempo 能转到 20 bpm 以下直到 0：`TurnSoftKnob` 不再低于固件声明的最小值（1280 = 20 bpm）。
-  (3) Option + 拖 Rise / Fall Time 会给它一个 Morph 值并发给 DSP，而 ≥ 16384 的号发出去会变成别的参数（16656 → 272）：`EditMorphTarget` 直接返回。
+  (3) Option + 拖 Rise / Fall Time 会给它一个 Morph 值并发给 DSP，而 ≥ 16384 的号发出去会变成别的参数（16656 → 272）：`EditMorphTarget` 直接返回（现在由 `PanelModel::CanMorph` 判断）。
   (4) 右键 IN / Amp / Cabinet / OUT 会弹出选了没反应的效果菜单；右键已经打开的效果槽会关掉它的页面、不弹菜单（`chooseEffect`）。
   (5) 多选项的控件（固件的 `modeselection`：Location、Main Output、Imprint Select、Pedal Mode……）把当前值写在名字的位置，下面总是 "Off"（例如 "Input / Off"）；现在名字在上、当前值在下（`ModuleControl::value`）。
 - **没有作用、没改的**（机架 LCD 上也一样）：这一页的 Volume Pedal（真机的 Lock Volume Pedal）和 Lock Tempo 两个开关（`UI/LockState…`，插件里没有代码用它们）；这一页的锁图标和 ••• 的 Copy / Paste。
@@ -1524,3 +1524,28 @@ imported performance (`loadPerformance`), not just highlight its row.
   DLY+REV R. 拉到 +100% 时干声的混响消失、延迟不变（TwoTap Delay + Easy Reverb：短音之后 0.15–0.5 s 的尾音 −57.9 → −102 dBFS），和手册一致。
   `rack_e2e` 加了两条：253 通过 / 7 失败，失败的 7 项和改前一样，其余逐条相同。`RigManagerView.cpp` 用真实 iPlug2 头文件 `-fsyntax-only` 通过。
 - **没验证**：没在 Mac / 宿主里点过；`KernAmp.cpp` 没改。
+
+## 2026-12-23 Morph 值能保存 / Rig Manager 的 Import Rig...（所有者：“morph พอ save แล้วกลับมาใช้มันไม่ติด”、“ทำ import rig ให้หน่อย”）
+
+- **原因**：Option + 旋钮设的 Morph 值（2026-12-18）只在内存里：Save 说 "saved"，文件里却没有，换一个音色再回来就没了（旧代码上复现过：6505 #2 的 Gain；自带 Morph 的 Mars CM 800 808 2 回到文件里原来的值）。
+  还有第二个错：参数块里别的旋钮有 Morph 值时，`WriteKipr` 只改前一半，所以普通地拧一下旋钮再 Save，它的旧值留在后一半，重新加载就多出一个没人要的 Morph 值（2 - Crunch 的 Gain：3280 → 0）。
+- **现在**：参数的 Morph 值是 `PanelModel` 里的一个普通值，编号 `kMorphId + nrpn`（`Kipr.h`，1 << 20；固件没有用这一段的号），−1 = 没有。所以“已修改”标记、UNDO / REDO、STORE / Duplicate / 快照 / 演出槽、换 Amp / Cabinet、
+  工程状态（格式没变，版本仍是 4，`KernAmp.cpp` 没改）都直接有效。`m_morphTarget` 去掉了，要列表就用 `PanelModel::MorphTargets()`。COPY / PASTE 和锁也带上它（手册：锁定模块的 Morph 设置一起锁）；换效果（`SetType`）时该槽的 Morph 值去掉。
+  `WriteKipr`：块里有参数 Morph 时写 func 8，没有时写 func 2，和设备一样；没有 Morph 的参数两半相同。
+- **哪些旋钮可以 Morph**：按固件：参数定义里带 "Profiler/Global/Morph" 的（`ParamFormat::morph`、`PanelModel::CanMorph`），1149 个有编号的参数里 785 个。开关、效果类型、Tempo、音量踏板的 Range / Location、Input Sense、Cabinet 页的旋钮、Pedal Mode、Stages、所有输出 / 系统设置不行：
+  拖它们时状态栏写 "... cannot be morphed (as on the device)"，什么都不变。读文件时也忽略这些参数两半的差别（手头只有 1300 `AmpModelGain`，在 Mars CM 800 808 2 / 4 里，那些字节 STORE 时原样保留；Morph 打开时 1300 发不发，声音一样）。
+  为此 `FirmwareUi` 多读两种定义：名字带模板的（`DelayVolume{0}`）和声明在槽外面的（Feedback2）。顺带：延迟页的 Volume 1–4 / Feedback 2 显示准确的数值（以前带 `~`），换成新效果时它们也取固件默认值。
+- **Option + 双击** = 去掉这个旋钮的 Morph 值（不按 Option 的双击仍是还原旋钮自己的值）。拧过之后很快再按一下，不再被当成双击。
+- **延迟的音符值**等列表参数也按公式经过中间的值，不在中点跳：ARM 的所有 Parameter 类共用 `GetMorphedValueRaw`（反汇编）。
+- **Rig Manager 的 Save 对演出槽也有效**（= STORE 的 Replace；以前说 "nothing to save"）。Duplicate 在演出槽里仍不可用。
+- **Import Rig...**：左下角的新按钮：选一个 .kipr / .krig，拷进当前音色文件夹、在列表里选中并加载（`RackEngine::ImportRigFolder` 现在也接受一个文件：同名同内容不重复拷，同名不同内容存为 "<名字> 2"）。状态栏文字和 Rig Exchange 下载共用 `playImported`。
+- **没做、已告诉所有者的**：设备上 Morph 打开时拧旋钮改的是 Morph 值，插件里改的仍是音色自己的值。音色总是以基础声音打开（手册 14.2），所以锁存式踏板停在“开”时换音色，之后第一踩（0）没反应。
+- **检查**：
+  - 文件（`Kipr.cpp`，759 个音色 = 所有者的 + 出厂）：什么都不改 = 逐字节相同；19 个设备写的 Morph 音色：把 Morph 值全去掉再加回去 = 设备自己的字节；在这些块里改一个参数 3058 次、给一个参数加 Morph 再去掉 14663 次，都只变该变的；发给 DSP 的流不变（MK1 / MK2 / slim）。
+    存了 Morph 值的音色，C++ 和 Python 的流仍逐字节相同。
+  - 界面 + 引擎（代替 iPlug2 的小桩、14.2.2 固件，不出声）：11 个页面的 95 个旋钮逐个 Option + 拖（57 个接受，38 个拒绝并说明），Save、换音色、回来都在，音色自己的值一个没变；Duplicate（原文件不动）、快照、演出库和文件里的演出槽、换 Amp / Cabinet、换效果 + UNDO、COPY / PASTE、锁、工程；
+    Morph 打开时 Save；Import Rig... 的取消、新文件、重复、同名、不是音色、打开了筛选、没有音色文件夹。看过渲染图。Rig Exchange 的旧测试 21 项仍通过。
+  - 声音（真实固件，220.5 Hz 正弦）：6505 #2 的 Gain Morph 设为 0，Save、换音色、回来：基础 −16.2 dBFS / 失真 −15.0 dB，CC 80 打开 −47.5 / −72（和手动把 Gain 拧到 0 相同），关掉后回到原值；Mars CM 800 808 2：Morph 声音 = 手动设同样的值。
+  - `rack_e2e` 加了 12 条，265 通过 / 7 失败，失败的 7 项和改前一样，其余逐条相同。把对应的代码逐个去掉（8 种），相应的检查都失败。`RigManagerView.cpp` 等 4 个界面文件用真实 iPlug2 头文件 `-fsyntax-only` 通过，`RmLink.cpp` 语法通过。
+- **没验证**：没在 Mac / 宿主里点过；设备 / 真 Rig Manager 读插件写出的 Morph 音色没试过（只对照了设备自己写的字节）；工程只测了 `Edits()` → `ApplyValues`，没在宿主里存过。
+- 上一节的 macOS 构建（run 51288074584）通过。

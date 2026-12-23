@@ -204,20 +204,12 @@ void RigManagerView::showExchange() {
 
 void RigManagerView::exchangeFile(const std::string& path) {
 #ifdef KERNAMP_RIG_EXCHANGE
-  if (path.empty()) m_note = "Rig Exchange: the download failed";
-  else {
-    const std::string dir = path.substr(0, path.size() - baseName(path).size() - 1);
-    unzip(path, dir);   // the site's files could not be looked at without an account: a rig file or a .zip with one, both work
-    const auto r = m_engine.ImportRigFolder(dir);
-    std::filesystem::remove_all(dir);
-    if (r.last.empty()) m_note = m_engine.BrowseFolder().empty() ? r.error : "not a rig: " + baseName(path);
-    else {
-      m_note = (r.imported ? "added from Rig Exchange: " : "already in your rig folder: ") + baseName(r.last);
-      m_engine.SelectRig(r.last);
-    }
-  }
-  refresh();
-  SetDirty(false);
+  if (path.empty()) { m_note = "Rig Exchange: the download failed"; SetDirty(false); return; }
+  const std::string dir = path.substr(0, path.size() - baseName(path).size() - 1);
+  unzip(path, dir);   // the site's files could not be looked at without an account: a rig file or a .zip with one, both work
+  const auto r = m_engine.ImportRigFolder(dir);
+  std::filesystem::remove_all(dir);
+  playImported(r, path, "added from Rig Exchange: ");
 #endif
 }
 
@@ -309,6 +301,7 @@ void RigManagerView::drawSidebar(IGraphics& g) {
   };
   button(IRECT(sr.L + 12, sr.B - 42, sr.R - 12, sr.B - 14), "Import Performance...", 4);
   button(IRECT(sr.L + 12, sr.B - 76, sr.R - 12, sr.B - 48), "Import Folder...", 3);
+  button(IRECT(sr.L + 12, sr.B - 110, sr.R - 12, sr.B - 82), "Import Rig...", 20);
 }
 
 int RigManagerView::shownPerf() {
@@ -547,7 +540,7 @@ void RigManagerView::drawChain(IGraphics& g) {
     const float cy = kr.T + 30.f + (float)(row - m_modScroll) * kKnobRowH + 38.f;
     g.FillRect(IColor(255, 44, 44, 46), IRECT(kr.L + kPad + kw * 0.5f, cy - 12, kr.L + kPad + kw * ((float)n - 0.5f), cy + 12));
   }
-  const auto& mt = m_engine.MorphTargets();
+  const auto mt = m_engine.Model().MorphTargets();
   for (size_t j = (size_t)m_modScroll * perRow; j < std::min(total, (size_t)(m_modScroll + vis) * perRow); ++j) {
     const bool isKnob = j < knobs.size();
     const float cx = kr.L + kPad + kw * ((float)(j % (size_t)perRow) + 0.5f);
@@ -633,14 +626,15 @@ void RigManagerView::Draw(IGraphics& g) {
         : sep == std::string::npos ? std::string("(no rig folder -- choose a rig with Rig...)")
         : cur.substr(0, sep) + "   |   double-click a name to rename";
     g.DrawText(dim, clip(left, st.W() - 520, 12).c_str(), IRECT(st.L + kPad, st.T, st.R - 480, st.B));
-    const bool can = m_engine.CanStore();
     const IRECT save(st.R - kPad - 84, st.T + 5, st.R - kPad, st.B - 5), dup(save.L - 8 - 100, save.T, save.L - 8, save.B);
     g.DrawText(IText(12.f, kText, "Roboto-Regular", EAlign::Far, EVAlign::Middle), clip(m_engine.RigName(), 280, 12).c_str(),
                IRECT(st.R - 480, st.T, dup.L - 12, st.B));
-    for (const auto& b : {std::make_pair(dup, "Duplicate"), std::make_pair(save, "Save")}) {
-      g.FillRoundRect(can ? kBtn : kBtnOff, b.first, 4.f);
-      g.DrawText(IText(12.f, can ? kText : kDim, "Roboto-Regular", EAlign::Center, EVAlign::Middle), b.second, b.first);
-    }
+    auto button = [&](const IRECT& r, const char* label, bool can) {
+      g.FillRoundRect(can ? kBtn : kBtnOff, r, 4.f);
+      g.DrawText(IText(12.f, can ? kText : kDim, "Roboto-Regular", EAlign::Center, EVAlign::Middle), label, r);
+    };
+    button(dup, "Duplicate", m_engine.CanStore());
+    button(save, "Save", m_engine.CanStore() || m_engine.CanStoreSlot());
     m_hits.push_back({dup, 5, 0});
     m_hits.push_back({save, 6, 0});
   }
@@ -736,10 +730,11 @@ void RigManagerView::Draw(IGraphics& g) {
   }
 }
 
-void RigManagerView::save(bool asNew) {   // Save = replace the loaded rig's file, Duplicate = store as a new rig (STORE's two choices)
-  if (!m_engine.CanStore()) { m_note = "nothing to save: load a rig file first"; return; }
+void RigManagerView::save(bool asNew) {   // Save = replace the loaded rig's file or performance slot, Duplicate = store as a new rig (as STORE does)
   std::string written;
-  m_note = m_engine.StoreRig(asNew, &written) ? (asNew ? "stored new rig: " : "saved: ") + baseName(written) : "store failed";
+  if (!asNew && m_engine.CanStoreSlot()) m_note = m_engine.StoreSlot(&written) ? "saved: " + written : "store failed";
+  else if (!m_engine.CanStore()) { m_note = "nothing to save: load a rig file first"; return; }
+  else m_note = m_engine.StoreRig(asNew, &written) ? (asNew ? "stored new rig: " : "saved: ") + baseName(written) : "store failed";
   refresh();
 }
 
@@ -778,6 +773,7 @@ void RigManagerView::OnMouseDown(float x, float y, const IMouseMod& mod) {
           break;
         case 3: importFolder(); return;
         case 4: importPerformance(); return;
+        case 20: importRig(); return;
         case 5: save(true); break;
         case 6: save(false); break;
         case 7: if (m_engine.Model().OpenModule() != ModuleOfButton((RackButton)h.value)) m_engine.HandleButton((RackButton)h.value); break;
@@ -815,7 +811,8 @@ void RigManagerView::OnMouseDown(float x, float y, const IMouseMod& mod) {
         case 12: {
           const auto now = std::chrono::steady_clock::now();
           if (m_knobClick == h.value && now - m_knobClickAt < std::chrono::milliseconds(400)) {
-            onPage(h.value, [&](int k) { m_engine.ResetKnob((RackKnob)((int)RackKnob::Soft1 + k)); });
+            if (!mod.A || !morphEdit(h.value, 0, true))   // with Option: the knob's Morph value goes
+              onPage(h.value, [&](int k) { m_engine.ResetKnob((RackKnob)((int)RackKnob::Soft1 + k)); });
             m_knobClick = -1;
           } else {
             m_knobClick = h.value;
@@ -902,6 +899,30 @@ void RigManagerView::importPerformance() {
   SetDirty(false);
 }
 
+void RigManagerView::importRig() {
+  WDL_String file, dir;
+  GetUI()->PromptForFile(file, dir, EFileAction::Open, "kipr krig");
+  if (file.GetLength() == 0) return;   // cancelled
+  const auto r = m_engine.ImportRigFolder(file.Get());
+  m_tab = 0;
+  m_sel = -1;
+  m_search.clear();
+  playImported(r, file.Get(), "imported: ");
+  const auto it = std::find(m_rows.begin(), m_rows.end(), r.last);   // its row, unless the filter hides it
+  if (it != m_rows.end()) load((int)(it - m_rows.begin()));
+}
+
+// One rig that was brought in (Import Rig..., Rig Exchange): the status line says so, and it plays
+void RigManagerView::playImported(const RackEngine::ImportResult& r, const std::string& file, const char* done) {
+  if (r.last.empty()) m_note = m_engine.BrowseFolder().empty() ? r.error : "not a rig: " + baseName(file);
+  else {
+    m_note = (r.imported ? done : "already in your rig folder: ") + baseName(r.last);
+    m_engine.SelectRig(r.last);
+  }
+  refresh();
+  SetDirty(false);
+}
+
 void RigManagerView::importFolder() {
   WDL_String dir;
   GetUI()->PromptForDirectory(dir);
@@ -938,18 +959,21 @@ void RigManagerView::chooseMore() {
   GetUI()->CreatePopupMenu(*this, m_moreMenu, mx, my);
 }
 
-// Option + a soft knob edits that parameter's Morph value instead of its own
-bool RigManagerView::morphEdit(int idx, double d01) {
+// Option + a soft knob edits that parameter's Morph value instead of its own; `remove`: it is not morphed any more
+bool RigManagerView::morphEdit(int idx, double d01, bool remove) {
   std::vector<PanelModel::ModuleControl> k, sw;
   m_engine.Model().ModuleControls(k, sw);
   if (idx < 0 || idx >= (int)k.size() || k[idx].nrpn < 0) return false;
-  m_engine.EditMorphTarget(k[idx].nrpn, d01);
+  const int n = k[idx].nrpn;
+  if (remove) m_engine.Model().SetValue(kMorphId + n, -1);
+  else if (!m_engine.EditMorphTarget(n, d01)) m_note = k[idx].label + " cannot be morphed (as on the device)";
   return true;
 }
 
 void RigManagerView::OnMouseDrag(float x, float, float, float dY, const IMouseMod& mod) {
   if (m_dragMorph) { setMorphFrom(x); SetDirty(false); return; }
   if (m_dragKnob < 0 || dY == 0.f) return;
+  m_knobClick = -1;   // turned: the next press is not the second of a double-click (as on the rack)
   if (mod.A && morphEdit(m_dragKnob, -dY / 150.0)) { SetDirty(false); return; }
   onPage(m_dragKnob, [&](int k) { m_engine.HandleKnob((RackKnob)((int)RackKnob::Soft1 + k), -dY / 150.0); });   // 150 px = the whole range
   SetDirty(false);

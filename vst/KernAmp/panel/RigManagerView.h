@@ -7,13 +7,14 @@
 // One click loads a rig (the engine re-warms on the next idle); the list stays open so rigs can be
 // auditioned one after another. Column headers sort, the chips along the top filter (labels from the
 // firmware's lists). Keys: up/down move and load, Esc closes. Shown over the rack panel.
-// "Import Folder..." copies every rig in a chosen folder (and the folders below it) into the rig folder.
+// "Import Folder..." copies every rig in a chosen folder (and the folders below it) into the rig folder, "Import Rig..." one
+// rig file, and plays it.
 //
 // Look (2026-12-17, owner: "like the real Rig Manager"): the window is taller while it is open (KernAmp::SetRigMgrLayout),
 // laid out like Kemper's Rig Manager: a source tree on the left (All Rigs > Local Library > the filters, All Performances >
 // Local Library, Import buttons), the table in the middle (Name, Date, Author, Gain bars, Favorite, Amp Name; sorted by a click on
 // a header), the details of the selected rig on the right, the loaded rig's effect chain along the bottom and a status line with
-// Duplicate (Store New Rig) and Save (Replace). Only what the plug-in knows is shown: no rig packs.
+// Duplicate (Store New Rig) and Save (Replace, a performance slot too). Only what the plug-in knows is shown: no rig packs.
 // Rig Exchange (2026-12-22): Kemper's own page in a web view over the table and the details (macOS; elsewhere the entry opens the
 // browser). A rig downloaded on it is copied into the rig folder and played.
 // Performances (2026-12-22, owner: "like this, slots on the right"): the table is #, Name, Date, Author, Comment; the right
@@ -21,7 +22,8 @@
 // Cabinet). A click on a card plays that slot, a double-click renames it. Settings and on / off are shown, not edited.
 // The chain cells carry the effect's name (Green Scream ...); a click opens that module on the rack panel too and its four
 // soft knobs show under the chain as chicken-head knobs (drag up / down, wheel, double-click = the rig's value), with the
-// page arrows, the on/off switch and the soft-button switches of the page.
+// page arrows, the on/off switch and the soft-button switches of the page. With Option a knob sets its Morph value (Save keeps
+// it), and an Option + double-click takes that value away.
 //
 // Threading: UI thread only (it calls RackEngine's UI-side functions).
 #pragma once
@@ -55,7 +57,7 @@ class RigManagerView : public iplug::igraphics::IControl {
   bool IsDirty() override;   // also when the loaded rig changed
 
  private:
-  bool morphEdit(int idx, double d01);
+  bool morphEdit(int idx, double d01, bool remove = false);
   void setMorphFrom(float x);
   void chooseMore();
   void onPage(int idx, const std::function<void(int)>& f);   // act on knob / switch idx of the open module (all of it is one page here)
@@ -84,6 +86,8 @@ class RigManagerView : public iplug::igraphics::IControl {
   void save(bool asNew);
   void importPerformance();
   void importFolder();
+  void importRig();
+  void playImported(const RackEngine::ImportResult& r, const std::string& file, const char* done);
   void showExchange();                              // Rig Exchange source: show / hide the site's page over the table
   void exchangeFile(const std::string& path);       // a file downloaded there ("" = failed): into the rig folder, and play it
   bool renameAt(float x, float y);   // double-click on a name: Rigs = the rig, Performances = the performance or one of its slots
@@ -104,7 +108,7 @@ class RigManagerView : public iplug::igraphics::IControl {
   int m_drawnStatus = -1;
   // kind 0 filter, 1 column header, 2 source (value = tab), 3 import folder, 4 import performance, 5 duplicate, 6 save,
   // 7 chain cell (value = RackButton), 8 page left, 9 page right, 10 on/off, 11 soft button (value = 0..3), 12 soft knob (value = 0..3),
-  // 19 slot card (value = 0..4)
+  // 19 slot card (value = 0..4), 20 import rig
   struct Hit { iplug::igraphics::IRECT r; int kind, value; };
   std::vector<Hit> m_hits;
   int m_modScroll = 0;                        // first visible row of the open module's knobs

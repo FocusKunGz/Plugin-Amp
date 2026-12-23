@@ -11,6 +11,7 @@
 //   func 3  string           <slot> <id_hi> <id_lo> <text> 00
 //   func 4  blob             00 00 <bank> 00 00 <len_hi> <len_lo> <data>
 //   func 6  ARM parameters   <slot> <id: 5 x 7 bit> (<value: 5 x 7 bit>)*, ids from 16384 up; not sent to the DSP
+//   func 8  as func 2, then the Morph values of the same parameters (a block in which at least one is morphed)
 #pragma once
 
 #include <cstdint>
@@ -21,6 +22,9 @@
 namespace kernamp {
 
 class FirmwareUi;
+
+// Among a rig's values (PanelModel, WriteKipr), this + a parameter's number is that parameter's Morph value. -1 = not morphed.
+constexpr int kMorphId = 1 << 20;
 
 struct KiprRig {
   std::map<int, std::vector<int>> params;      // nrpn (block start) -> values
@@ -70,6 +74,9 @@ bool LooksLikeKipr(const std::vector<uint8_t>& bytes);
 // e.g. the rig name) replaced. Every other byte -- header, event order, blobs, unknown events -- is
 // kept as it was, so the result is the original rig with exactly those edits. `blobs` (bank -> payload, as
 // the DSP sends them after profiling) replace the payload of blob events the file already carries.
+// Morph values (kMorphId): a block becomes func 8 when something in it is morphed and func 2 when nothing is, as the
+// device writes them. A parameter that is not morphed has its own value in both halves, so there an edit goes into both
+// (before 2026-12-23 the Morph half kept the old one: a knob turned in such a block and stored came back morphed).
 bool WriteKipr(const std::vector<uint8_t>& original, const std::map<int, int>& values,
                const std::map<int, std::string>& strings, std::vector<uint8_t>& out, std::string& err,
                const std::map<int, std::vector<uint8_t>>& blobs = {});
