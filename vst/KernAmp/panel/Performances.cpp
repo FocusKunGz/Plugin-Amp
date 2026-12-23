@@ -123,6 +123,8 @@ void PerformanceLibrary::load(const std::string& fwDir, const std::string& rigFo
       Performance p;
       p.bankId = id;
       p.source = bp.overlay ? rigFolder + "/Performances" : "factory";
+      p.unused = PerfBank::Unused(bp);
+      p.meta = bp.meta;
       perfStrings(bp.meta.data(), bp.meta.size(), p);
       for (size_t k = 0; k < 5; ++k)
         if (!bp.slots[k].empty()) p.slots[k].rig = WrapRigTrack(bp.slots[k].data(), bp.slots[k].size());
@@ -146,7 +148,7 @@ void PerformanceLibrary::load(const std::string& fwDir, const std::string& rigFo
         if (b[i] != 'K' || b[i + 1] != 'T' || b[i + 2] != 'r' || b[i + 3] != 'k') break;
         const size_t len = (size_t)b[i + 4] << 24 | (size_t)b[i + 5] << 16 | (size_t)b[i + 6] << 8 | b[i + 7];
         const size_t start = i + 8, n = std::min(len, b.size() - start);
-        if (track == 0) perfStrings(b.data() + start, n, p);
+        if (track == 0) { p.meta.assign(b.begin() + (long)start, b.begin() + (long)(start + n)); perfStrings(b.data() + start, n, p); }
         else if (n) p.slots[(size_t)track - 1].rig = WrapRigTrack(b.data() + start, n);
         i = start + len;
         ++track;

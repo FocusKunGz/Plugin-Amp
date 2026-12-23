@@ -191,6 +191,25 @@ std::vector<uint8_t> PerfBank::SetMetaString(const std::vector<uint8_t>& b, int 
   return out;
 }
 
+uint8_t* PerfBank::MetaValues(std::vector<uint8_t>& b, int want, size_t n) {
+  // events: <varlen delta> F0 <varlen len> 00 20 33 <prod> <dev> 06 <inst> <id: 5 x 7 bit> (<value: 5 x 7 bit>)* F7
+  size_t i = 0;
+  while (i < b.size()) {
+    uint32_t delta, len;
+    i = varlen(b, i, delta);
+    if (i >= b.size() || b[i] != 0xF0) break;
+    i = varlen(b, i + 1, len);
+    if (len > b.size() - i) break;
+    uint8_t* q = b.data() + i;
+    i += len;
+    if (len < 13 + 5 * n || q[0] != 0x00 || q[1] != 0x20 || q[2] != 0x33 || q[5] != 6) continue;
+    uint32_t id = 0;
+    for (size_t k = 7; k < 12; ++k) id = (id << 7) | (q[k] & 0x7F);
+    if ((int)id == want) return q + 12;
+  }
+  return nullptr;
+}
+
 std::string PerfBank::OverlayStamp(const std::string& folder) {
   if (folder.empty()) return std::string();
   std::error_code ec;
@@ -337,6 +356,14 @@ bool isPositionStem(const std::string& s) {
 }
 }  // namespace
 
+// The update's factory.db fills every position it does not use with this name and slot names (2026-12-13), so an unused one
+// has a meta track too.
+bool PerfBank::Unused(const Perf& p) {
+  if (!std::all_of(p.slots.begin(), p.slots.end(), [](const std::vector<uint8_t>& s) { return s.empty(); })) return false;
+  const std::string name = MetaString(p.meta, 16384);
+  return name.empty() || name == "New Performance";
+}
+
 bool PerfBank::ImportFile(const std::string& path, int& id, std::string& err) {
   if (m_folder.empty()) { err = "no rig folder"; return false; }
   std::vector<uint8_t> b;
@@ -346,15 +373,10 @@ bool PerfBank::ImportFile(const std::string& path, int& id, std::string& err) {
     return false;
   }
   std::lock_guard<std::mutex> g(g_writeMx);
-  std::error_code ec;
-  // A free position holds no rig in any slot and has nothing stored over it. Its meta is NOT part of the test
-  // (2026-12-13): the update's factory.db fills every unused position with a placeholder name and slot names,
-  // so "meta is empty" never held on real firmware data and the import stopped with "all 125 are used".
   int free = 0;
   for (int k = 1; k <= kCount && !free; ++k) {
-    const Perf& q = m_perfs[(size_t)k - 1];
-    const bool empty = std::all_of(q.slots.begin(), q.slots.end(), [](const std::vector<uint8_t>& s) { return s.empty(); });
-    if (empty && !fs::exists(overlayFile(m_folder, k), ec)) free = k;
+    refreshPerf(k);   // importLoose runs before Load has read the overlay
+    if (Unused(m_perfs[(size_t)k - 1])) free = k;
   }
   if (!free) { err = "no empty performance position (all 125 are used)"; return false; }
   p.overlay = true;
@@ -391,12 +413,16 @@ void PerfBank::importLoose(const std::string& rigFolder) {
   }
 }
 
-bool PerfBank::SetMeta(int id, const std::vector<uint8_t>& meta, std::string& err) {
+bool PerfBank::Edit(int id, const std::function<void(Perf&)>& change, std::string& err) {
   if (id < 1 || id > kCount) { err = "performance id out of range"; return false; }
   std::lock_guard<std::mutex> g(g_writeMx);
   refreshPerf(id);
-  m_perfs[(size_t)id - 1].meta = meta;
+  change(m_perfs[(size_t)id - 1]);
   return writePerf(id, err);
+}
+
+bool PerfBank::SetMeta(int id, const std::vector<uint8_t>& meta, std::string& err) {
+  return Edit(id, [&](Perf& p) { p.meta = meta; }, err);
 }
 
 bool PerfBank::SetPerf(int id, const Perf& p, std::string& err) {
@@ -409,10 +435,7 @@ bool PerfBank::SetPerf(int id, const Perf& p, std::string& err) {
 bool PerfBank::SetSlot(int trackId, const std::vector<uint8_t>& track, std::string& err) {
   int id, slot;
   if (!FromTrackId(trackId, id, slot)) { err = "slot track id out of range"; return false; }
-  std::lock_guard<std::mutex> g(g_writeMx);
-  refreshPerf(id);
-  m_perfs[(size_t)id - 1].slots[(size_t)slot] = track;
-  return writePerf(id, err);
+  return Edit(id, [&](Perf& p) { p.slots[(size_t)slot] = track; }, err);
 }
 
 bool PerfBank::SetOrder(const std::vector<int>& ids, std::string& err) {

@@ -23,6 +23,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -49,14 +50,16 @@ class PerfBank {
   static bool FromTrackId(int trackId, int& perf, int& slot);
 
   // ---- writes into the overlay (never into factory.db). The bank must have been loaded for this folder.
-  // SetMeta / SetSlot re-read that performance's overlay file first and change only their part, under a
-  // process-wide lock, so two PerfBanks over the same folder (UI thread, network thread) do not erase each
+  // Edit (SetMeta / SetSlot are edits too) re-reads that performance's overlay file first and changes only its part,
+  // under a process-wide lock, so two PerfBanks over the same folder (UI thread, network thread) do not erase each
   // other's stores.
+  bool Edit(int id, const std::function<void(Perf&)>& change, std::string& err);
   bool SetMeta(int id, const std::vector<uint8_t>& meta, std::string& err);
   bool SetSlot(int trackId, const std::vector<uint8_t>& track, std::string& err);
   bool SetOrder(const std::vector<int>& ids, std::string& err);   // must be a permutation of 1..125
   bool SetPerf(int id, const Perf& p, std::string& err);          // the whole performance at once
-  // Easy import (2026-12-13): a .kipf / .kperformance under any name goes into the first empty position
+  static bool Unused(const Perf& p);                 // no rig in any slot, no name of its own: an "Empty" position
+  // Easy import (2026-12-13): a .kipf / .kperformance under any name goes into the first unused position
   // (as <id>.kipf in the overlay). `id` = the position it took. The source file is not touched.
   bool ImportFile(const std::string& path, int& id, std::string& err);
 
@@ -67,6 +70,10 @@ class PerfBank {
   static std::string MetaString(const std::vector<uint8_t>& meta, int id);
   // the same string set to text (replaced in place, or appended when the meta track has none): a slot's name is 16385 + slot
   static std::vector<uint8_t> SetMetaString(const std::vector<uint8_t>& meta, int id, const std::string& text);
+  // an extended parameter (function 06) of a meta track, to read or change in place: its value bytes, 5 x 7 bit per value;
+  // nullptr if the track has no such event with at least `n` values. 16384 = the five slots on / off, 16448 + 32 * slot = a
+  // slot's 16 values for external MIDI devices
+  static uint8_t* MetaValues(std::vector<uint8_t>& meta, int id, size_t n);
 
  private:
   bool writePerf(int id, std::string& err);

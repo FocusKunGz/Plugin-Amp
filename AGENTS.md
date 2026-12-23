@@ -117,7 +117,7 @@ Kemper Profiler 自己的 DSP 固件来出声，并封装为 VST3 插件。不�
   所有 MIDI 通道都收（真机默认 OMNI）。已做：16（A–REV 全部开关：有开着的就全关并记下，再按恢复那些）、17–20 / 22 / 24（模块 `[EnableParam]`，单元第 3 位，
   = 文档的 On/Off）、26 / 28（DLY / REV 关，不保留尾音：先发该槽 `StompMuteTail`（ActionController1，16098 起），再关；它发 1 是按名字推断的，
   听感没验证）、27 / 29（关，保留尾音）、30（TAP：1 = 按下、0 = 松开，单独的 0 = 按下 + 松开；进 DSP 自己的 TAP，按住 = Beat Scanner，见下文"TAP / Beat Scanner"）、31（调音器开 / 关，回到原模式）、
-  33 / 34 / 35（旋转音箱快慢 = 类型 69 的模块参数 30；延迟无限 = 类型 145–166 的参数 95；延迟 + 混响冻结 = 类型 145–166 / 177–193 的 `Freeze`（ActionController2）；
+  33 / 34 / 35（旋转音箱快慢 = 类型 69 的模块参数 30（2026-12-23 之前“快”没有作用，见文末“Rig Manager 对照手册”一节）；延迟无限 = 类型 145–166 的参数 95；延迟 + 混响冻结 = 类型 145–166 / 177–193 的 `Freeze`（ActionController2）；
   这三个按演奏操作写（`SetGlobal`，不算音色修改））、47（演出模式：预选演出）、48 / 49（演出模式：0 = 预选 ±1；1 = 先 ±1，按住 600 ms 后每 200 ms 再走一步，0 停（时间是推断的）；浏览：0 = 下 / 上一个音色，
   1 = ±5，2 = 下一组五个的第一个 / 上一组的最后一个）、50–54（演出模式：加载预选或当前演出的槽 1–5；浏览：当前五个一组里的第 n 个；值 0 忽略；
   按的是已经加载的槽 / 音色时 = Morph 键：1 按下、0 松开，见下文"Morph 键"）、10（Panorama，NRPN 515）、68–71（DELAY / REVERB 四个旋钮的参数）、72（GAIN，宿主参数）、73（`Global/MonitorOutputVolume`
@@ -883,10 +883,10 @@ word, and print the C string it points to, in code order, between a page's `<Nam
 
 ### Performances (PerfBank import)
 
-`PerfBank::ImportFile` treats a position as free when no slot holds a rig and no `Performances/<id>.kipf` exists. Do not test
-`meta`: the real `F/factory.db` fills positions 8..125 with a placeholder name and slot names (2026-12-13). Test PerfBank
-against the user's unpacked `F/factory.db`, not only an empty folder. `RigManagerView::importPerformance` must also enter the
-imported performance (`loadPerformance`), not just highlight its row.
+`PerfBank::ImportFile` takes the first unused position (`PerfBank::Unused`, 2026-12-23): no rig in any slot, and its name is
+empty or "New Performance". Do not test `meta` for being empty: the real `F/factory.db` fills positions 8..125 with that
+placeholder name and slot names (2026-12-13). Test PerfBank against the user's unpacked `F/factory.db`, not only an empty
+folder. `RigManagerView::importPerformance` must also enter the imported performance (`load`), not just highlight its row.
 
 ## 提交规范
 
@@ -899,7 +899,7 @@ imported performance (`loadPerformance`), not just highlight its row.
 
 ### 1. 半音参数限制在 -36..+36（`PanelModel`）
 - 现象：Transpose 和所有 Pitch 类效果的旋钮可以转出范围。原因：固件把这些参数声明为 28..100（中心 64，显示 `Scale:1,0`），  但 `TurnSoftKnob` 按 0..16383 加 `delta * 16383`、`apply()` 只夹 0..16383。
-- 修法：`PanelModel::SemitoneFormat(nrpn)`：格式 `max-min < 16383` 且 `display` 以 `Scale:` 开头即视为半音参数（固件里共 18 个：  `Patch/Transpose`、各 Pitch / Voice n Pitch / Step 类）。`apply()` 夹到 `[min,max]`（undo 的缺省值用 `def`/`center`）；  `SoftKnobValue01` 按 `(v-min)/(max-min)`；`TurnSoftKnob` 用 `m_semitoneAcc[4]` 累积小的转动，攒够 1 才走一个半音。
+- 修法：`PanelModel::SemitoneFormat(nrpn)`：格式 `max-min < 16383` 且 `display` 以 `Scale:` 开头即视为半音参数（固件里共 18 个：  `Patch/Transpose`、各 Pitch / Voice n Pitch / Step 类）。`apply()` 夹到 `[min,max]`（undo 的缺省值用 `def`/`center`；**有些列表参数声明的是第几项，2026-12-23 起先换成值再夹，见文末“Rig Manager 对照手册”一节**）；  `SoftKnobValue01` 按 `(v-min)/(max-min)`；`TurnSoftKnob` 用 `m_semitoneAcc[4]` 累积小的转动，攒够 1 才走一个半音。
 - 验证：harness 对 Transpose / Voice1Pitch / Voice4Pitch 设 0 与 16383 得 28 / 100（显示 -36 / +36）；Detune、Volume 不受影响。
 
 ### 2. `.kperformance`（`Performances.cpp`）
@@ -908,8 +908,8 @@ imported performance (`loadPerformance`), not just highlight its row.
 - 验证：机主的 `iron x E`（5 个槽：CLEAN、OD、Mid G、Dual Recti Red ×2，作者 Secret Sound）全部 `ParseKipr` 成功。
 
 ### 3. 演出可写、可选槽、可命名（`RackEngine` / `PerfBank` / `RackPanel` / `RackControls.h` / `KernAmp.h`）
-- `RackEngine::storeSlotToFile(file, slot, &what)`：重写 `.kipf` / `.kperformance`，只替换第 `slot+1` 个 KTrk（不足 6 个补空），  旧文件进 `<文件夹>/Trash/`，随后 `m_perfLib.invalidate()` + `load`。`m_loadedPerfFile` 记录当前槽所在文件；  `CanStoreSlot` 对文件演出也成立；`StoreRigToSlot` 对 `bankId<=0` 的演出走文件路径。
-- `PerfBank::SetMetaString(meta, id, text)`：在演出元数据里替换 / 追加字符串事件（槽名 id = `16385 + 槽`，演出名 = `16384`，  7 位文本）。存槽时槽名跟随 rig 名（`RackEngine::RigName()`），演出库和文件两条路径都写。
+- （**已被文末“Rig Manager 对照手册”一节取代**：现在都经 `RackEngine::editPerf`）`RackEngine::storeSlotToFile(file, slot, &what)`：重写 `.kipf` / `.kperformance`，只替换第 `slot+1` 个 KTrk（不足 6 个补空），  旧文件进 `<文件夹>/Trash/`，随后 `m_perfLib.invalidate()` + `load`。`m_loadedPerfFile` 记录当前槽所在文件；  `CanStoreSlot` 对文件演出也成立；`StoreRigToSlot` 对 `bankId<=0` 的演出走文件路径。
+- `PerfBank::SetMetaString(meta, id, text)`：在演出元数据里替换 / 追加字符串事件（槽名 id = `16385 + 槽`，演出名 = `16384`，  7 位文本）。存槽时槽名跟随 rig 名（`RackEngine::RigName()`），演出库和文件两条路径都写（**2026-12-23 起自己起过名的槽不跟，见文末“Rig Manager 对照手册”一节**）。
 - STORE 对话框：Browse 模式第 3 个键 **Perf Slot**（`Dlg::PickSlot`）：`Slot -` / `Slot +` 选槽 1..5（含空槽）、RIG 上下选演出、`Store` 写入、  `Cancel`；PERFORM 模式的 STORE 多一个 **Other Slot**，同一个选择器。状态：`m_pickPerf` / `m_pickSlot`，`showPickSlot()`。
 - 改名：`RackHost` 新增 `RigName()` / `RenameRig()` / `PerformanceName()` / `RenamePerformance()`（带默认实现，测试里的 mock 不用改）；  `RackPanel` 里 400 ms 内在 LCD 上按两次 → `CreateTextEntry`；PERFORM 模式下 LCD 上半（名字框）改演出名，下半（5 个槽）改 rig 名。  `RenameRig` = `SetRigString(1, name)`，**要 STORE 才保存**；`RenamePerformance` 立即写（演出库写覆盖层，文件重写，旧版进 `Trash/`）。
 - 空槽可选：`StepSlot` 不再跳过空槽；空槽加载 `<fwDir>/F/init.kipr`（固件的初始化音色）；STORE → Replace 存进该槽。
@@ -966,7 +966,7 @@ imported performance (`loadPerformance`), not just highlight its row.
 - **MIDI 控制 Morph 时界面不动**：Morph 只写 DSP，模型保留音色自己的值（STORE 要用）。现在 `PanelModel::ShownValue`（`SetMorphShown`）保存 Morph 位置下的值，
   LCD 数值、软旋钮 / 面板旋钮、GAIN / VOLUME 旋钮显示它；`Value()` 不变。在面板上改那个参数时显示值回到用户设的值。宿主参数本身仍是音色的值。
 - **演出：Rig Manager 视图加了 Performances 标签**（和 Rigs 标签同一个列表样式）：列出有名字或有音色的演出（125 个位置里的非空项，按库的顺序），列 #（位置）/ 名称 / 5 个槽名，
-  可搜索，点一行 = 进入 PERFORM 模式播放（槽 1），上下键切换。"Import Performance..." 选一个 .kipf / .kperformance（任意文件名）放进第一个空位置
+  可搜索，点一行 = 进入 PERFORM 模式播放（槽 1），上下键切换（**列表和右栏已被后来的几节取代，最新见文末“Rig Manager 对照手册”一节**）。"Import Performance..." 选一个 .kipf / .kperformance（任意文件名）放进第一个空位置
   （`PerfBank::ImportFile` → `Performances/<id>.kipf`，`RackEngine::ImportPerformanceFile`），并在列表里选中。`<音色目录>/Performances/` 里名字不是三位数的
   .kipf 在 `PerfBank::Load` 时也会自动导入（原件移到 `Performances/Imported/`，该目录不存在时不会有）。`PerfBank` 用临时目录测过；视图没编译（需要 iPlug2）。
 
@@ -974,7 +974,7 @@ imported performance (`loadPerformance`), not just highlight its row.
 
 - **导入演出后不进入、面板还是 "New Performance"**：两个原因。(1) `PerfBank::ImportFile`（和 `importLoose`）找"空位置"时要求 `meta` 为空，但真实固件的 `F/factory.db` 把
   8..125 号位置全部填了占位名（名字 `New Performance`、槽名 `Crunch` 之类、槽里没有 rig），所以一个位置都不算空，导入报 "no empty performance position (all 125 are used)"，什么都没进库。
-  之前用临时目录（没有 factory.db）测的，没测出来。现在"空位置" = 五个槽都没有 rig，且 `Performances/<id>.kipf` 不存在；meta 不参与判断。(2) 导入成功后 `RigManagerView::importPerformance`
+  之前用临时目录（没有 factory.db）测的，没测出来。现在"空位置" = 五个槽都没有 rig，且 `Performances/<id>.kipf` 不存在；meta 不参与判断（**2026-12-23 起改成 `PerfBank::Unused`：没有 rig、名字为空或 "New Performance"，不看文件在不在**）。(2) 导入成功后 `RigManagerView::importPerformance`
   只选中了那一行，没有真的载入；现在调用 `loadPerformance(row, 第一个有 rig 的槽)`，进入 PERFORM 模式播放导入的演出（`loadPerformance` 加了可选参数 `slot`）。
   验证：用用户自己的 kaos.bin 解包出的 `F/factory.db` + 临时音色目录，harness 编译 `PerfBank.cpp` / `Performances.cpp` / `MiniSqlite.cpp`：修复前 `ImportFile ok=0`
   （"all 125 are used"），修复后 `ok=1 id=8`，库里 `lib[7]` 的名字是导入文件的名字、槽 1 有 rig；再导一次得到 id 9（占用的位置不会被覆盖）。`RigManagerView` 的改动没编译（需要 iPlug2），没在宿主里点过。
@@ -1096,7 +1096,7 @@ imported performance (`loadPerformance`), not just highlight its row.
 - **显示风格由键 2 决定（不再按 cent 自动切）**：`LcdState::tunerBubble`（默认 true）。true = 照片 2（白色管、斜纹、中间格里的气泡，斜纹随误差移动，气泡随 cent 滑动，
   |cent| < 1 居中；标签实心）；false = 照片 1（两排砖块，准的时候基本不动；标签空心）。**默认值是按所有者的话推测的**：“按下去是图 1，按出来是图 2”→ 默认图 2，按一次图 1。
   要反过来只改 `m_tunerBubble` 的初值。
-- **Rig Manager 改名**（**2026-12-22：当时这个双击在 macOS 上到不了视图，见文末“Performances 页”一节；槽名现在在右栏的卡片上改**）（`RigManagerView`，双击 400 ms 内同一格）：Rigs 标签双击 Name 格 = 改 rig 名（`RackEngine::RenameRigFile`：只改文件里的名字标签 1，
+- **Rig Manager 改名**（**2026-12-22：当时这个双击在 macOS 上到不了视图，见文末“Performances 页”一节；2026-12-23 起列表里双击不再改名，改名在右栏双击或右键菜单，这里的三个函数已并成 `SetRigFileTag` / `SetPerformanceString`，见文末“Rig Manager 对照手册”一节**）（`RigManagerView`，双击 400 ms 内同一格）：Rigs 标签双击 Name 格 = 改 rig 名（`RackEngine::RenameRigFile`：只改文件里的名字标签 1，
   旧文件进 `<文件夹>/Trash`，当前加载的 rig 同步 `m_rig` / `m_rigBytes`，`PanelModel::Refresh()`）；Performances 标签双击名字格 = 演出名
   （`RenamePerformanceAt`，字符串 16384），双击 Slot 1..5 格 = 槽名（`RenamePerformanceSlot`，字符串 16385 + 槽）。`RenamePerformance` 改为经 `setPerfString`。
   面板 LCD 上双击改 rig 名（`RackEngine::RenameRig`）对文件 rig 也立即写文件；performance 槽里的 rig 仍是 `SetRigString`，要 STORE。
@@ -1258,8 +1258,8 @@ imported performance (`loadPerformance`), not just highlight its row.
 - **外观**（`panel/RigManagerView.{h,cpp}` 重写，对着所有者给的 Rig Manager 截图）：标题栏（"Rigs (Local Library)" / "Performances (Local Library)"，右上 ×）；左边源列表（All Rigs > Local Library > 固件的筛选项（原来的筛选 chips），
   All Performances > Local Library，带数量，底部 Import Folder... / Import Performance... 两个按钮（2026-12-23 起上面还有 Import Rig...）；原来的 Rigs / Performances 标签页改成点这里切换）；中间表格（Name / Date / Author / Gain（10 格小柱）/ Favorite（星）/ Amp Name，点列头排序，已加载的行是绿色）+ 右上搜索框；
   右边详情（选中的 rig：Name / Author / Instrument / Date / Favorite / File，Amp：Name / Gain；演出：名称、位置、5 个槽——**演出部分已被文末 2026-12-22 “Performances 页” 一节取代**）；下面是已加载 rig 的效果链（Rig / Input / Stomp A–D / Amp / X / Mod / Delay / Reverb / Output，颜色取模块 LED，关着的划斜线），
-  最下面状态栏：文件夹或最近一次操作的结果、当前 rig 名、**Duplicate**（= STORE 的 Store New Rig）、**Save**（= Replace）。双击改名、搜索、滚轮、上下键、导入、点一行加载这些功能保持原样。
-- **没有的东西**（RigInfo 里没有数据，没有伪造）：Cabinet 列 / 详情里的 Cabinet 段、Rig Exchange（**2026-12-22 已加，见文末“Rig Manager 里的 Rig Exchange”**）、Rig Packs、MyProfiler、Send to Profiler、效果链下面的旋钮面板、Rating。效果链只是显示，点它不会打开页面。
+  最下面状态栏：文件夹或最近一次操作的结果、当前 rig 名、**Duplicate**（= STORE 的 Store New Rig）、**Save**（= Replace）。双击改名、搜索、滚轮、上下键、导入、点一行加载这些功能保持原样（**列、右栏、改名、拖放和右键菜单的现状见文末“Rig Manager 对照手册”一节**）。
+- **没有的东西**（RigInfo 里没有数据，没有伪造）：Cabinet 列 / 详情里的 Cabinet 段（**2026-12-23 起有 Cabinet Name 列和右栏的 Cabinet**）、Rig Exchange（**2026-12-22 已加，见文末“Rig Manager 里的 Rig Exchange”**）、Rig Packs、MyProfiler、Send to Profiler、效果链下面的旋钮面板、Rating。效果链只是显示，点它不会打开页面。
 - **检查了什么**：`RigManagerView.cpp` 用 iPlug2 固定版本（5c2df9d）的头文件 `g++ -fsyntax-only` 通过（Linux 上要加 `-include cmath` 和 `namespace std { using ::fmodf; }` 才能过 iPlug2 自己的头）。
   `KernAmp.cpp` / `KernAmp.h` **没有编译**（Linux 上过不了 IPlugTimer 的平台检查）：只核对了用到的 iPlug2 接口都存在（`IRECT::GetTranslated`、`IControl::GetRECT`、`SetTargetAndDrawRECTs`、`IGraphics::GetDrawScale`）。
   **没有**：完整构建、看过实际画面（坐标、字号、颜色都是按截图估的，可能要微调）、在宿主里测窗口放大 / 缩回（VST3 宿主是否接受高度变化、REAPER / Logic 里窗口是否跟着变、`EditorResizeFromUI` 的实际表现）、旧界面测试脚本（`tests/uitest/*.txt` 里点 Rig Manager 的坐标已经变了，没改）。
@@ -1316,7 +1316,7 @@ imported performance (`loadPerformance`), not just highlight its row.
 
 ## 2026-12-18 Tempo Sync 的音符值旋钮按档位转（所有者：转动换音符，不是按键）
 
-- `PanelModel::SemitoneFormat`（半音参数的"按档位转"逻辑）现在也适用于：有值列表且范围 < 128 的参数，以及参数路径含 `Notation` / `AsNote` 的参数（Tempo Sync 开时 Delay 的 Note Value、Slicer 的 Rate）。这些旋钮按 `(max-min)` 档，小幅转动累加到一档才走一步，夹在 `[min,max]`，显示用固件值列表（`formatValue`）。函数名没改（仍叫 SemitoneFormat，会被误解）。
+- `PanelModel::SemitoneFormat`（半音参数的"按档位转"逻辑）现在也适用于：有值列表且范围 < 128 的参数，以及参数路径含 `Notation` / `AsNote` 的参数（Tempo Sync 开时 Delay 的 Note Value、Slicer 的 Rate）。这些旋钮按 `(max-min)` 档，小幅转动累加到一档才走一步，夹在 `[min,max]`，显示用固件值列表（`formatValue`）。**这类参数声明的 min / max 有时是列表里的位置，不是值，见文末“Rig Manager 对照手册”一节**。函数名没改（仍叫 SemitoneFormat，会被误解）。
 - **没验证**：没有固件资源，不知道 Delay 的 Note Value 参数的真实路径 / 范围 / 值列表，条件是按名字猜的；若它的路径不含这些字样、也没有值列表，仍会按 0..16383 连续转。`-fsyntax-only` 通过；没跑 `rack_e2e`、没点过。影响面：**所有**带值列表且范围 < 128 的旋钮（包括以前连续转的）现在改成按档转，这是有意的但没逐个核对。
 
 ## 2026-12-18 右键选效果：不在任何 ColorSet 里的效果按名字归类（所有者：Other 里的东西也要分类）
@@ -1328,7 +1328,7 @@ imported performance (`loadPerformance`), not just highlight its row.
 
 - **分类**（取代上面"按名字关键词归类"的猜测）：`FirmwareUi::typeFamily` 先查一张固定表（所有者从 iPad Rig Manager 抄来的列表：Wah / Distortion / Booster / Shaper / Equalizer / Compressor / Noise Gate / Chorus / Phaser / Flanger / Pitch Shifter / Delay / Pitch Delay / Reverb / Loop），
   按效果名（小写、去括号）整串匹配；表里没有的才回退到原来的 ColorSet / 关键词。名字取自固件 `typeName`，若固件里的拼写和列表不同（例如 "Noise Gate 2:1"）就匹配不上、落到回退。
-- **Option + 软旋钮 = Morph**：Rig Manager 模块页里，按住 Option（`mod.A`）拖动或滚动旋钮改的是该参数的 Morph 值（`RackEngine::EditMorphTarget`）。
+- **Option + 软旋钮 = Morph**：Rig Manager 模块页里，按住 Option（`mod.A`；2026-12-23 起 Cmd 也行，和手册一样；Windows 是 Alt 或 Ctrl）拖动或滚动旋钮改的是该参数的 Morph 值（`RackEngine::EditMorphTarget`）。
   ~~不会被 STORE 写进文件，不算 rig 修改、不进 UNDO~~（2026-12-23 起都算，见文末“Morph 值能保存”一节）。离散参数按档走。
 - 检查：`FirmwareUi.cpp` / `RackEngine.cpp` / `PanelModel.cpp` `-fsyntax-only` 通过；`RigManagerView.cpp` 没有 iPlug2，未编译。没有跑 `rack_e2e`、没看画面、没在宿主里试。
 
@@ -1419,9 +1419,10 @@ imported performance (`loadPerformance`), not just highlight its row.
 
 - **改了什么**（`panel/RigManagerView`，**取代**之前“表格里 5 个 slot 列 + 右栏只列槽名”）：表格列 = #、Name、Date、Author、Comment；右栏 = Performance Settings（Name、Author、Tempo 勾选框 + bpm、Comment）+ 5 张槽卡片
   （槽号、槽名、开关图标、Rig Name / Amp / Cabinet，正在播放的槽标题为绿色）。点卡片 = 播放该槽（`SelectPerformance`），400 ms 内再点一次 = 改槽名。右栏在 PERFORM 模式下显示正在播放的演出，否则显示选中的行。
+  （**2026-12-23 起**：正在播放的槽是橙色框，列表里有全部 125 个位置，右栏显示最后选中或播放的那个演出，卡片可以拖，见文末“Rig Manager 对照手册”一节。）
 - **数据来源**（用所有者的 14.2.2 出厂 `factory.db` 读出）：演出 meta 的字符串 16406 = 日期、16407 = 注释（原有 16384 名字、16385–9 槽名、16408 作者）；扩展参数（func 6，5×7 位地址和值）16384 = 5 个槽的开 / 关（出厂示例有 `1 1 1 1 0`，空演出 `1 0 0 0 0`），
   16416 = tempo 开关、tempo（1/64 bpm，7040 = 110）。`Performance` 加了 `date / comment / slotOn / tempoOn / tempo`，`RackEngine::InfoOf(kipr)` 读内存里 rig 的标签（`rigInfo` 改用它）。
-- **只显示、不能改**：Tempo、Comment、槽开关（开关目前对播放也没有任何影响，关掉的槽照样能选）。Key / Tonality 没做（推测是 16432，出厂数据全是 0，无法确认）。槽 1 没有开关图标（按所有者的截图）。
+- **只显示、不能改**：Tempo、Comment（2026-12-23 起可以改）、槽开关（开关目前对播放也没有任何影响，关掉的槽照样能选）。Key / Tonality 没做（推测是 16432，出厂数据全是 0，无法确认）。槽 1 没有开关图标（按所有者的截图）。
 - **顺带修了一个真 bug**：`RigManagerView` 没设 `mDblAsSingleClick`，iPlug2 在 macOS / Windows 上把双击的第二下送到 `OnMouseDblClick`，所以之前做的“双击改名”和“双击旋钮还原”第二下根本到不了 `OnMouseDown`（读 `IGraphics::OnMouseDblClick` 和
   `IGraphicsMac_view.mm` 得出，没在真机上复现过）。现在设为 true（和 `RackPanel` 一样）。副作用：很快地双击 Duplicate 会存两份。
 - **检查**：在 Linux 上用一个代替 iPlug2 的小桩（只记录绘制调用，输出 SVG，不入库）编译 `RigManagerView.cpp` + 引擎 + 真实固件数据：看过渲染图（示例演出和空演出，5 张卡片放得下），点卡片 3 加载了该槽的 rig、连点两下弹出改名框、改名写进覆盖层；
@@ -1459,6 +1460,7 @@ imported performance (`loadPerformance`), not just highlight its row.
   - Mac 真机（GitHub 的 macos-26 arm64 runner，构建出来的 App，`tests/uitest/exchange_test.py`：自带的测试网页 + 编造的音色，不需要固件，用真实的鼠标 / 键盘事件）：三种下载（附件、没有 Content-Disposition 的 .zip、text/plain 附件，其中两个同时进行）
     都进了音色文件夹；密码框里打字和 Cmd+V；隐藏 / 显示 / 关闭 / 重开；页面还开着时 Cmd+Q 正常退出（退出码 0）。macOS 构建每次都跑它（`continue-on-error`，只是信息：这一步失败时整个构建仍是绿的，要看这一步的日志里有没有 FAIL）。
     慢的那个文件要先发 10 KB：只先发 9 个字节时它没有到（WebKit 还没把它当成下载，下一个导航取代了它；浏览器里响应还没到就点下一个链接也是这样）。
+    2026-12-22（run 51133077880）和 12-23（run 51314433855）在慢的 runner 上同样丢过一次（只报 `Attachment.kipr` 那一项）：下一个文件原来 1 s 后就开始，现在是 3 s。
   - 同一台 Mac 上打开过一次 Kemper 的真实页面并截图：位置、缩放、搜索框和表格都正常（第一次会弹出网站自己的 cookie 选择）。
   - Linux 上：用一个假的 `IWebViewControl` 编译 `RigManagerView.cpp` + 引擎 + 真实音色，21 项（.kipr、带目录 / `../` / 资源分支的 .zip、重复下载、不是音色的文件、失败、切换标签）；`rack_e2e` 244 通过 / 7 失败（失败的 7 项和改前一样，多出的 1 项是 `ImportResult::last`）；8 个 iPlug2 补丁在固定版本的干净副本上按顺序都能打上。
 - **没验证**：登录后从网站真正下载一个音色（要账号）；在 DAW 里（VST3 / AU）打开这个页面、在里面打字（有的宿主会截走按键，例如空格）；macOS 26 以外的系统；Windows 上的“打开浏览器”（没编译）。
@@ -1549,3 +1551,36 @@ imported performance (`loadPerformance`), not just highlight its row.
   - `rack_e2e` 加了 12 条，265 通过 / 7 失败，失败的 7 项和改前一样，其余逐条相同。把对应的代码逐个去掉（8 种），相应的检查都失败。`RigManagerView.cpp` 等 4 个界面文件用真实 iPlug2 头文件 `-fsyntax-only` 通过，`RmLink.cpp` 语法通过。
 - **没验证**：没在 Mac / 宿主里点过；设备 / 真 Rig Manager 读插件写出的 Morph 音色没试过（只对照了设备自己写的字节）；工程只测了 `Edits()` → `ApplyValues`，没在宿主里存过。
 - 上一节的 macOS 构建（run 51288074584）通过。
+
+## 2026-12-23 Rig Manager 对照手册：把音色存进演出、拖放、右键菜单（所有者给了 "Rig Manager 3 Public Beta User Manual"：“ปรับ rig manager ให้เหมือน manual ได้ไหม รู้สึกตอน save rig มา performance ยากไปนิด”）
+
+- **存音色到演出**（所有者觉得难的地方；手册是开第二个窗口，把音色拖到槽上）。插件只有一个视图，所以演出的五个槽现在也在 Rigs 页右栏、音色详情的下面。四种方法：
+  (1) 把列表里的一行拖到槽卡片上；(2) 右键那一行 → Store in Performance：右栏演出的五个槽、Other Performance ▸、New Performance...；(3) 状态栏的 **Store in Performance** = 正在播放的音色，连同没存的改动；(4) 右键槽卡片 → Store the Playing Rig Here。
+  卡片上面的演出名点一下可以换一个演出或新建。以前只有机架 STORE 对话框里的 Perf Slot / Other Slot（还在）。
+- **槽卡片**（两页都有）：点 = 播放（橙色框 = 正在播放），双击 = 改槽名，拖到另一张 = 交换（按住 Option / Cmd = 复制；Windows 是 Alt / Ctrl），拖进音色列表或菜单的 Copy to Your Rigs = 存成新的音色文件，菜单 Clear。点空槽只提示怎么存，不加载 init 音色（机架上选空槽仍会加载）。
+- **Performances 页**：列出全部 125 个位置，没用的显示 "Empty"（计数和搜索不算它们）；拖一行 = 改顺序（Option = 复制一份到那里）；右键 = New Performance... / Rename... / Duplicate / Initialize（设备上演出不能删除，只能初始化）。Name / Author / Comment 可以改；Tempo 和槽开关仍只显示。
+- **Rigs 页**：多了 Cabinet Name 列；右栏多了 Comment 和 Cabinet；右键一行 = 存进演出 / Rename... / Favorite / Move to Trash，这一行显示在右栏，正在播放的不变。文字在右栏双击修改、立即写进文件；列表里双击只是播放（和手册一样，以前是改名）。
+- **效果链**：格子拖到另一个效果槽 = 交换（Option / Cmd = 复制，一步 UNDO），双击 = 开 / 关。旋钮：Shift = 微调（1/10），Cmd 和 Option 都是 Morph 值（手册用 Cmd / Ctrl）。macOS 上右键也可以是 Ctrl + 单击。
+- **规则照设备手册 14.2**：
+  - 槽名只在它等于原来那个音色的名字（或为空）时才跟着新音色变，自己起的名字保留（出厂例子：槽 "Normal Drive" 里是 "AC Normal Drive"）。Rig Manager 网络端的 StoreRigToSlot 和面板 STORE 也走这条规则。
+  - 存进一个槽会把它的开关打开；槽 1 总是开的；清空的槽关掉。存进没用过的位置：演出先取音色的名字，作者 = KernAmp，日期 = 现在。
+  - **收藏（星）= 音色的收藏标签里写着主人的名字**（`RackEngine::kOwner` = "KernAmp"）。以前只要标签不空就算，所以显示的是音色包作者的收藏：所有者 403 个音色里有 181 个（M Britt 60、Uwe Bossert 54……），现在都不亮了，只有在插件里勾的才亮；Favorites 筛选同样。
+- **引擎**：`RackEngine::editPerf(index, change)` 是写演出的唯一入口（演出库写 `Performances/<id>.kipf`，文件演出写回那个文件，旧的先进 Trash；经 `PerfBank::Edit`，写前重读）；`StoreRigToSlot` 多了 `path`（磁盘上的另一个音色文件）；
+  新的 `MoveSlot` / `ClearSlot` / `ExportSlot` / `DuplicatePerformance` / `InitPerformance` / `MovePerformance` / `SetPerformanceString` / `SetRigFileTag` / `MoveEffect` / `LoadedPerformance` / `LoadedSlot`，`DeleteRig` 多了 `path`。去掉 storeSlotTo、storeSlotToFile、setPerfString、RenameRigFile、RenamePerformanceAt、RenamePerformanceSlot。
+  正在播放的槽被移动时继续播放、跟到新位置；被复制覆盖、清空或初始化时重新加载。槽的 16 个 MIDI 值（meta 的扩展参数 16448 + 32 k）和开关跟着槽走。
+  `PerfBank::Unused` = 没有音色、名字为空或是出厂占位名 "New Performance"：导入、新建和列表都用它。
+- **顺带修的错：固件的值列表**（移动效果时发现的）。有 9 个音色参数，声明的范围和默认值是列表里的第几项，音色里存的却是那一项自己的值：Input/Type、Tonestack/Type、ImprintSelectRig、`ModulationSpeedSwitch`、`PureTuning`、`Voice1..4Interval`（另外还有 Profiling 的状态码，只用来显示）。
+  例如 Voice1Interval 声明 0..53、默认 22，列表的 54 项是 42..95，第 22 项（从 0 数）= 64 = Unison。依据：把默认值当成第几项，得到的值和 `F/init.kipr` 里的 9 个全部相同；766 个音色里存的都是列表里的值。以前当成值用，所以：
+  - 和声的音程：COPY / PASTE、锁、UNDO（以及现在的移动效果）把 64 / 64 / 68 / 73 变成 53；新选一个和声效果得到 22（没有这一项，显示空白）；音程键只能走到 42..53。
+  - **Rotary Speaker 的 Fast 从来没有作用**：页面开关、CC 33、效果键写的都是 1，DSP 仍当作慢速。实测调制频率：0 和 1 = 0.75 Hz，16383 = 6.6 Hz。
+  现在 `FirmwareUi::resolveFormats` 把范围和默认值换成值；`PanelModel::OnValue` = 开关“开”时写什么（列表里最大的值，没有列表 = 1）。声明的项数和列表对不上的（Type、Infinity……）和两者一样、只是顺序相反的（`DelayMixPrePost`、`DuckingPrePost`）不动。
+  Infinity、Freeze（延迟和混响）、Pure Tuning 写 1 本来就有效，和 16383 一样（也按声音量过）。
+- **和手册不同、没做的**：列表里单击就播放（手册：单击只选中，双击才加载；已问所有者）；Tempo 和槽开关的编辑、"+++" 搜索、从 Finder 拖文件进来、快捷键、音色包 / 预设 / 多窗口 / 文件夹 / 评分。
+- **检查**：
+  - 界面 + 引擎（代替 iPlug2 的小桩、14.2.2 固件，不出声），Mac 和 Windows 的按键各一遍：128 项全过。拖音色到槽、存正在播放的（带没存的改动）、播放 / 交换 / 复制 / 导出 / 清空槽（MIDI 值和开关跟着走）、所有菜单、新建 / 复制 / 初始化 / 移动演出、`.kperformance` 文件里的演出、收藏、搜索、改文字、移动效果 + UNDO、Shift / Cmd、
+    125 个位置都用完、没有音色文件夹、没有固件数据、到处乱点乱拖。看过渲染图。以前的四个界面测试（Gain 18、Rig 页 34、Morph / Import 55、Rig Exchange 21）仍全过。`RigManagerView.cpp` 用真实 iPlug2 头文件 `-fsyntax-only` 通过（有 / 没有 Rig Exchange）。
+  - `rack_e2e` 加了 11 条：276 通过 / 7 失败，失败的 7 项和改前一样，其余逐条相同。逐个弄坏 16 处代码，新的检查都能发现。
+  - 值列表（真实 DSP）：Rotary 的快慢经页面开关、CC 33、效果键 II 各一次：6.6 / 0.75 Hz；音程键从 Unison 走完 54 项回到 Unison；新选 Harmonic Pitch / Dual / Melody / Quad Harmonic 的音程 = 64 / 64 / 68 / 73。
+    音程的名字和声音对得上（440 Hz 正弦，E 调）：+3rd = +4 半音，-3rd = -3，+5th = +7，±1 Oct = ±12，+2 Oct = +24。
+  - 上面 7 项里的 "...the loaded slot reloads with it" 和 `rm_net_test` 在 Linux 上的 4 项失败（改前的代码也一样）确认是 libstdc++ 文件时间为负的问题：把 `OverlayStamp` 的起始值临时改成最小值后都通过。macOS / Windows 不受影响，代码没改。
+- **没验证**：没在 Mac / 宿主里点过（拖放的手感、菜单的位置）；设备 / 真 Rig Manager 读这些演出没试过。

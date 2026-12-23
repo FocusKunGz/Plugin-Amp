@@ -352,6 +352,20 @@ bool RackEngine::CanPaste() const {
   return open == Module::Count ? m_clip.kind == ClipKind::Rig : kindOf(open) == m_clip.kind;
 }
 
+bool RackEngine::MoveEffect(Module from, Module to, bool copy) {
+  if (!m_haveRig || from == to || kindOf(from) != ClipKind::Stomp || kindOf(to) != ClipKind::Stomp) return false;
+  const auto a = m_panel.ModuleUnit(from), b = m_panel.ModuleUnit(to);   // the same parameters in the same order
+  std::vector<std::pair<int, int>> w;
+  for (size_t k = 0; k < std::min(a.size(), b.size()); ++k) {
+    const int va = m_panel.Value(a[k]), ma = m_panel.Value(kMorphId + a[k], -1), vb = m_panel.Value(b[k]), mb = m_panel.Value(kMorphId + b[k], -1);
+    w.emplace_back(b[k], va);
+    w.emplace_back(kMorphId + b[k], ma);
+    if (!copy) { w.emplace_back(a[k], vb); w.emplace_back(kMorphId + a[k], mb); }
+  }
+  m_panel.ApplyValues(w, true);   // one undo step
+  return true;
+}
+
 bool RackEngine::Paste() {
   using T = ArmDisplay::UiText;
   if (!CanPaste()) return false;
@@ -829,7 +843,8 @@ RackEngine::RigInfo RackEngine::InfoOf(const std::vector<uint8_t>& bytes) const 
       if (p == "Patch/Name" && !kv.second.empty()) info.name = kv.second;
       else if (p == "Patch/Tag/Author") info.author = kv.second;
       else if (p == "Patch/Tag/Date") info.date = kv.second;
-      else if (p == "Patch/Tag/Favourite") info.favourite = !kv.second.empty() && kv.second != "0";
+      else if (p == "Patch/Tag/Comment") info.comment = kv.second;
+      else if (p == "Patch/Tag/Favourite") info.favourite = kv.second == kOwner;   // rig packs come with their author's name in it
       else if (p == "Stack/Amp/NameTag") info.amp = kv.second;
       else if (p == "Stack/Cabinet/NameTag") cab = kv.second;
     }
@@ -1231,17 +1246,17 @@ std::string RackEngine::RigName() const {
   return m_haveRig ? rigInfo(m_settings.rigPath).name : std::string();
 }
 
-// A rig file's name tag, written at once. Only the name changes (the file's parameters stay as they are on disk, the
-// panel's unsaved edits are not stored by this); the old file goes to <folder>/Trash. The loaded rig is updated too.
-bool RackEngine::RenameRigFile(const std::string& path, const std::string& name, std::string& err) {
-  if (name.empty()) { err = "empty name"; return false; }
+// Only that tag changes (the file's parameters stay as they are on disk, the panel's unsaved edits are not stored by this).
+// The loaded rig is updated too.
+bool RackEngine::SetRigFileTag(const std::string& path, int id, const std::string& text, std::string& err) {
+  if (id == 1 && text.empty()) { err = "empty name"; return false; }
   std::vector<uint8_t> bytes, out;
   KiprRig r;
   if (!readFile(path, bytes) || !ParseKipr(bytes, r, err)) { if (err.empty()) err = "cannot read " + path; return false; }
-  const auto old = r.strings.find(1);
-  if (old == r.strings.end()) { err = "this rig file has no name tag"; return false; }
-  if (old->second == name) return true;
-  if (!WriteKipr(bytes, {}, {{1, name}}, out, err)) return false;
+  const auto old = r.strings.find(id);
+  if (old == r.strings.end()) { err = "this rig file has no such tag"; return false; }
+  if (old->second == text) return true;
+  if (!WriteKipr(bytes, {}, {{id, text}}, out, err)) return false;
   std::string dir, stem, ext;
   splitPath(path, dir, stem, ext);
   makeDir(dir + "/Trash");
@@ -1252,7 +1267,7 @@ bool RackEngine::RenameRigFile(const std::string& path, const std::string& name,
     std::string e2;
     if (ParseKipr(out, nr, e2)) m_rig = nr;   // the model keeps pointing at m_rig
     m_rigBytes = out;
-    m_stringEdits.erase(1);
+    m_stringEdits.erase(id);
     m_panel.Refresh();
     m_redraw = true;
   }
@@ -1262,7 +1277,7 @@ bool RackEngine::RenameRigFile(const std::string& path, const std::string& name,
 bool RackEngine::RenameRig(const std::string& name) {
   if (!name.empty() && m_haveRig && IsFilePath(m_settings.rigPath)) {   // a rig file: the name goes into it now
     std::string err;
-    if (RenameRigFile(m_settings.rigPath, name, err)) { notice("Rename", name); return true; }
+    if (SetRigFileTag(m_settings.rigPath, 1, name, err)) { notice("Rename", name); return true; }
     notice("Rename", err);
     return false;
   }
@@ -1276,65 +1291,61 @@ std::string RackEngine::PerformanceName() const {
   return m_perfIndex >= 0 && (size_t)m_perfIndex < lib.size() ? lib.at((size_t)m_perfIndex).name : std::string();
 }
 
-// The performance's own name (extended string 16384 of its meta track): a bank performance is written into the overlay
-// like a slot store, a .kipf / .kperformance file is rewritten in place. The old version goes to <folder>/Trash.
-bool RackEngine::RenamePerformance(const std::string& name) { return setPerfString(m_perfIndex, 16384, name); }
+// The performance's own name (extended string 16384 of its meta track)
+bool RackEngine::RenamePerformance(const std::string& name) {
+  const bool ok = !name.empty() && SetPerformanceString(m_perfIndex, 16384, name);
+  notice("Rename", ok ? name : name.empty() ? "empty name" : m_error);
+  return ok;
+}
 
-bool RackEngine::setPerfString(int index, int sid, const std::string& name) {
+bool RackEngine::SetPerformanceString(int index, int id, const std::string& text) {
+  return editPerf(index, [&](PerfBank::Perf& p) { p.meta = PerfBank::SetMetaString(p.meta, id, text); });
+}
+
+// The performance at position `index` -- name, settings, slots -- changed by `change` and written: a bank performance into the
+// overlay <rig folder>/Performances (factory.db itself is never written), one that came from a .kipf / .kperformance file into
+// that file. The file as it was goes to Trash. False: m_error says why.
+bool RackEngine::editPerf(int index, const std::function<void(PerfBank::Perf&)>& change) {
   const auto& lib = Performances();
-  if (name.empty() || index < 0 || (size_t)index >= lib.size()) { notice("Rename", "no performance selected"); return false; }
-  const Performance& p = lib.at((size_t)index);
   const std::string folder = browseFolder();
-  std::string err;
-  if (p.bankId > 0) {
-    if (folder.empty()) { notice("Rename", "no rig folder"); return false; }
-    char n[24];
-    snprintf(n, sizeof n, "%03d.kipf", p.bankId);
-    std::vector<uint8_t> old;
-    if (readFile(folder + "/Performances/" + n, old)) {
-      makeDir(folder + "/Trash");
-      writeFile(uniquePath(folder + "/Trash", "Performance " + std::to_string(p.bankId) + " " + timestamp(), ".kipf"), old);
-    }
+  if (index < 0 || (size_t)index >= lib.size()) { m_error = "no such performance"; return false; }
+  if (folder.empty()) { m_error = "no rig folder yet: load a rig first"; return false; }
+  const int id = lib.at((size_t)index).bankId;
+  std::string file = lib.at((size_t)index).source, dir = folder, stem = "Performance " + std::to_string(id), ext = ".kipf";
+  if (id > 0) {
+    char n[32];
+    snprintf(n, sizeof n, "/Performances/%03d.kipf", id);
+    file = folder + n;
+  } else splitPath(file, dir, stem, ext);
+  std::vector<uint8_t> old;   // a factory performance has no file yet
+  if (readFile(file, old)) {
+    makeDir(dir + "/Trash");
+    if (!writeFile(uniquePath(dir + "/Trash", stem + " " + timestamp(), ext), old)) { m_error = "cannot back up " + file; return false; }
+  }
+  if (id > 0) {
     PerfBank bank;
     bank.Load(m_settings.fwDir, folder);
-    if (!bank.SetMeta(p.bankId, PerfBank::SetMetaString(bank.Get(p.bankId).meta, sid, name), err)) {
-      notice("Rename", "cannot write: " + err);
-      return false;
-    }
+    const bool ok = bank.Edit(id, [&](PerfBank::Perf& p) {
+      if (PerfBank::Unused(p)) {   // a new performance: the author and date of the placeholder are not its own
+        std::string now = timestamp();
+        now[13] = now[16] = ':';
+        p.meta = PerfBank::SetMetaString(PerfBank::SetMetaString(p.meta, 16406, now), 16408, kOwner);
+      }
+      change(p);
+    }, m_error);
+    if (!ok) return false;
   } else {
-    const std::string file = p.source;
-    std::vector<uint8_t> old;
-    if (!readFile(file, old) || old.size() < 14 || memcmp(old.data(), "KThd", 4) != 0) { notice("Rename", "cannot read the file"); return false; }
-    const size_t hdr = 8 + ((size_t)old[4] << 24 | (size_t)old[5] << 16 | (size_t)old[6] << 8 | old[7]);
-    std::vector<std::vector<uint8_t>> tracks;
-    for (size_t i = hdr; i + 8 <= old.size() && tracks.size() < 6;) {
-      if (memcmp(old.data() + i, "KTrk", 4) != 0) break;
-      const size_t len = (size_t)old[i + 4] << 24 | (size_t)old[i + 5] << 16 | (size_t)old[i + 6] << 8 | old[i + 7];
-      const size_t k = std::min(len, old.size() - i - 8);
-      tracks.emplace_back(old.begin() + (long)(i + 8), old.begin() + (long)(i + 8 + k));
-      i += 8 + len;
-    }
-    while (tracks.size() < 6) tracks.emplace_back();
-    tracks[0] = PerfBank::SetMetaString(tracks[0], sid, name);
-    std::vector<uint8_t> nf(old.begin(), old.begin() + (long)hdr);
-    nf[10] = 0; nf[11] = 6;
-    for (const auto& t : tracks) {
-      const uint8_t h[8] = {'K', 'T', 'r', 'k', (uint8_t)(t.size() >> 24), (uint8_t)(t.size() >> 16), (uint8_t)(t.size() >> 8), (uint8_t)t.size()};
-      nf.insert(nf.end(), h, h + 8);
-      nf.insert(nf.end(), t.begin(), t.end());
-    }
-    std::string dir, stem, ext;
-    splitPath(file, dir, stem, ext);
-    makeDir(dir + "/Trash");
-    if (!writeFile(uniquePath(dir + "/Trash", stem + " " + timestamp(), ext), old) || !writeFile(file, nf)) {
-      notice("Rename", "cannot write " + file);
-      return false;
-    }
+    PerfBank::Perf p;
+    if (!PerfBank::ParseKipf(old, p)) { m_error = "cannot read " + file; return false; }
+    change(p);
+    std::vector<uint8_t> out = PerfBank::KipfFile(p);
+    std::copy_n(old.begin() + 8, 2, out.begin() + 8);     // the file's own format and division
+    std::copy_n(old.begin() + 12, 2, out.begin() + 12);
+    if (!writeFile(file, out)) { m_error = "cannot write " + file; return false; }
   }
   m_perfLib.invalidate();
-  m_perfLib.load(m_settings.fwDir, folder);
+  Performances();
   if (Mode() == 3) updatePerformView();
-  notice("Rename", name);
   return true;
 }
 
@@ -1402,119 +1413,160 @@ std::vector<uint8_t> kiprTrack(const std::vector<uint8_t>& b) {
 }
 }  // namespace
 
+int RackEngine::LoadedPerformance() const {   // found by its id / file: positions change (a new order)
+  for (size_t i = 0; IsPerfPath(m_settings.rigPath) && i < m_perfLib.size(); ++i) {
+    const Performance& p = m_perfLib.at(i);
+    if (p.bankId == m_loadedBankId && (m_loadedBankId > 0 || p.source == m_loadedPerfFile)) return (int)i;
+  }
+  return -1;
+}
+
 bool RackEngine::StoreSlot(std::string* what) {
-  if (!CanStoreSlot()) return false;
-  if (m_loadedBankId <= 0) return storeSlotToFile(m_loadedPerfFile, m_perfSlot, what);
-  return storeSlotTo(m_loadedBankId, m_perfSlot, what);
+  Performances();   // Rig Manager may have changed the order
+  return CanStoreSlot() && StoreRigToSlot(LoadedPerformance(), LoadedSlot(), what);
 }
 
-bool RackEngine::StoreRigToSlot(int index, int slot, std::string* what) {
-  if (!m_haveRig || m_rigBytes.empty() || slot < 0 || slot > 4) return false;
-  const auto& lib = Performances();
-  if (index < 0 || (size_t)index >= lib.size()) { m_error = "store: no such performance"; return false; }
-  if (lib.at((size_t)index).bankId <= 0) return storeSlotToFile(lib.at((size_t)index).source, slot, what);
-  return storeSlotTo(lib.at((size_t)index).bankId, slot, what);
-}
-
-bool RackEngine::storeSlotTo(int bankId, int slot, std::string* what) {
+bool RackEngine::StoreRigToSlot(int index, int slot, std::string* what, const std::string& path) {
+  if (slot < 0 || slot > 4) return false;
+  const bool loaded = path.empty() || path == m_settings.rigPath;
   std::vector<uint8_t> out;
-  std::string err;
-  if (!WriteKipr(m_rigBytes, m_panel.Edits(), m_stringEdits, out, err, m_prof.blobs)) { m_error = "store: " + err; return false; }
+  std::string err, name;
+  if (loaded) {
+    if (!m_haveRig || m_rigBytes.empty()) return false;
+    if (!WriteKipr(m_rigBytes, m_panel.Edits(), m_stringEdits, out, err, m_prof.blobs)) { m_error = "store: " + err; return false; }
+    name = RigName();
+  } else if (readFile(path, out)) name = rigInfo(path).name;
   const std::vector<uint8_t> track = kiprTrack(out);
   if (track.empty()) { m_error = "store: no rig track"; return false; }
-  const std::string folder = browseFolder();
-  if (folder.empty()) { m_error = "store: no rig folder"; return false; }
-  // keep the performance as it was: <rig folder>/Trash/Performance <id> <date time>.kipf (a factory
-  // performance has no overlay file yet; factory.db itself is never written)
-  {
-    char n[24];
-    snprintf(n, sizeof n, "%03d.kipf", bankId);
-    const std::string cur = folder + "/Performances/" + n;
-    std::vector<uint8_t> old;
-    if (readFile(cur, old)) {
-      makeDir(folder + "/Trash");
-      writeFile(uniquePath(folder + "/Trash", "Performance " + std::to_string(bankId) + " " + timestamp(), ".kipf"), old);
+  const bool ok = editPerf(index, [&](PerfBank::Perf& p) {
+    std::vector<uint8_t>& s = p.slots[(size_t)slot];
+    std::vector<uint8_t> was;   // the rig that was in it; an empty slot stands for the firmware's initialized rig
+    if (s.empty()) readFile(m_settings.fwDir + "/F/init.kipr", was);
+    else was = PerformanceLibrary::WrapRigTrack(s.data(), s.size());
+    if (!name.empty() && PerfBank::Unused(p)) p.meta = PerfBank::SetMetaString(p.meta, 16384, name);   // until it is given a name
+    const std::string label = PerfBank::MetaString(p.meta, 16385 + slot);
+    if (!name.empty() && (label.empty() || label == InfoOf(was).name)) p.meta = PerfBank::SetMetaString(p.meta, 16385 + slot, name);
+    if (uint8_t* on = PerfBank::MetaValues(p.meta, 16384, 5)) on[5 * slot + 4] = 1;
+    s = track;
+  });
+  if (!ok) return false;
+  if (index == LoadedPerformance() && slot == LoadedSlot()) {
+    if (loaded) {   // the edits are in the slot now
+      KiprRig r;
+      if (ParseKipr(out, r, err)) m_rig = r;   // the model keeps pointing at m_rig
+      m_rigBytes = out;
+      m_stringEdits.clear();
+      m_prof.blobs.clear();
+      m_panel.ClearEdits();
+    } else reloadSlot();
+  }
+  if (what) *what = m_perfLib.at((size_t)index).name + " / " + std::to_string(slot + 1);
+  return true;
+}
+
+bool RackEngine::MoveSlot(int index, int from, int to, bool copy) {
+  if (from == to || from < 0 || from > 4 || to < 0 || to > 4) return false;
+  const bool ok = editPerf(index, [&](PerfBank::Perf& p) {
+    auto put = [copy](uint8_t* a, uint8_t* b, size_t n) {
+      if (!a || !b) return;
+      if (copy) std::copy(a, a + n, b);
+      else std::swap_ranges(a, a + n, b);
+    };
+    const std::string a = PerfBank::MetaString(p.meta, 16385 + from), b = PerfBank::MetaString(p.meta, 16385 + to);
+    p.meta = PerfBank::SetMetaString(p.meta, 16385 + to, a);
+    if (!copy) p.meta = PerfBank::SetMetaString(p.meta, 16385 + from, b);
+    put(PerfBank::MetaValues(p.meta, 16448 + 32 * from, 16), PerfBank::MetaValues(p.meta, 16448 + 32 * to, 16), 5 * 16);
+    if (uint8_t* on = PerfBank::MetaValues(p.meta, 16384, 5)) {
+      put(on + 5 * from, on + 5 * to, 5);
+      on[4] = 1;   // slot 1 is always on
     }
-  }
-  PerfBank bank;
-  bank.Load(m_settings.fwDir, folder);
-  if (!bank.SetSlot(PerfBank::TrackId(bankId, slot), track, err)) { m_error = "store: " + err; return false; }
-  if (const std::string nm = RigName(); !nm.empty()) {   // the slot is named after the rig, as on the device
-    std::string e2;
-    bank.SetMeta(bankId, PerfBank::SetMetaString(bank.Get(bankId).meta, 16385 + slot, nm), e2);
-  }
-  const bool loadedSlot = IsPerfPath(m_settings.rigPath) && bankId == m_loadedBankId && slot == m_perfSlot;
-  if (loadedSlot) {   // the edits are in the slot now
-    KiprRig r;
-    if (ParseKipr(out, r, err)) m_rig = r;   // the model keeps pointing at m_rig
-    m_rigBytes = out;
-    m_stringEdits.clear();
-    m_prof.blobs.clear();
-    m_panel.ClearEdits();
-  }
-  m_perfLib.load(m_settings.fwDir, folder);   // the overlay's stamp changed: reread
-  if (Mode() == 3) updatePerformView();
-  if (what) {
-    std::string name;
-    for (size_t i = 0; i < m_perfLib.size(); ++i)
-      if (m_perfLib.at(i).bankId == bankId) name = m_perfLib.at(i).name;
-    *what = name + " / " + std::to_string(slot + 1);
+    if (copy) p.slots[(size_t)to] = p.slots[(size_t)from];
+    else std::swap(p.slots[(size_t)from], p.slots[(size_t)to]);
+  });
+  if (!ok) return false;
+  const int playing = index == LoadedPerformance() ? LoadedSlot() : -1;
+  if (copy && playing == to) reloadSlot();
+  else if (!copy && (playing == from || playing == to)) {   // the slot that plays goes on playing, from its new place
+    m_perfSlot = playing == from ? to : from;
+    m_settings.rigPath = "perf:" + std::to_string(index) + "/" + std::to_string(m_perfSlot);
+    m_pathChanged = true;
+    if (Mode() == 3) updatePerformView();
   }
   return true;
 }
 
-// A performance that came from a .kipf / .kperformance file: the file is rewritten with the slot's rig track
-// replaced (KThd + 6 KTrk: the performance, then the five slots); the old file goes to <folder>/Trash.
-bool RackEngine::storeSlotToFile(const std::string& file, int slot, std::string* what) {
-  if (file.empty() || slot < 0 || slot > 4) return false;
-  std::vector<uint8_t> out, old;
-  std::string err;
-  if (!WriteKipr(m_rigBytes, m_panel.Edits(), m_stringEdits, out, err, m_prof.blobs)) { m_error = "store: " + err; return false; }
-  const std::vector<uint8_t> track = kiprTrack(out);
-  if (track.empty()) { m_error = "store: no rig track"; return false; }
-  if (!readFile(file, old) || old.size() < 14 || memcmp(old.data(), "KThd", 4) != 0) { m_error = "store: cannot read " + file; return false; }
-  const size_t hdr = 8 + ((size_t)old[4] << 24 | (size_t)old[5] << 16 | (size_t)old[6] << 8 | old[7]);
-  std::vector<std::vector<uint8_t>> tracks;
-  for (size_t i = hdr; i + 8 <= old.size() && tracks.size() < 6;) {
-    if (memcmp(old.data() + i, "KTrk", 4) != 0) break;
-    const size_t len = (size_t)old[i + 4] << 24 | (size_t)old[i + 5] << 16 | (size_t)old[i + 6] << 8 | old[i + 7];
-    const size_t n = std::min(len, old.size() - i - 8);
-    tracks.emplace_back(old.begin() + (long)(i + 8), old.begin() + (long)(i + 8 + n));
-    i += 8 + len;
-  }
-  while (tracks.size() < 6) tracks.emplace_back();   // slots the file left out
-  tracks[(size_t)slot + 1] = track;
-  if (const std::string nm = RigName(); !nm.empty()) tracks[0] = PerfBank::SetMetaString(tracks[0], 16385 + slot, nm);   // slot named after the rig
-  std::vector<uint8_t> nf(old.begin(), old.begin() + (long)hdr);
-  nf[10] = 0; nf[11] = 6;   // six tracks
-  for (const auto& t : tracks) {
-    const uint8_t h[8] = {'K', 'T', 'r', 'k', (uint8_t)(t.size() >> 24), (uint8_t)(t.size() >> 16), (uint8_t)(t.size() >> 8), (uint8_t)t.size()};
-    nf.insert(nf.end(), h, h + 8);
-    nf.insert(nf.end(), t.begin(), t.end());
-  }
-  std::string dir, stem, ext;
-  splitPath(file, dir, stem, ext);
-  makeDir(dir + "/Trash");
-  if (!writeFile(uniquePath(dir + "/Trash", stem + " " + timestamp(), ext), old)) { m_error = "store: cannot back up " + file; return false; }
-  if (!writeFile(file, nf)) { m_error = "store: cannot write " + file; return false; }
-  const bool loadedSlot = IsPerfPath(m_settings.rigPath) && file == m_loadedPerfFile && slot == m_perfSlot;
-  if (loadedSlot) {   // the edits are in the slot now
-    KiprRig r;
-    if (ParseKipr(out, r, err)) m_rig = r;
-    m_rigBytes = out;
-    m_stringEdits.clear();
-    m_prof.blobs.clear();
-    m_panel.ClearEdits();
-  }
+// a performance as the device creates it (the update's F/init.kipf), without the rigs in it
+PerfBank::Perf RackEngine::initPerf() const {
+  std::vector<uint8_t> b;
+  PerfBank::Perf p;
+  if (readFile(m_settings.fwDir + "/F/init.kipf", b)) PerfBank::ParseKipf(b, p);
+  for (auto& s : p.slots) s.clear();
+  return p;
+}
+
+bool RackEngine::ClearSlot(int index, int slot) {
+  if (slot < 0 || slot > 4) return false;
+  const PerfBank::Perf init = initPerf();
+  const bool ok = editPerf(index, [&](PerfBank::Perf& p) {
+    p.slots[(size_t)slot].clear();
+    p.meta = PerfBank::SetMetaString(p.meta, 16385 + slot, PerfBank::MetaString(init.meta, 16385 + slot));
+    if (uint8_t* on = PerfBank::MetaValues(p.meta, 16384, 5)) on[5 * slot + 4] = slot == 0;
+  });
+  if (ok && index == LoadedPerformance() && slot == LoadedSlot()) reloadSlot();
+  return ok;
+}
+
+bool RackEngine::InitPerformance(int index) {
+  const PerfBank::Perf init = initPerf();
+  const bool ok = editPerf(index, [&](PerfBank::Perf& p) { p.meta = init.meta; p.slots = init.slots; });
+  if (ok && index == LoadedPerformance()) reloadSlot();
+  return ok;
+}
+
+std::string RackEngine::ExportSlot(int index, int slot) {
+  const auto& lib = Performances();
+  if (index < 0 || (size_t)index >= lib.size() || slot < 0 || slot > 4) return {};
+  const std::vector<uint8_t>& rig = lib.at((size_t)index).slots[(size_t)slot].rig;
+  if (rig.empty()) return {};
+  const std::string path = uniquePath(browseFolder(), safeName(InfoOf(rig).name), ".kipr");
+  if (!writeFile(path, rig)) { m_error = "cannot write " + path; return {}; }
+  return path;
+}
+
+int RackEngine::UnusedPerformance() {
+  const auto& lib = Performances();
+  for (size_t i = 0; i < lib.size(); ++i)
+    if (lib.at(i).unused) return (int)i;
+  m_error = "all 125 performance positions are used";
+  return -1;
+}
+
+int RackEngine::DuplicatePerformance(int index) {
+  const int to = UnusedPerformance();
+  if (to < 0 || index < 0 || (size_t)index >= m_perfLib.size()) return -1;
+  const Performance from = m_perfLib.at((size_t)index);   // a copy: the edit reloads the library
+  return editPerf(to, [&](PerfBank::Perf& p) {
+    p.meta = from.meta;
+    for (size_t k = 0; k < 5; ++k) p.slots[k] = kiprTrack(from.slots[k].rig);
+  }) ? to : -1;
+}
+
+bool RackEngine::MovePerformance(int from, int to) {
+  const auto& lib = Performances();
+  if (from == to || from < 0 || to < 0 || from >= PerfBank::kCount || to >= PerfBank::kCount || lib.size() == 0 || lib.at(0).bankId <= 0) return false;
+  const int selected = (size_t)m_perfIndex < lib.size() ? lib.at((size_t)m_perfIndex).bankId : 0;
+  PerfBank bank;
+  bank.Load(m_settings.fwDir, browseFolder());
+  std::vector<int> ids = bank.Order();
+  const int id = ids[(size_t)from];
+  ids.erase(ids.begin() + from);
+  ids.insert(ids.begin() + to, id);
+  if (!bank.SetOrder(ids, m_error)) return false;
   m_perfLib.invalidate();
-  m_perfLib.load(m_settings.fwDir, browseFolder());
+  PerformancesChanged();   // a loaded slot follows its performance
+  if (selected > 0) m_perfIndex = (int)(std::find(ids.begin(), ids.end(), selected) - ids.begin());   // so does the one PERFORM mode opens with
   if (Mode() == 3) updatePerformView();
-  if (what) {
-    std::string name;
-    for (size_t i = 0; i < m_perfLib.size(); ++i)
-      if (m_perfLib.at(i).source == file) name = m_perfLib.at(i).name;
-    *what = name + " / " + std::to_string(slot + 1);
-  }
+  m_ccPerfPreselect = -1;   // a position
   return true;
 }
 
@@ -1589,23 +1641,26 @@ bool RackEngine::StoreSnapshot(std::string* written) {
   return true;
 }
 
-bool RackEngine::DeleteRig(std::string* movedTo) {
-  if (m_settings.rigPath.empty() || !fileExists(m_settings.rigPath)) return false;
+bool RackEngine::DeleteRig(std::string* movedTo, std::string path) {
+  if (path.empty()) path = m_settings.rigPath;
+  if (path.empty() || !fileExists(path)) return false;
   const auto list = BrowseList();
   std::string next;
-  auto it = std::find(list.begin(), list.end(), m_settings.rigPath);
+  auto it = std::find(list.begin(), list.end(), path);
   if (it != list.end()) {
     if (it + 1 != list.end()) next = *(it + 1);
     else if (it != list.begin()) next = *(it - 1);
   }
   std::string dir, stem, ext;
-  splitPath(m_settings.rigPath, dir, stem, ext);
+  splitPath(path, dir, stem, ext);
   makeDir(dir + "/Trash");
   const std::string to = uniquePath(dir + "/Trash", stem, ext);
-  if (std::rename(m_settings.rigPath.c_str(), to.c_str()) != 0) { m_error = "delete: cannot move " + m_settings.rigPath; return false; }
-  m_rigInfo.erase(m_settings.rigPath);
+  if (std::rename(path.c_str(), to.c_str()) != 0) { m_error = "delete: cannot move " + path; return false; }
+  m_rigInfo.erase(path);
   if (movedTo) *movedTo = to;
-  if (!next.empty()) SelectRig(next);
+  if (next.empty()) return true;
+  if (path == m_settings.rigPath) SelectRig(next);
+  else if (path == m_browseRig) m_browseRig = next;   // the rig BROWSER mode goes back to
   return true;
 }
 

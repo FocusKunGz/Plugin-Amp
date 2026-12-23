@@ -2213,6 +2213,71 @@ int main(int argc, char** argv) {
       check(!tr.empty() && ParseKipr(PerformanceLibrary::WrapRigTrack(tr.data(), tr.size()), st, err) && st.value(bass, tv) && tv == 3000,
             "...the slot holds the rig with the edit", "perf " + std::to_string(targetId) + " slot 4: bass " + std::to_string(tv));
       check(!e.StoreRigToSlot(999, 0) && !e.StoreRigToSlot(4, 5), "a store into a performance / slot that does not exist is refused");
+      // The Rig Manager view's performance pages (2026-12-23): rig files into slots, slots and performances moved / copied / emptied
+      {
+        auto perf = [&](int i) { return e.Performances().at((size_t)i); };   // a copy
+        auto bytes = [](const std::string& path) {
+          std::ifstream f(path, std::ios::binary);
+          return std::vector<uint8_t>((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        };
+        const std::string other = tmp + "/dragged.kipr", rigName = e.InfoOf(bytes(fileRig)).name;
+        {
+          const auto b2 = bytes(fileRig);
+          std::ofstream(other, std::ios::binary).write((const char*)b2.data(), (std::streamsize)b2.size());
+        }
+        const int p = e.UnusedPerformance();
+        check(p >= 0 && perf(p).unused && e.StoreRigToSlot(p, 0, &what, other) && perf(p).name == rigName && perf(p).slots[0].name == rigName &&
+              trackOf(perf(p).slots[0].rig) == trackOf(bytes(other)) && !perf(p).slotOn[1] && e.Settings().rigPath == fileRig && e.Model().Edits().count(bass),
+              "a rig file into an unused position: a performance named after it, only slot 1 on; the loaded rig is left alone", what);
+        check(e.SetPerformanceString(p, 16384, "Gig") && e.SetPerformanceString(p, 16385, "Intro") && e.StoreRigToSlot(p, 0) && e.StoreRigToSlot(p, 2) &&
+              perf(p).name == "Gig" && perf(p).slots[0].name == "Intro" && perf(p).slots[2].name == rigName && perf(p).slotOn[2],
+              "a slot with a name of its own keeps it, another one is named after its rig and switched on");
+        e.StoreRigToSlot(p, 2, nullptr, other);
+        e.SelectPerformance(p, 2);
+        e.Idle(0);
+        const Performance was = perf(p);
+        check(e.MoveSlot(p, 2, 0, false) && perf(p).slots[0].rig == was.slots[2].rig && perf(p).slots[2].rig == was.slots[0].rig &&
+              perf(p).slots[0].name == rigName && perf(p).slots[2].name == "Intro" && e.LoadedPerformance() == p && e.LoadedSlot() == 0 && e.PendingRig().empty(),
+              "two slots trade places: the loaded one plays on from its new place", e.Settings().rigPath);
+        e.Idle(0);
+        check(e.MoveSlot(p, 2, 0, true) && perf(p).slots[0].rig == was.slots[0].rig && perf(p).slots[0].name == "Intro" && e.PendingRig() == e.Settings().rigPath,
+              "a copy onto the loaded slot: it reloads");
+        e.Idle(0);
+        const int d = e.DuplicatePerformance(p), dId = d < 0 ? 0 : perf(d).bankId, firstId = perf(0).bankId;
+        check(d > p && perf(d).name == "Gig" && perf(d).slots[2].rig == was.slots[0].rig && e.MovePerformance(d, 0) && perf(0).bankId == dId &&
+              perf(1).bankId == firstId && e.LoadedPerformance() == p + 1 && e.PendingRig().empty(),
+              "a performance is duplicated and moved to the top: the loaded one is one position further down", e.Settings().rigPath);
+        check(e.InitPerformance(0) && perf(0).unused && e.UnusedPerformance() == 0, "initialized, its position is unused again");
+        const std::string exported = e.ExportSlot(p + 1, 2);
+        check(!exported.empty() && trackOf(bytes(exported)) == trackOf(perf(p + 1).slots[2].rig) && e.ClearSlot(p + 1, 2) &&
+              perf(p + 1).slots[2].rig.empty() && !perf(p + 1).slotOn[2], "a slot's rig copied into the rig folder, the slot emptied", exported);
+        check(e.SetRigFileTag(other, 5, "Somebody", err) && !e.Info(other).favourite && e.SetRigFileTag(other, 5, RackEngine::kOwner, err) && e.Info(other).favourite,
+              "a favourite is a rig with the owner's name in its favourite tag, not a rig pack author's");
+        auto unit = [&](Module m) {
+          std::vector<int> v;
+          for (int n : e.Model().ModuleUnit(m)) { v.push_back(e.Model().Value(n)); v.push_back(e.Model().Value(kMorphId + n, -1)); }
+          return v;
+        };
+        const auto fxA = unit(Module::StompA), fxR = unit(Module::Reverb);
+        check(fxA != fxR && e.MoveEffect(Module::Reverb, Module::StompA, false) && unit(Module::StompA) == fxR && unit(Module::Reverb) == fxA,
+              "two effects trade slots, every value as it was");
+        e.HandleButton(RackButton::Undo);
+        check(unit(Module::StompA) == fxA && unit(Module::Reverb) == fxR, "...one UNDO brings both back");
+        // Value lists whose declared range counts the entries: set to the entries' own values
+        const int interval = fw2.nrpnFor("Effects/StompEffects/Stomp 1/Voice1Interval"), speed = fw2.nrpnFor("Effects/StompEffects/Stomp 1/ModulationSpeedSwitch");
+        if (e.Model().OpenModule() != Module::StompA) e.HandleButton(RackButton::StompA);
+        e.Model().SetType(131);   // Harmonic Pitch, its first switch is Interval 1
+        const int unison = e.Model().Value(interval);
+        e.HandleButton(RackButton::Soft1);
+        const int second = e.Model().Value(interval);
+        e.Model().SetType(69);    // Rotary Speaker
+        e.HandleMidiCC(33, 1);
+        const int fast = e.Model().Value(speed);
+        e.HandleMidiCC(33, 0);
+        check(unison == 64 && second == 65 && fast == 16383 && e.Model().Value(speed) == 0,
+              "a new harmony effect starts in unison (64), its switch goes on to the 2nd (65); CC 33: Rotary Fast is 16383",
+              std::to_string(unison) + " " + std::to_string(second) + " " + std::to_string(fast));
+      }
     }
     e.SetMode(2);
     e.Idle(0);

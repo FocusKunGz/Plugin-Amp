@@ -16,6 +16,7 @@
 #include "KemperCore.h"
 #include "Kipr.h"
 #include "PanelModel.h"
+#include "PerfBank.h"
 #include "Performances.h"
 #include "RackControls.h"
 
@@ -129,8 +130,10 @@ class RackEngine {
   static bool FilterSupported(int code);
   void SelectRig(const std::string& path, bool debounce = false);   // load this rig (rig manager); applied by Idle
 
+  // The PROFILER owner's name (towards Rig Manager too, net/RmDevice.h): a rig is a favourite when its tag names the owner
+  static constexpr const char* kOwner = "KernAmp";
   struct RigInfo {   // what the browser sorts and filters by, read from each rig file once
-    std::string name, author, date, amp, ampTag, cabTag;   // amp = "ampTag/cabTag" (the sort key)
+    std::string name, author, date, comment, amp, ampTag, cabTag;   // amp = "ampTag/cabTag" (the sort key)
     int gain = -1, category = 0;   // Stack/Amp/Gain, Patch/Category1 (1 guitar, 2 bass, 3 acoustic)
     bool favourite = false;
   };
@@ -141,10 +144,11 @@ class RackEngine {
   // StoreRig writes the loaded rig with every panel edit since it was loaded -- over the file (the
   // previous version is moved to <folder>/Trash) or as a new file. StoreSnapshot writes the same into
   // <folder>/Snapshots/<name> <date time>. DeleteRig moves the file to <folder>/Trash and selects the
-  // next rig. All return false (and leave files alone) without a loaded .kipr/.krig rig.
+  // next rig (`path`: another rig file than the loaded one, which goes on playing). All return false (and leave files
+  // alone) without a loaded .kipr/.krig rig.
   bool StoreRig(bool asNew, std::string* written = nullptr);
   bool StoreSnapshot(std::string* written = nullptr);
-  bool DeleteRig(std::string* movedTo = nullptr);
+  bool DeleteRig(std::string* movedTo = nullptr, std::string path = std::string());
   // Copies every rig (.kipr / .krig, also in folders below) from `srcDir` into the rig folder; see the .cpp. `srcDir` may be one rig file.
   struct ImportResult { int imported = 0, skipped = 0, failed = 0; std::string error, last; };   // last: the last rig copied or already there
   ImportResult ImportRigFolder(const std::string& srcDir);
@@ -152,17 +156,29 @@ class RackEngine {
   // Returns the position (1..125), 0 on failure (`err` says why).
   int ImportPerformanceFile(const std::string& path, std::string& err);
   bool CanStore() const { return m_haveRig && !m_rigBytes.empty() && !IsPerfPath(m_settings.rigPath); }
-  // A loaded slot of one of the device's 125 performances (PerfBank, the positions Rig Manager syncs) is stored
-  // back into that slot: STORE in performance mode (2026-11-19). WriteKipr with the panel edits and string
-  // edits, then PerfBank::SetSlot into <rig folder>/Performances; the previous overlay file of that
-  // performance, if any, is kept in <rig folder>/Trash. Performances read from .kipf files are not written.
+  // A loaded performance slot is stored back into that slot: STORE in performance mode (2026-11-19). WriteKipr with the
+  // panel edits and string edits, then the performance is written (editPerf): one of the device's 125 (PerfBank, the
+  // positions Rig Manager syncs) into <rig folder>/Performances, one read from a .kipf / .kperformance file into that file.
   bool CanStoreSlot() const { return m_haveRig && !m_rigBytes.empty() && IsPerfPath(m_settings.rigPath) && (m_loadedBankId > 0 || !m_loadedPerfFile.empty()); }
   bool StoreSlot(std::string* what = nullptr);
   // Rig Manager's "store into a performance slot" (MIDI3 Performance/Target Bank + Target Slot for Store As,
   // then Actions/Execute 11): the loaded rig with its edits into slot `slot` of the performance at library
-  // position `index` (a bank performance). If that is the loaded slot it is StoreSlot; otherwise the loaded
-  // rig and its edits stay as they are.
-  bool StoreRigToSlot(int index, int slot, std::string* what = nullptr);
+  // position `index`. If that is the loaded slot it is StoreSlot; otherwise the loaded rig and its edits stay as they are.
+  // `path` (2026-12-23): that rig file instead, as it is on disk; a slot that is playing changes to it. The slot is switched
+  // on, and is named after the rig unless it has a name of its own (the device's rule); so is a performance nobody used yet.
+  bool StoreRigToSlot(int index, int slot, std::string* what = nullptr, const std::string& path = std::string());
+  // The Rig Manager's performance pages (2026-12-23). `index` = the position in Performances(). All are written at once, the
+  // performance as it was goes to Trash; false / -1 / "" = not done.
+  int LoadedPerformance() const;                              // the loaded rig is a slot of this performance, -1 = of none
+  int LoadedSlot() const { return IsPerfPath(m_settings.rigPath) ? m_settings.rigPath.back() - '0' : -1; }
+  bool MoveSlot(int index, int from, int to, bool copy);      // the two slots trade places, or `to` becomes a copy of `from`
+  bool ClearSlot(int index, int slot);
+  std::string ExportSlot(int index, int slot);                // the slot's rig as a new file in the rig folder: its path
+  int UnusedPerformance();                                    // the first position nobody uses, -1 = all 125 are used
+  int DuplicatePerformance(int index);                        // into that one: its position
+  bool InitPerformance(int index);                            // no rigs, name and settings as the device creates one
+  bool MovePerformance(int from, int to);                     // the others move up (bank performances: the order is the bank's)
+  bool SetPerformanceString(int index, int id, const std::string& text);   // 16384 name, 16385.. slot names, 16407 comment, 16408 author
   // Rig Manager selects a performance / slot (Performance/Index, Performance/SlotIndex): performance mode,
   // that position, that slot (an empty slot is only selected, nothing loads).
   void SelectPerformance(int index, int slot);
@@ -177,11 +193,9 @@ class RackEngine {
   bool SetRigString(int id, const std::string& text);
   std::string RigName() const;                  // the loaded rig's name, with an unsaved rename
   bool RenameRig(const std::string& name);      // the loaded rig: written into its file at once (a slot rig: kept for STORE)
-  // Rig Manager's renames, all written at once (the old file / version goes to <folder>/Trash): a rig file's name tag,
-  // a performance's name, the name of one of its five slots. `index` = the position in Performances().
-  bool RenameRigFile(const std::string& path, const std::string& name, std::string& err);
-  bool RenamePerformanceAt(int index, const std::string& name) { return setPerfString(index, 16384, name); }
-  bool RenamePerformanceSlot(int index, int slot, const std::string& name) { return slot >= 0 && slot < 5 && setPerfString(index, 16385 + slot, name); }
+  // A string tag of a rig file (1 name, 2 author, 4 comment, 5 favourite: the name of whose favourite it is), written at
+  // once; the old file goes to <folder>/Trash.
+  bool SetRigFileTag(const std::string& path, int id, const std::string& text, std::string& err);
   std::string PerformanceName() const;          // the selected performance (PERFORM mode)
   bool RenamePerformance(const std::string& name);   // written at once (the old file goes to Trash)
   const std::map<int, std::string>& RigStringEdits() const { return m_stringEdits; }
@@ -219,6 +233,7 @@ class RackEngine {
   bool Copy();
   bool Paste();
   bool CanPaste() const;
+  bool MoveEffect(Module from, Module to, bool copy);   // two effect slots trade their effects, or `to` gets a copy (one undo step)
   void ToggleLock();
   bool IsLocked(Module m) const { return m_lock.count(m) != 0; }
   // Mode knob: 0 off, 1 tuner, 2 browser, 3 performance, 4 profiling. Tuner selects the DSP's tuner
@@ -545,9 +560,9 @@ class RackEngine {
   std::string browseFolder() const;   // the rig folder (also while a performance slot is loaded)
   void updatePerformView();
   void selectPerf(int perf, int slot, bool debounce);
-  bool storeSlotTo(int bankId, int slot, std::string* what);   // StoreSlot / StoreRigToSlot
-  bool setPerfString(int index, int stringId, const std::string& name);   // RenamePerformance*: a string of the meta track
-  bool storeSlotToFile(const std::string& file, int slot, std::string* what);   // a .kipf / .kperformance performance
+  bool editPerf(int index, const std::function<void(PerfBank::Perf&)>& change);
+  PerfBank::Perf initPerf() const;
+  void reloadSlot() { SelectRig(m_settings.rigPath); m_forceReload = true; }   // the loaded slot holds another rig now
   PerformanceLibrary m_perfLib;
   int m_perfIndex = 0, m_perfSlot = 0;
   std::string m_browseRig;            // the last rig file loaded (to return to from performance mode)
