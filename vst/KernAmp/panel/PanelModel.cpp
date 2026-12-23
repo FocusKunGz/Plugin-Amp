@@ -91,9 +91,12 @@ const ParamFormat* PanelModel::SemitoneFormat(int nrpn) const {
   const ParamFormat* f = m_fw->paramFormat(m_fw->pathFor(nrpn));
   if (!f || f->max <= f->min || f->max - f->min >= 16383) return nullptr;
   if (f->display.compare(0, 6, "Scale:") == 0) return f;
-  // also stepped: value-list parameters and the note-value twins of a time knob (Tempo Sync on): the knob turns one note value at a time
+  // also stepped: value-list parameters and the note-value twins of a time knob (Tempo Sync on): the knob turns one note value at a time;
+  // the morph's Rise / Fall Time, an index 0..115 whose list hangs on its _AsTime / _AsNote names (2026-12-23). Not every range below 128:
+  // ModulationRate declares 0..127 but is stored as 128 times that
   const std::string p = m_fw->pathFor(nrpn);
-  if ((!f->list.empty() && f->max - f->min < 128) || p.find("Notation") != std::string::npos || p.find("AsNote") != std::string::npos) return f;
+  if ((!f->list.empty() && f->max - f->min < 128) || p.find("Notation") != std::string::npos || p.find("AsNote") != std::string::npos ||
+      p.find("MorphRamp") != std::string::npos) return f;
   return nullptr;
 }
 
@@ -532,7 +535,7 @@ void PanelModel::TurnSoftKnob(int i, double delta) {
   // starts there too, not at 0 (the first turn used to jump to the bottom of the range).
   const ParamFormat* pf = m_fw ? m_fw->paramFormat(m_fw->pathFor(n)) : nullptr;
   const int base = Value(n, pf ? (pf->def >= 0 ? pf->def : pf->center) : 0);
-  SetValue(n, base + (int)std::lround(delta * 16383.0));
+  SetValue(n, std::max(pf ? pf->min : 0, base + (int)std::lround(delta * 16383.0)));   // Tempo: not below the firmware's 20 bpm
 }
 
 void PanelModel::SetGain(double v01) {

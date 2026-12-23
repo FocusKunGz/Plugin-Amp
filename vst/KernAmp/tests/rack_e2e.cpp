@@ -537,6 +537,29 @@ int main(int argc, char** argv) {
     check(!onRack && first && std::abs(g1 - g0) == 3277 && e.Model().Value(nGain) == g0, "the Rig Manager's Amp page starts with Gain, the rack's has none",
           std::to_string(g0) + " -> " + std::to_string(g1) + " -> " + std::to_string(e.Model().Value(nGain)));
   }
+  {   // the RIG page (the Rig Manager's RIG cell opens it too): its narrow ranges hold however far a knob is turned (2026-12-23).
+      // On an engine of its own: the one under test must not hear the tempo jump.
+    RackEngine q;
+    q.Configure(e.Settings());
+    q.Idle(0);
+    q.HandleButton(RackButton::Rig);
+    std::vector<PanelModel::ModuleControl> knobs, switches;
+    q.Model().ModuleControls(knobs, switches);
+    std::string got;
+    for (const char* path : {"Patch/Volume", "Patch/Tempo", "Patch/MorphRampRise", "Patch/MorphRampFall"})
+      for (size_t j = 0; j < knobs.size(); ++j) {
+        if (knobs[j].nrpn != fw.nrpnFor(path)) continue;
+        q.Model().SetPage((int)j / 4);
+        for (double d : {-2.0, 2.0}) {
+          q.HandleKnob((RackKnob)((int)RackKnob::Soft1 + (int)j % 4), d);
+          got += std::to_string(q.Model().Value(knobs[j].nrpn)) + " ";
+        }
+      }
+    check(got == "0 16383 1280 16383 0 115 0 115 ", "RIG page: Rig Volume, Tempo (from 20 bpm) and Rise / Fall Time stay in their ranges", got);
+    const int nRise = fw.nrpnFor("Patch/MorphRampRise");
+    q.EditMorphTarget(nRise, -0.5);
+    check(!q.MorphTargets().count(nRise), "...and Rise Time gets no morph value (the DSP has no such parameter)");
+  }
 
   // TYPE knob: put Green Scream (type 33) into empty slot B, then back to empty
   e.HandleButton(RackButton::Exit);

@@ -1856,6 +1856,7 @@ void RackEngine::setMorph(int pos) {
 // Option + soft knob: edit the Morph value of a parameter (it becomes a morph target if it had none). Not written by STORE:
 // WriteKipr keeps the rig file's morph half as it was.
 void RackEngine::EditMorphTarget(int n, double d01) {
+  if (n > 16383) return;   // an ARM-side setting (the morph's own Rise Time ...): the DSP has no such parameter
   const std::string path = m_fw.pathFor(n);
   const ParamFormat* f = path.empty() ? nullptr : m_fw.paramFormat(path);
   const int lo = f ? f->min : 0, hi = f ? f->max : 16383;
