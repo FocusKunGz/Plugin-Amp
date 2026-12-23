@@ -384,10 +384,10 @@ void PanelModel::ModuleControls(std::vector<ModuleControl>& knobs, std::vector<M
     ModuleControl c;
     c.label = it->text;
     c.on = ShownValue(n) != 0;
-    if (it->kind == "modeselection") {
+    if (it->kind == "modeselection") {   // a choice, not a switch: value = the entry chosen
       bool exact = true;
       const std::string v = m_fw->formatValue(path, ShownValue(n), &exact);
-      if (exact) { c.label = v; c.on = false; }
+      if (exact) { c.value = v; c.on = false; }
     }
     switches.push_back(c);
   }

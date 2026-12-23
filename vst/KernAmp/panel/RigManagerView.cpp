@@ -44,6 +44,7 @@ constexpr float kCardH = 82, kCardHeadH = 24;                    // a slot card 
 // the module a chain button opens (the cell is "already open" when the model shows it, so a click does not close it again)
 Module ModuleOfButton(RackButton b) {
   switch (b) {
+    case RackButton::Rig: return Module::Rig;
     case RackButton::Input: return Module::Input;
     case RackButton::StompA: return Module::StompA;
     case RackButton::StompB: return Module::StompB;
@@ -422,20 +423,20 @@ void RigManagerView::drawChain(IGraphics& g) {
   const PanelState& st = m_engine.Model().State();
   const LcdState& L = st.lcd;
   const Module openMod = m_engine.Model().OpenModule();
-  struct Cell { std::string glyph, label; Module mod; int chain; RackButton btn; bool clickable; };   // chain: index into LcdState::chain*, -1 = fixed
-  const Cell cells[] = {{"RIG", "Rig", Module::Rig, -1, RackButton::Rig, false},
-                        {"IN", "Input", Module::Input, -1, RackButton::Input, true},
-                        {"", "Stomp A", Module::StompA, 0, RackButton::StompA, true},
-                        {"", "Stomp B", Module::StompB, 1, RackButton::StompB, true},
-                        {"", "Stomp C", Module::StompC, 2, RackButton::StompC, true},
-                        {"", "Stomp D", Module::StompD, 3, RackButton::StompD, true},
-                        {"", "Amp", Module::Amp, 4, RackButton::Amp, true},
-                        {"CAB", "Cabinet", Module::Cab, -1, RackButton::Cab, true},
-                        {"", "X", Module::X, 5, RackButton::X, true},
-                        {"", "Mod", Module::Mod, 6, RackButton::Mod, true},
-                        {"", "Delay", Module::Delay, 7, RackButton::Delay, true},
-                        {"", "Reverb", Module::Reverb, 8, RackButton::Reverb, true},
-                        {"OUT", "Output", Module::Output, -1, RackButton::Output, true}};
+  struct Cell { std::string glyph, label; Module mod; int chain; RackButton btn; };   // chain: index into LcdState::chain*, -1 = fixed
+  const Cell cells[] = {{"RIG", "Rig", Module::Rig, -1, RackButton::Rig},
+                        {"IN", "Input", Module::Input, -1, RackButton::Input},
+                        {"", "Stomp A", Module::StompA, 0, RackButton::StompA},
+                        {"", "Stomp B", Module::StompB, 1, RackButton::StompB},
+                        {"", "Stomp C", Module::StompC, 2, RackButton::StompC},
+                        {"", "Stomp D", Module::StompD, 3, RackButton::StompD},
+                        {"", "Amp", Module::Amp, 4, RackButton::Amp},
+                        {"CAB", "Cabinet", Module::Cab, -1, RackButton::Cab},
+                        {"", "X", Module::X, 5, RackButton::X},
+                        {"", "Mod", Module::Mod, 6, RackButton::Mod},
+                        {"", "Delay", Module::Delay, 7, RackButton::Delay},
+                        {"", "Reverb", Module::Reverb, 8, RackButton::Reverb},
+                        {"OUT", "Output", Module::Output, -1, RackButton::Output}};
   const float cw = cr.W() / 13.f;
   for (int i = 0; i < 13; ++i) {
     const Cell& c = cells[i];
@@ -451,7 +452,7 @@ void RigManagerView::drawChain(IGraphics& g) {
     if (open && !empty && on && rgb > 1) col = IColor(255, (rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
     else if ((amp || cab) && on) col = kText;
     g.FillRoundRect(amp ? IColor(255, 78, 78, 82) : IColor(255, 66, 66, 68), box, 5.f);
-    if (c.clickable && c.mod == openMod) g.DrawRoundRect(kAccent, box.GetPadded(2.f), 6.f, nullptr, 1.5f);
+    if (c.mod == openMod) g.DrawRoundRect(kAccent, box.GetPadded(2.f), 6.f, nullptr, 1.5f);
     std::string glyph = c.glyph;
     if (open) glyph = empty ? std::string("-") : L.chainTag[(size_t)c.chain];
     else if (cab && !L.cabName.empty()) glyph = L.cabName;
@@ -467,7 +468,7 @@ void RigManagerView::drawChain(IGraphics& g) {
       g.DrawCircle(IColor(255, 120, 120, 126), px, py, 6.f, nullptr, 1.f);
       m_hits.push_back({IRECT(px - 8, py - 8, px + 8, py + 8), 13, (int)c.btn});
     }
-    if (c.clickable) m_hits.push_back({IRECT(cx - cw / 2, cr.T, cx + cw / 2, cr.T + kCellsH), 7, (int)c.btn});
+    m_hits.push_back({IRECT(cx - cw / 2, cr.T, cx + cw / 2, cr.T + kCellsH), 7, (int)c.btn});
   }
 
   // the open module as one page: header (title, on / off, switches), then every knob in up to two rows (owner, 2026-12-18)
@@ -570,12 +571,13 @@ void RigManagerView::drawChain(IGraphics& g) {
       val = knobs[j].value;
       m_hits.push_back({IRECT(cx - 26, cy - 26, cx + 26, cy + 26), 12, (int)j});
     } else {
-      const bool on = switches[j - knobs.size()].on;
+      const PanelModel::ModuleControl& s = switches[j - knobs.size()];
+      const bool on = s.on;
       g.FillCircle(IColor(255, 20, 20, 22), cx, cy, 13.f);
       g.DrawCircle(IColor(255, 96, 96, 102), cx, cy, 13.f, nullptr, 1.2f);
       g.FillCircle(on ? IColor(255, 210, 255, 236) : IColor(255, 50, 50, 54), cx, cy, 7.f);
       if (on) g.DrawCircle(led, cx, cy, 10.f, nullptr, 1.5f);
-      val = on ? "On" : "Off";
+      val = !s.value.empty() ? s.value : on ? "On" : "Off";
       m_hits.push_back({IRECT(cx - 20, cy - 20, cx + 20, cy + 20), 11, (int)(j - knobs.size())});
     }
     g.DrawText(IText(12.f, led, "Roboto-Regular", EAlign::Center, EVAlign::Middle), clip(val, kw - 6, 12).c_str(),
@@ -1003,9 +1005,10 @@ void RigManagerView::OnTextEntryCompletion(const char* str, int valIdx) {
 void RigManagerView::chooseEffect(RackButton slot) {
   const auto* types = m_engine.Firmware().listEntries("ClassicTypes");
   if (!types || types->empty()) return;
-  m_engine.HandleButton(slot);   // open the slot (the type change acts on the open module)
   PanelModel& pm = m_engine.Model();
-  if (pm.OpenModule() != ModuleOfButton(slot)) return;
+  if (pm.OpenModule() != ModuleOfButton(slot)) m_engine.HandleButton(slot);   // open the slot (the type change acts on the open module)
+  SetDirty(false);
+  if (pm.OpenModule() != ModuleOfButton(slot) || pm.StompTypeNrpn() < 0) return;   // Rig, Input, Amp, Cabinet, Output: no effect to choose
   const int cur = pm.Value(pm.StompTypeNrpn(), 0);
   m_typeMenu.Clear();
   // Grouped by category (headings are non-selectable titles): categories in the order the list first reaches them.
