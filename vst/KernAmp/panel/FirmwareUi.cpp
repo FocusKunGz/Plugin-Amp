@@ -5,6 +5,7 @@
 #include "Cbor.h"
 #include "MiniXml.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -728,6 +729,21 @@ void FirmwareUi::resolveFormats() {
       if (!disp.empty()) e.f.display = disp;
       if (!list.empty()) e.f.list = list;
       if (e.centerOverride >= 0) e.f.center = e.centerOverride;
+    }
+  // Some value lists: the declared range and default count the entries, while a rig stores the entry's own value (2026-12-23).
+  // Voice1Interval: 0..53, default 22, its values are 42..95 and entry 22 is 64 = Unison (Paste, UNDO and a newly chosen harmony
+  // effect used to set values that are not in the list); Rotary Speaker's speed: 0..1, its values are 0 and 16383. From here on
+  // min / max / default are values.
+  for (auto& kv : m_fmt)
+    for (auto& e : kv.second) {
+      const auto* l = e.hasRange ? listEntries(e.f.list) : nullptr;
+      if (!l || (int)l->size() != e.f.max - e.f.min + 1) continue;
+      const auto ends = std::minmax_element(l->begin(), l->end());
+      if (ends.first->first == e.f.min && ends.second->first == e.f.max) continue;
+      for (int* at : {&e.f.def, &e.f.center})
+        if (*at >= e.f.min && *at <= e.f.max) *at = (*l)[(size_t)(*at - e.f.min)].first;
+      e.f.min = ends.first->first;
+      e.f.max = ends.second->first;
     }
 }
 

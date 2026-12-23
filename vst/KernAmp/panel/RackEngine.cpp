@@ -1950,7 +1950,7 @@ bool RackEngine::HandleMidiCC(int cc, int v) {
         if (cc == 34 && ccIsDelay(type)) n = base + kCcInfinity;
         if (cc == 35 && (ccIsDelay(type) || ccIsReverb(type))) n = nrpn(ccStomp(slot, "Freeze").c_str());
         // playing controls, not edits of the rig (as the device's footswitch macros)
-        if (n >= 0) m_panel.SetGlobal(n, v != 0 ? 1 : 0);
+        if (n >= 0) m_panel.SetGlobal(n, v != 0 ? m_panel.OnValue(n) : 0);
       }
       ShowKnobValue(cc == 33 ? "Rotary Speed" : cc == 34 ? "Delay Infinity" : "Freeze", v != 0 ? (cc == 33 ? "Fast" : "On") : (cc == 33 ? "Slow" : "Off"));
       return true;
@@ -2380,7 +2380,7 @@ void RackEngine::effectButton(int i, bool press, bool latch) {
         if (!latch) was[n] = cur;
       } else if (was.count(n)) val = was[n];
       else continue;
-      if (isControl(n)) m_panel.SetGlobal(n, val);
+      if (isControl(n)) m_panel.SetGlobal(n, val ? m_panel.OnValue(n) : 0);
       else m_panel.SetValue(n, val);
       what += (what.empty() ? "" : ", ") + targetName(n) + (val ? " On" : " Off");
     }

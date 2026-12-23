@@ -132,6 +132,7 @@ class PanelModel {
   void PressOnOff();                        // toggle the open module's on/off parameter
   void PressPage(int dir);                  // -1 / +1
   void PressSoftButton(int i);              // toggle the parameter under soft button i (0..3)
+  int OnValue(int nrpn) const;              // what a switch is set to: 1, but Rotary Speaker's Fast is 16383 (to the DSP 1 is still Slow)
   void TurnSoftKnob(int i, double delta);   // delta in full-scale units (1.0 = whole range)
   void SetGain(double v01);                 // GAIN knob
   // TYPE knob: the open stomp slot's effect type, one step through `types` (the firmware's type list,

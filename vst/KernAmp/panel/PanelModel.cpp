@@ -538,7 +538,12 @@ void PanelModel::PressSoftButton(int i) {
       if (!m_fw->listText(list, v).empty()) { SetValue(n, v); return; }
     }
   }
-  SetValue(n, Value(n) ? 0 : 1);
+  SetValue(n, Value(n) ? 0 : OnValue(n));
+}
+
+int PanelModel::OnValue(int nrpn) const {
+  const ParamFormat* f = m_fw ? m_fw->paramFormat(m_fw->pathFor(nrpn)) : nullptr;
+  return f && !f->list.empty() ? f->max : 1;
 }
 
 void PanelModel::TurnSoftKnob(int i, double delta) {
