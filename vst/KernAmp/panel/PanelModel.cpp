@@ -333,6 +333,10 @@ void PanelModel::CollectPage(std::vector<const ViewItem*>& knobs, std::vector<co
   const int slot = StompSlot(m_open);
   const int eqBlock = v->items.empty() ? -1 : v->items.front().block;   // tone-stack block of the amp page
   const ViewItem* sync = slot > 0 ? SyncToggle(v) : nullptr;   // shown as a switch again (2026-12-22): pressing it swaps Time <-> Note Value
+  // GAIN is a knob of its own on the front panel, so the firmware's Amplifier page has none. The Rig Manager covers the front
+  // panel: there it is the first knob of the page (owner, 2026-12-23).
+  static const ViewItem kGain{"knob", "Stack/Amp/Gain", "Gain"};
+  if (m_open == Module::Amp && m_ampWithEq) knobs.push_back(&kGain);
   for (const auto& it : v->items) {
     if (m_open == Module::Eq && (eqBlock < 0 || it.block != eqBlock)) continue;
     if (m_open == Module::Amp && !m_ampWithEq && eqBlock >= 0 && it.block == eqBlock) continue;

@@ -173,7 +173,8 @@ class PanelModel {
   void SetProfiling(const ProfilingView& v) { m_profiling = v; Rebuild(); }
   // Modules shown as locked (kept across rig changes); drawn on the LCD.
   void SetLocked(const std::array<bool, (size_t)Module::Count>& locked) { m_locked = locked; Rebuild(); }
-  // Rig Manager: the Amp page also carries the tone stack (Bass / Mid / Treble ...); the rack panel keeps them on the EQ page
+  // Rig Manager: the Amp page also carries Gain and the tone stack (Bass / Mid / Treble ...); the rack panel has them on the
+  // GAIN knob and the EQ page
   void SetAmpWithEq(bool b) { if (m_ampWithEq != b) { m_ampWithEq = b; Rebuild(); } }
   // rig page soft-button tabs: the rig browser's filter, sort order and the two rig functions on the
   // device's browse page (delete, store snapshot); labels from the firmware

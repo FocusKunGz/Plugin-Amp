@@ -522,6 +522,21 @@ int main(int argc, char** argv) {
   check(L.subtitle != p1 && L.knobLabel[0] != k1, "PAGE > shows the next amplifier page", p1 + " -> " + L.subtitle);
   e.HandleButton(RackButton::PageLeft);
   check(L.subtitle == p1 && L.knobLabel[0] == k1, "PAGE < returns");
+  {   // the Rig Manager covers the front panel, so its Amp page has the GAIN knob too, before the tone stack (2026-12-23)
+    const int nGain = fw.nrpnFor("Stack/Amp/Gain"), g0 = e.Model().Value(nGain);
+    std::vector<PanelModel::ModuleControl> knobs, switches;
+    e.Model().ModuleControls(knobs, switches);
+    const bool onRack = std::any_of(knobs.begin(), knobs.end(), [&](const PanelModel::ModuleControl& c) { return c.nrpn == nGain; });
+    e.Model().SetAmpWithEq(true);
+    e.Model().ModuleControls(knobs, switches);
+    const bool first = knobs.size() > 1 && knobs[0].nrpn == nGain && knobs[1].nrpn == fw.nrpnFor("Stack/Tonestack/Bass");
+    e.HandleKnob(RackKnob::Soft1, g0 > 8192 ? -0.2 : +0.2);
+    const int g1 = e.Model().Value(nGain);
+    e.ResetKnob(RackKnob::Soft1);
+    e.Model().SetAmpWithEq(false);
+    check(!onRack && first && std::abs(g1 - g0) == 3277 && e.Model().Value(nGain) == g0, "the Rig Manager's Amp page starts with Gain, the rack's has none",
+          std::to_string(g0) + " -> " + std::to_string(g1) + " -> " + std::to_string(e.Model().Value(nGain)));
+  }
 
   // TYPE knob: put Green Scream (type 33) into empty slot B, then back to empty
   e.HandleButton(RackButton::Exit);
