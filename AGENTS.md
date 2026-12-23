@@ -1539,7 +1539,7 @@ imported performance (`loadPerformance`), not just highlight its row.
 - **延迟的音符值**等列表参数也按公式经过中间的值，不在中点跳：ARM 的所有 Parameter 类共用 `GetMorphedValueRaw`（反汇编）。
 - **Rig Manager 的 Save 对演出槽也有效**（= STORE 的 Replace；以前说 "nothing to save"）。Duplicate 在演出槽里仍不可用。
 - **Import Rig...**：左下角的新按钮：选一个 .kipr / .krig，拷进当前音色文件夹、在列表里选中并加载（`RackEngine::ImportRigFolder` 现在也接受一个文件：同名同内容不重复拷，同名不同内容存为 "<名字> 2"）。状态栏文字和 Rig Exchange 下载共用 `playImported`。
-- **没做、已告诉所有者的**：设备上 Morph 打开时拧旋钮改的是 Morph 值，插件里改的仍是音色自己的值。音色总是以基础声音打开（手册 14.2），所以锁存式踏板停在“开”时换音色，之后第一踩（0）没反应。
+- **没做、已告诉所有者的**：设备上 Morph 打开时拧旋钮改的是 Morph 值，插件里改的仍是音色自己的值。音色总是以基础声音打开（手册 14.2），所以锁存式踏板停在“开”时换音色，之后第一踩（0）没反应。**所有者选定保持这样**（2026-12-23，问过要不要让 Morph 在换音色后跟着踏板的状态）：不要改。
 - **检查**：
   - 文件（`Kipr.cpp`，759 个音色 = 所有者的 + 出厂）：什么都不改 = 逐字节相同；19 个设备写的 Morph 音色：把 Morph 值全去掉再加回去 = 设备自己的字节；在这些块里改一个参数 3058 次、给一个参数加 Morph 再去掉 14663 次，都只变该变的；发给 DSP 的流不变（MK1 / MK2 / slim）。
     存了 Morph 值的音色，C++ 和 Python 的流仍逐字节相同。
