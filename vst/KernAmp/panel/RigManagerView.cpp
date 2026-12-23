@@ -921,10 +921,9 @@ void RigManagerView::setMorphFrom(float x) {
 
 void RigManagerView::chooseMore() {
   m_moreMenu.Clear();
-  m_moreMenu.AddItem("Copy", 0);
-  m_moreMenu.AddItem("Paste", 1);
-  m_moreMenu.AddItem("Undo", 2);
-  m_moreMenu.AddItem("Redo", 3);
+  // tags, not AddItem(str, index): that is the insert position, the tag stayed -1 and every entry was Redo (2026-12-23)
+  static const char* const kName[] = {"Copy", "Paste", "Undo", "Redo"};
+  for (int i = 0; i < 4; ++i) m_moreMenu.AddItem(new IPopupMenu::Item(kName[i], IPopupMenu::Item::kNoFlags, i));
   m_moreMenu.SetFunction([this](IPopupMenu* menu) {
     const IPopupMenu::Item* it = menu->GetChosenItem();
     if (!it) return;
