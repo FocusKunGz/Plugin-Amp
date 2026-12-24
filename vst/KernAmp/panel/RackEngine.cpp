@@ -793,7 +793,6 @@ KemperCore* RackEngine::BeginBlock(bool offline, double budgetSec) {
   // Count the block in before looking at any engine state -- including the claim, which may start the
   // warm thread. releaseEngine waits for this count to drop before tearing anything down.
   m_inBlock.fetch_add(1, std::memory_order_seq_cst);
-  if (m_settings.segDir.empty() || m_stream.empty()) return nullptr;   // not configured: stay silent
   // The engine is created at the first audio block, never in a constructor: hosts construct many plugin
   // instances while scanning. Every instance has its own engine. Until 2026-11-19 only one engine could
   // run per process (a process-wide claim, other instances showed "engine in use"), because dsp56kEmu kept
@@ -801,6 +800,9 @@ KemperCore* RackEngine::BeginBlock(bool offline, double budgetSec) {
   // a per-DSP member now, and the globals left are research switches the plugin never sets (KemperCore.cpp
   // configureJit). Each instance costs one more emulated DSP of CPU.
   if (!m_claimAttempted.load()) {
+    // Asked only here: a running engine plays on while ChangeRig rebuilds m_stream. Until 2026-12-24 a block that
+    // began in those ~2 ms was silent (8 of 60 rig changes with 256-frame blocks).
+    if (m_settings.segDir.empty() || m_stream.empty()) return nullptr;   // not configured: stay silent
     m_claimAttempted.store(true);
     m_isOwner = true;
     m_status.store(kWarming);
