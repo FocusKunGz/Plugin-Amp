@@ -362,7 +362,7 @@ cmake --build vst/KernAmp/build --config Release --target KernAmp-vst3
   `blobs` 参数，只替换文件里已有的 blob 事件）。软旋钮 1 = Return Level。
   - 引擎接口：`KemperCore::setProfilingIo(ret, send)`：Return → RX slot2，TX slot0（Direct Out / Send）→ send；
     `readDspToArm()`：读固件的 SHI 发送环（DSP→ARM），`RackEngine::AfterRender` 在音频线程搬进 SPSC 环，`Idle` 里解帧。
-  - 插件 I/O 保持立体声：PROFILER 模式下**右输入 = Return，右输出 = Send**（Send 不乘输出增益），左输出 = 主输出（监听）。
+  - 插件 I/O 保持立体声：PROFILER 模式下**右输入 = Return，右输出 = Send**（Send 不乘输出增益），左输出 = 主输出（监听）。2026-12-24 起右输入平时也是 Return / Alternative Input，见文末。
     没有加额外总线，免得改变已有工程的总线布局。
   - 验证：`profile_e2e <segDir> <unpack> <rig.kipr>`：Send 经"假音箱"（直通 / 5 kHz 一阶低通）回到 Return，各做一次 Profiling
     （约 43 s 音频，arm64 约 8.5 s），状态码 7、4 个 blob、存成新音色再加载，两个 profile 的频响差：5 kHz −2.6 dB、10 kHz −5.9 dB
@@ -1499,7 +1499,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - **原因**：模块页的旋钮来自固件的 `ProfilerViews.xml`，它的 "Amplifier" 页没有 Gain，因为真机上 GAIN 是前面板自己的旋钮。Rig Manager 打开时盖住前面板，那时就没有地方能调 Gain。
 - **改动**：`PanelModel::CollectPage` 在 Rig Manager 打开时（`m_ampWithEq`）给 Amp 页最前面加一个 Gain（`Stack/Amp/Gain`，NRPN 1284，和前面板 GAIN、宿主参数 Gain 是同一个值）。14 个旋钮 + EQ Position，两排放得下，不用滚动；机架 LCD 的 Amp 页不变。
   拖动、滚轮、双击还原、Option = Morph 值、UNDO、Save 都和别的旋钮一样。
-- **Liquid Profile 的数字和真机不同**（前面板的 GAIN 一直如此，没改）：手册 14.2 说这种音色的 GAIN 显示放大器型号自己的增益，另有一个 "Generic Gain"；插件显示的是后者。数据里的对应：1284 = Generic，1300 `AmpModelGain` = 型号增益（按名字和数值推断：Type = 1 的音色两者相同）。
+- **Liquid Profile 的数字和真机不同**（前面板的 GAIN 一直如此，没改；**2026-12-24 起 GAIN 显示型号增益，见文末**）：手册 14.2 说这种音色的 GAIN 显示放大器型号自己的增益，另有一个 "Generic Gain"；插件显示的是后者。数据里的对应：1284 = Generic，1300 `AmpModelGain` = 型号增益（按名字和数值推断：Type = 1 的音色两者相同）。
   所有者 403 个音色里有 58 个两者不同（6505 #2：6.9 / 3.7），出厂 363 个里 54 个。
 - **顺带修的 bug**：模块页右上角 ••• 菜单的 Copy / Paste / Undo 从 2026-12-18 起全都是 Redo：`AddItem(名字, 序号)` 的第二个参数是插入位置，不是 tag（和 2026-12-22 Amp / Cabinet 菜单同一个错）。改成 `new IPopupMenu::Item(名字, kNoFlags, 序号)`。
 - **检查**：用代替 iPlug2 的小桩编译 `RigManagerView.cpp`，接真实引擎、14.2.2 固件和 6505 #2，宿主参数镜像按 `KernAmp.cpp` 的逻辑模拟：看过渲染图；14 个旋钮逐个拖动，各自只改自己的参数；Gain 拖到 0 / 10 后值留住、宿主参数和 DSP 都收到，
@@ -1541,7 +1541,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - **延迟的音符值**等列表参数也按公式经过中间的值，不在中点跳：ARM 的所有 Parameter 类共用 `GetMorphedValueRaw`（反汇编）。
 - **Rig Manager 的 Save 对演出槽也有效**（= STORE 的 Replace；以前说 "nothing to save"）。Duplicate 在演出槽里仍不可用。
 - **Import Rig...**：左下角的新按钮：选一个 .kipr / .krig，拷进当前音色文件夹、在列表里选中并加载（`RackEngine::ImportRigFolder` 现在也接受一个文件：同名同内容不重复拷，同名不同内容存为 "<名字> 2"）。状态栏文字和 Rig Exchange 下载共用 `playImported`。
-- **没做、已告诉所有者的**：设备上 Morph 打开时拧旋钮改的是 Morph 值，插件里改的仍是音色自己的值。音色总是以基础声音打开（手册 14.2），所以锁存式踏板停在“开”时换音色，之后第一踩（0）没反应。**所有者选定保持这样**（2026-12-23，问过要不要让 Morph 在换音色后跟着踏板的状态）：不要改。
+- **没做、已告诉所有者的**：设备上 Morph 打开时拧旋钮改的是 Morph 值，插件里改的仍是音色自己的值（2026-12-24 起也是 Morph 值，见文末）。音色总是以基础声音打开（手册 14.2），所以锁存式踏板停在“开”时换音色，之后第一踩（0）没反应。**所有者选定保持这样**（2026-12-23，问过要不要让 Morph 在换音色后跟着踏板的状态）：不要改。
 - **检查**：
   - 文件（`Kipr.cpp`，759 个音色 = 所有者的 + 出厂）：什么都不改 = 逐字节相同；19 个设备写的 Morph 音色：把 Morph 值全去掉再加回去 = 设备自己的字节；在这些块里改一个参数 3058 次、给一个参数加 Morph 再去掉 14663 次，都只变该变的；发给 DSP 的流不变（MK1 / MK2 / slim）。
     存了 Morph 值的音色，C++ 和 Python 的流仍逐字节相同。
@@ -1678,8 +1678,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   VST3 版把 `VST3_API` 换成自己的宏，独立版用 `-DAPP_API`。然后像宿主一样调 `ProcessBlock` / `OnIdle` / `SerializeState`。**两个线程一起跑**（音频线程按实时节奏），单线程发现不了上面的静音块。
 - macOS 的标准库：`apt-get update && apt-get install libc++-18-dev libc++abi-18-dev`，`clang++ -stdlib=libc++ -std=c++17 -fsyntax-only`。先在这里查，省一次 Mac 构建。
 
-（下面两条**大部分已做，见下一节**。）**和设备仍然不同的**：Auto Type 默认开（固件默认关）；~~延迟 / 混响 / 移调 / EQ 页的旋钮顺序是更新包里的，不是屏幕上的~~（已按设备排）；插件只有 Main 输出听得到，INPUT 的 Source 选 Front Input 以外没有声音；LOCK 不会一起锁效果键；Morph 打开时拧旋钮改的仍是音色自己的值。
-**没做**：演出自己的速度、每个槽的 MIDI 设置、Key / Tonality、Signal LEDs Blue、Auto Favorite、Fixed FX、Rename Device / 机主名、My Rigs / Last Imported、External Storage、Liquid Profile 的 Amp Model / Restore，以及插件里没有意义的（耳机、USB、功放、网络、亮度）。
+（这里原来有“和设备仍然不同的”和“没做”两张清单：都已在下一节做完，没有意义、不做的也列在那里。）
 **没验证**：真实的 Mac 窗口（按住鼠标、LCD 上的输入框）、DAW、真实踏板、真机对照、Windows；界面测试脚本 `tests/uitest`（加了 `down` / `up` 命令）没在 Mac 上跑过。
 
 ## 2026-12-24 把上一节没做的做完（所有者：“ทำส่วนที่ยังไม่ได้ทำต่อให้ครบเลย ละ preset ในก้อนอยากให้มีใน rig manager ได้ด้วย แบบเอาเมาส์ไปชี้ตรงก้อนละเป็น preset อีก catagory นึง ละตรง -empty- ไม่ต้องมี subcatagory ก็ได้”）
@@ -1727,3 +1726,26 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   （音色存 17、22 或 24 个值）。所有者 396 个音色里有 58 个是 Liquid Profile（出厂 363 个里 57 个），其中 18 个的 BrightCap 不是最大：以前更亮，GAIN 的走向也不对。
   证据：DSP 按 Generic Gain 和这个参考值算出放大器自己的增益（1300）并回报；修好后 60 个文件里回报值和设备当初存进文件的值相同或只差一点（十来个差 0.5–6 %，多是 Pea V），以前只有 8 个对得上。电平变化最大约 4 dB（DR - Value Crunch #1，220 Hz 正弦），多数 < 1 dB。
   检查：759 个音色的流 C++ = Python（2277 个），只有 130 个文件的 1280 这一条消息变了（其中 15 个只是 Type 0 的音色里没有作用的 1297）；`rack_e2e` 加了 1 条（DSP 回报的增益 = 文件里的）。没和真机对比过。
+- **AMP / EQ / CABINET 页、Liquid Profile**（手册 p. 94–104；键和旋钮的位置从 `profiler.bin` 读）：视图 "LCD Amplifier"（5 页，EQ 键 = 它的第 3 页）和 "LCD Cabinet"（2 页）。放大器型号决定有没有 Middle / Presence / BrightCap、EQ 能不能换位置、
+  Presence 叫不叫 "Cut"、每个旋钮的刻度（X/Stack.xml 的集合和 `FirmwareUi::ampScale`）。"Is Native Profile" = 0x31 / 0x41 的第一个字节是 4。
+  - Restore Gain / Model / EQ / Reso. 和 Burn（要按住）= `RackEngine::RestoreProfile`，在 ARM 端就是抄参数：1284 := 1293、1286 := 1294；1280 := 1297、1299 := 1298；1412–1416 := 1417–1421；1547 / 1548 := 1549 / 1550（这一对按名字，没量）。
+    Burn 反过来写进“原来的值”，1296（水印）= 1 时只写型号。Rig Manager 里在 ••• 菜单。
+  - **GAIN**：转的仍是 Generic Gain（1284：音色的值、宿主参数、UNDO、STORE 都准确），**显示**的是放大器型号的增益（1300，DSP 从 1284 算出来约 40 ms 后回报）；1300 到头就转不动了。和设备不同的：CC 72 仍是 Generic Gain（设备上是型号增益）；
+    UNDO 之后 DSP 算出的数和文件里的可能差 0.1（声音相同）。
+  - **旧音色存不下新参数**：1280 / 1408 / 1536 三个参数块在旧音色里比较短（17、9、7–11 个值），超出部分的旋钮以前 STORE 时被丢掉（例如旧音色的 Low Cut / High Cut、Amp Model）；`WriteKipr` 现在把块补长（`missingValue` = 设备读短块时用的值）。
+- **Morph 声音打开时拧旋钮改的是 Morph 值**（手册 p. 174–178；`turnKnob` / `editId`）：Morph 在两端之间（或正在渐变）时什么都不改并提示；基础声音下把旋钮拧过它的 Morph 值，或把 Morph 值拧回基础值，Morph 值就去掉。
+  不能 Morph 的（开关、型号、MASTER VOLUME……）照旧改音色。锁存式踏板停在“开”时也是这样：旋钮看起来没改音色，其实改的是 Morph 值。
+- **锁定模块时一起锁它的效果键**（手册 p. 337；`Module::EffectButton + 0..3`，`lockButtons`）：那个键的目标里只有这一个模块时才锁。
+- **Auto Type 默认关**（固件的 16361 = 0）：TYPE 只在窗口里选，按软键 2 "Load Type" 才加载；没有等着的类型时这个键是 Auto Type 的开关。存着的工程 / `session.txt` 保留原来的设置。
+- **STACK 按住 = 它的页**（`Module::Stack`；短按仍是整段开 / 关）：两个名字、作者、两个开关；COPY / PASTE / LOCK / STORE 都是 amp + cab 一起。
+  **预设**（`presetKind`）：stack 54 个（一步 UNDO）、output 10 个（不带音量，手册 p. 130）、user scales 2 个，都来自用户自己的 `factory.db`；input 固件没有。自己存的在 `Presets/{Stacks,Inputs,Outputs,User Scales}`。
+  Rig Manager：AMP / CABINET 的菜单多了 "Amp + Cabinet"，IN / OUT 的右键 = 它们的预设。
+- **User Scales**（`Module::Scales`，15104 / 15116 各 12 个值，属于音色）：Harmonic Pitch / Dual Harmonic 页里有一个声部用 User Scale 时出现软键 Edit Scale 1 / 2，EXIT 回到效果页。DSP 里听得到（12 个音逐个量过，实时改 = 存好再加载）。
+- **输入和输出**（TX / RX slot 用 14.2.2 量的）：输出 slot 0 = Direct Out（Monitor 立体声时是它的右声道）、1 = Monitor、2 / 3 = Main、6 / 7 = 耳机；输入 slot 2 = Return、3 = Alternative Input。
+  - Settings... 新增 "Plug-in output"（Main / Monitor / Direct / Headphones，`RackEngine::SetPlugOutput` → `KemperCore::setOutputSlots`，存在设备设置里）：OUTPUT 页里各输出的源、EQ、音量因此都听得到。
+  - 插件的第二个输入（右）平时就是 Return 和 Alternative Input：INPUT 的 Source（16300）、第 2 页的 Reamp Sens（16301，只在 Source = Return / S/PDIF 时有）、效果回路（121–123）、Sidechain 压缩器（51）、OUTPUT 的 Aux 音量都用得上。
+    默认设置下第二个输入上有多大的噪声输出都逐位不变；所有者和出厂的 759 个音色没有一个用回路或 Sidechain。S/PDIF 在另一个核上，没有模拟。
+- **修好的声音错误：加载音色后第一次改 Clarity（从 0）、Low Cut、High Cut 没有效果**，要改第二次才有：DSP 收到第一个值时只把那一级接进来，不用这个值。重开工程、离线导出、UNDO 时尤其明显（只写一次）。
+  现在这三个的第一次写入（`insertsFirst`、`m_inserted`）放在 16000 = 1 / 0 的帧里，引擎重建时的重发里有它们时整个放在一帧里（没有时照旧逐个发：放进帧里声音会差 −35 dB，因为整条通路重新初始化）。另外约 1000 个效果 / 音色参数逐个试过，没有别的（可疑的都是 LFO、尾音或列表值，`cand` 逐个排除）。
+- **UNDO / REDO 的提示**说明改了什么：开关 = 名字 + On / Off（以前是 "[EnableParam]: 0.0"），一组值 = 所属模块（"Stomp B: Kemper Drive"、"Output"），效果键 = "Effect Button I"。
+- **没有意义、不做的**（除上面已列的）：Kone / PowerKabinett 的扬声器设置和内置功放（没有硬件）、Merge Cabinet（Direct Amp Profile 和 Studio Profile 的箱体，在 ARM 端计算）、网络 / USB / 蓝牙页、S/PDIF 和它的时钟。

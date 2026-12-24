@@ -260,7 +260,7 @@ class PanelModel {
   bool CanUndo() const { return !m_undo.empty(); }
   int UndoNrpn() const { return m_undo.empty() ? -1 : m_undo.back().nrpn; }   // what UNDO / REDO would change
   int RedoNrpn() const { return m_redo.empty() ? -1 : m_redo.back().nrpn; }
-  bool StepIsGroup(bool undo) const { const auto& v = undo ? m_undo : m_redo; return !v.empty() && v.back().group; }   // several values
+  bool StepIsGroup(bool undo) const;   // it changes several parameters
   bool CanRedo() const { return !m_redo.empty(); }
   void Undo();
   void Redo();
@@ -314,6 +314,7 @@ class PanelModel {
   void SetMorphShown(const std::map<int, int>& shown) { if (shown == m_morphShown) return; m_morphShown = shown; Rebuild(); }
   const std::map<int, int>& Values() const { return m_values; }   // all of them (Rig Manager link)
   void SetValue(int nrpn, int v);           // updates the model and queues the write
+  void EndMorph(int nrpn);                  // SetValue has just taken it past its Morph value: that goes, in the same undo step
   void SyncValue(int nrpn, int v);          // updates the model only (the value reached the DSP another way)
   // A value the DSP reported (DSP -> ARM): the model only, never written back. `edit`: it changes the rig
   // (a new profile's amp parameters), so STORE writes it.

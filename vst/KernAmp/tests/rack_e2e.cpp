@@ -73,6 +73,7 @@ struct Rig {
   std::mutex m;
   bool dspReports = false;       // hand the DSP's reports to the engine after every block, as the plugin does
   size_t muteFrames = 0;         // the next frames rendered get silence (the looped input still advances)
+  bool second = false;           // the plug-in's second input gets the looped input too, muted or not
 
   explicit Rig(RackEngine& eng) : e(eng) {
     e.onSent = [this](int n, int v) { std::lock_guard<std::mutex> g(m); delivered[n] = v; };
@@ -81,19 +82,22 @@ struct Rig {
   bool render(int sec) { return renderFrames(44100 * (size_t)sec); }
   bool renderFrames(size_t frames) {
     const size_t B = 512;
-    std::vector<int32_t> in(B), l(B), r(B);
+    std::vector<int32_t> in(B), in2(B), l(B), r(B);
     prevWindow.swap(lastWindow);
     lastWindow.clear();
     while (frames) {
       const size_t n = std::min(B, frames);
       for (size_t k = 0; k < n; ++k) {
         in[k] = muteFrames ? 0 : input[pos];
+        in2[k] = second ? input[pos] : 0;
         if (muteFrames) --muteFrames;
         if (++pos >= input.size()) pos = 0;
       }
       KemperCore* core = e.BeginBlock(true);
       if (!core) { e.EndBlock(); return false; }
       core->setOutputLookahead(e.LiveMode() ? RackEngine::kLiveLookahead : 0);   // as the plugin does
+      core->setOutputSlots(e.OutputSlots() / 8, e.OutputSlots() % 8);
+      core->setProfilingIo(in2.data(), nullptr);
       e.DrainWrites(*core);
       e.SendHostTempo(*core);   // as the plugin does (no-op until a test gives a host tempo)
       core->renderBlock(in.data(), l.data(), r.data(), n);
@@ -354,7 +358,9 @@ static void rewarmChecks(const RackSettings& s, const std::vector<int32_t>& inpu
     if (!target) { printf("  [info] no Spring / Ionosphere Reverb in this firmware's type list\n"); return; }
     e.HandleButton(RackButton::Exit);
     e.HandleButton(p->key);
-    for (int k = 0; k < 200 && e.Model().Value(nType) != target; ++k) { e.HandleKnob(RackKnob::Type, 1); e.Idle(0); }   // the window's entry is loaded when the knob rests
+    const ListView& w = e.Model().State().lcd.list;   // the window's three columns; the one under the cursor is the second row
+    for (int k = 0; k < 200 && !(w.kind == ListView::Columns && w.rows[1][1].text == fw.typeName(target)); ++k) e.HandleKnob(RackKnob::Type, 1);
+    e.HandleButton(RackButton::Soft2);   // "Load Type": Auto Type is off by default
     if (!e.Model().Value(nOn)) e.HandleButton(RackButton::OnOff);
     check(e.Model().Value(nType) == target && ledMatchesPage(true), fw.typeName(target) + " in " + p->name + ": LED lit while on",
           "LED rgb " + std::to_string(st.moduleLed[(size_t)p->m].rgb));
@@ -452,21 +458,22 @@ int main(int argc, char** argv) {
   e.HandleButton(RackButton::Eq);
   check(!L.home && L.subtitle == "3/5" && L.knobLabel[0] == "Bass", "EQ key opens the amplifier's EQ page", L.title + " " + L.subtitle + " / " + L.knobLabel[0]);
   auto r = act(R, [&] { e.HandleKnob(RackKnob::Soft1, -1.0); });
-  check(L.knobValue[0] == "-5.0", "Bass min shows -5.0", L.knobValue[0]);
+  const bool liquid = e.Model().Liquid();   // the amp model's own scale: 0..10
+  check(L.knobValue[0] == (liquid ? "0.0" : "-5.0"), "Bass min shows -5.0 (a Liquid Profile: 0.0)", L.knobValue[0]);
   check(sent(fw.nrpnFor("Stack/Tonestack/Bass")) == 0, "Bass min reached the DSP (1412=0)");
   check(r.second > floorRes + 15 && r.first < -0.5, "Bass min changes the output", "rms " + fmtd(r.first) + " dB, residual " + fmtd(r.second) + " dB");
   r = act(R, [&] { e.HandleKnob(RackKnob::Soft1, +2.0); });
-  check(L.knobValue[0] == "+5.0", "Bass max shows +5.0", L.knobValue[0]);
+  check(L.knobValue[0] == (liquid ? "10.0" : "+5.0"), "Bass max shows +5.0 (10.0)", L.knobValue[0]);
   check(r.first > 0.5, "Bass max raises the output", "rms " + fmtd(r.first) + " dB");
   act(R, [&] { e.HandleKnob(RackKnob::Soft1, -0.5); });
-  check(L.knobValue[0] == "<0.0>" || L.knobValue[0] == "-0.0" || L.knobValue[0] == "+0.0", "Bass back to centre", L.knobValue[0]);
+  check(L.knobValue[0] == "<0.0>" || L.knobValue[0] == "-0.0" || L.knobValue[0] == "+0.0" || (liquid && L.knobValue[0] == "5.0"), "Bass back to centre", L.knobValue[0]);
   e.HandleButton(RackButton::Exit);
   check(L.home, "EXIT returns to the rig page");
 
   // Treble via the Amplifier page? No: EQ page soft knob 3
   e.HandleButton(RackButton::Eq);
   r = act(R, [&] { e.HandleKnob(RackKnob::Soft3, -1.0); });
-  check(L.knobValue[2] == "-5.0" && r.second > floorRes + 15, "Treble min shows -5.0 and changes the output", L.knobValue[2] + ", residual " + fmtd(r.second) + " dB");
+  check(L.knobValue[2] == (liquid ? "0.0" : "-5.0") && r.second > floorRes + 15, "Treble min shows -5.0 (0.0) and changes the output", L.knobValue[2] + ", residual " + fmtd(r.second) + " dB");
   act(R, [&] { e.HandleKnob(RackKnob::Soft3, +0.5); });
   e.HandleButton(RackButton::Exit);
 
@@ -524,19 +531,21 @@ int main(int argc, char** argv) {
   check(L.subtitle != p1 && L.knobLabel[0] != k1, "PAGE > shows the next amplifier page", p1 + " -> " + L.subtitle);
   e.HandleButton(RackButton::PageLeft);
   check(L.subtitle == p1 && L.knobLabel[0] == k1, "PAGE < returns");
-  {   // the Rig Manager covers the front panel, so its Amp page has the GAIN knob too, before the tone stack (2026-12-23)
+  {   // the Rig Manager covers the front panel, so its Amp page has the GAIN knob too, before the tone stack (2026-12-23);
+      // of a Liquid Profile it is the amp model's gain, which follows the Generic Gain; that one is further back, on the rack too
     const int nGain = fw.nrpnFor("Stack/Amp/Gain"), g0 = e.Model().Value(nGain);
     std::vector<PanelModel::ModuleControl> knobs, switches;
     e.Model().ModuleControls(knobs, switches);
-    const bool onRack = std::any_of(knobs.begin(), knobs.end(), [&](const PanelModel::ModuleControl& c) { return c.nrpn == nGain; });
+    const bool liquid = e.Model().Liquid();
+    const bool onRack = knobs[0].label != "Gain" && liquid == std::any_of(knobs.begin(), knobs.end(), [&](const PanelModel::ModuleControl& c) { return c.nrpn == nGain; });
     e.Model().SetAmpWithEq(true);
     e.Model().ModuleControls(knobs, switches);
-    const bool first = knobs.size() > 1 && knobs[0].nrpn == nGain && knobs[1].nrpn == fw.nrpnFor("Stack/Tonestack/Bass");
+    const bool first = knobs.size() > 1 && knobs[0].nrpn == (liquid ? kModelGain : nGain) && knobs[1].nrpn == fw.nrpnFor("Stack/Tonestack/Bass");
     e.HandleKnob(RackKnob::Soft1, g0 > 8192 ? -0.2 : +0.2);
     const int g1 = e.Model().Value(nGain);
     e.ResetKnob(RackKnob::Soft1);
     e.Model().SetAmpWithEq(false);
-    check(!onRack && first && std::abs(g1 - g0) == 3277 && e.Model().Value(nGain) == g0, "the Rig Manager's Amp page starts with Gain, the rack's has none",
+    check(onRack && first && std::abs(g1 - g0) == 3277 && e.Model().Value(nGain) == g0, "the Rig Manager's Amp page starts with Gain, the rack's does not",
           std::to_string(g0) + " -> " + std::to_string(g1) + " -> " + std::to_string(e.Model().Value(nGain)));
   }
   {   // the RIG page (the Rig Manager's RIG cell opens it too): its narrow ranges hold however far a knob is turned (2026-12-23).
@@ -563,8 +572,9 @@ int main(int argc, char** argv) {
     check(!q.Model().MorphTargets().count(nRise), "...and Rise Time gets no morph value (the DSP has no such parameter)");
   }
 
-  // TYPE knob: put Green Scream (type 33) into empty slot B, then back to empty. It goes through a window with the types; the one
-  // under the cursor is loaded when the knob rests (Idle(0): at once), and all that is tried in one window is one step of UNDO.
+  // TYPE knob: put Green Scream (type 33) into empty slot B, then back to empty. It goes through a window with the types; soft key 2
+  // loads the one under the cursor (or it loads when the knob rests, with Auto Type on), and all that is tried in one window is one
+  // step of UNDO.
   e.HandleButton(RackButton::Exit);
   e.HandleButton(RackButton::StompB);
   {
@@ -574,7 +584,11 @@ int main(int argc, char** argv) {
     const bool wasOff = t0 != 0 && !e.Model().OpenModuleOn();   // TYPE changes the type and nothing else
     if (wasOff) e.HandleButton(RackButton::OnOff);
     auto typeTo = [&](int type, int dir) {
-      for (int k = 0; k < 120 && e.Model().Value(nType) != type; ++k) { e.HandleKnob(RackKnob::Type, dir); e.Idle(0); }
+      for (int k = 0; k < 120 && !(L.list.kind == ListView::Columns && L.list.rows[1][1].text == fw.typeName(type)); ++k) e.HandleKnob(RackKnob::Type, dir);
+      e.Idle(0);
+      const bool waits = e.Model().Value(nType) != type;   // Auto Type is off by default
+      e.HandleButton(RackButton::Soft2);
+      if (!waits) e.HandleButton(RackButton::Soft2);
     };
     auto r = act(R, [&] { typeTo(33, 1); });
     const bool led = e.Model().State().moduleLed[(size_t)Module::StompB].on;
@@ -2689,6 +2703,167 @@ int main(int argc, char** argv) {
               fmtd(waits.second) + " dB, then " + fmtd(down.second) + " dB");
         check(stored && unit.size() >= 2 && unit[0] == 1 && unit[1] == 1 && other == 0 && again && up.second > -6 && R.residual() < -15,
               "...stored with the rig, off in the next one, on again with this one", fmtd(up.second) + " dB when it is switched off, then " + fmtd(R.residual()) + " dB from the plain sound");
+      }
+      auto tag = [&](int id) { const auto& t = e.Rig().strings; return t.count(id) ? t.at(id) : std::string("-"); };
+      auto unit = [&](Module m) { std::vector<int> v; for (int n : e.Model().ModuleUnit(m)) v.push_back(e.Model().Value(n)); return v; };
+      {   // STACK held: its page. A stack preset is an amplifier with its cabinet, one UNDO takes both back
+        load(rigB);
+        load(rigA);
+        const std::string names = tag(16) + " / " + tag(32);
+        const auto was = e.Rig().blobs;
+        const auto set = unit(Module::Stack);
+        hold(RackButton::Stack, 600);
+        const bool page = e.Model().OpenModule() == Module::Stack && !e.Model().State().sectionMuted[1] && L2.knobValue[0] == tag(16);
+        const auto list = e.Presets();
+        e.LoadPreset(list[list.size() / 2]);
+        e.Idle(0);
+        const std::string now = tag(16) + " / " + tag(32);
+        const bool in = page && e.Rig().blobs.at(0x11) != was.at(0x11) && e.Rig().blobs.at(0x31) != was.at(0x31) && unit(Module::Stack) != set;
+        e.HandleButton(RackButton::Undo);
+        e.Idle(0);
+        check(in && e.Rig().blobs == was && unit(Module::Stack) == set && !L2.edited, "STACK held: its page and presets, one UNDO takes amplifier and cabinet back", names + " -> " + now);
+        const int n = 1280 + (int)e.Rig().params.at(1280).size();   // its file is too old to have it
+        e.Model().SetValue(n, 4321);
+        e.LoadPreset(list[0]);
+        e.Idle(0);
+        e.HandleButton(RackButton::Undo);
+        e.Idle(0);
+        check(e.Model().Value(n) == 4321 && e.Model().Edits().count(n), "...and a setting the rig's file does not have is still a change then", fw2.pathFor(n));
+        e.HandleButton(RackButton::Undo);
+        click(RackButton::Exit);
+      }
+      {   // the firmware's output presets: everything but the volumes; not a change of the rig, but one step of UNDO
+        const auto set = unit(Module::Output);
+        const int volume = e.Model().Value(16256);
+        e.HandleButton(RackButton::Output);
+        const auto list = e.Presets();
+        e.LoadPreset(list.back());
+        e.Flush(nullptr);
+        const bool in = unit(Module::Output) != set && e.Model().Value(16256) == volume && !L2.edited;
+        e.HandleButton(RackButton::Undo);
+        e.HandleButton(RackButton::Input);
+        const int nGate = fw2.nrpnFor("Input/NoiseGate Intensity"), gate = e.Model().Value(nGate);
+        e.Model().SetValue(nGate, 4321);
+        const bool stored = e.Presets().empty() && e.StorePreset("Mine");
+        e.HandleButton(RackButton::Undo);
+        const bool undone = e.Model().Value(nGate) == gate && e.Presets().size() == 1;
+        e.LoadPreset(e.Presets()[0]);
+        check(in && unit(Module::Output) == set && stored && undone && e.Model().Value(nGate) == 4321, "OUTPUT: the firmware's presets; INPUT: one of our own, stored and loaded", list.back().name);
+        e.HandleButton(RackButton::Undo);
+        click(RackButton::Exit);
+      }
+      {   // the user scales belong to the rig; the harmony effects open them, EXIT goes back there
+        load(rigA);
+        const int nVoice = stomp(5, "Voice1Interval"), nStep = 15104;
+        if (e.Model().Value(stomp(5, "Type"))) hold(RackButton::X, 600); else click(RackButton::X);
+        e.Model().SetType(131);
+        const bool none = L2.softButton[0].empty();
+        e.Model().SetValue(nVoice, 88);
+        click(RackButton::Soft1);
+        const int step = e.Model().Value(nStep);
+        const bool open = none && e.Model().OpenModule() == Module::Scales;
+        e.HandleKnob(RackKnob::Soft1, step > 64 ? -0.1 : 0.1);
+        const int now = e.Model().Value(nStep);
+        click(RackButton::Exit);
+        std::string snap;
+        e.StoreSnapshot(&snap);
+        const bool back = e.Model().OpenModule() == Module::X;
+        load(snap);
+        check(open && now != step && back && e.Model().Value(nStep) == now, "a harmony on User Scale 1: its steps can be edited and are stored with the rig", std::to_string(step) + " -> " + std::to_string(now));
+        load(rigA);
+      }
+      {   // with the Morph sound on a knob changes the Morph value, half way nothing, else the rig's own (manual p. 175)
+        const int nMix = stomp(8, "DelayMix"), nMorph = kMorphId + nMix, mix = e.Model().Value(nMix), was = e.Model().Value(nMorph, -1);
+        const double d = mix > 8192 ? -0.1 : 0.1;
+        std::string got;
+        int own = 0, morph = 0;
+        for (int cc : {127, 64, 0}) {
+          e.HandleMidiCC(11, cc);
+          e.Idle(0);
+          own = e.Model().Value(nMix);
+          morph = e.Model().Value(nMorph, -1);
+          e.HandleKnob(RackKnob::ReverbMix, cc ? d : -d);   // (turned past its Morph value it would lose that)
+          got += std::string(e.Model().Value(nMix) != own ? "own " : "") + (e.Model().Value(nMorph, -1) != morph ? "morph" : "") + "|";
+        }
+        check(got == "morph||own |", "the Morph sound is on: a turned knob is its value, the rig keeps its own", got + " " + std::to_string(was) + " -> " + std::to_string(e.Model().Value(nMorph, -1)));
+        for (int k = 0; k < 9; ++k) e.HandleKnob(RackKnob::ReverbMix, d);
+        const int gone = e.Model().Value(nMorph, -1);
+        e.HandleButton(RackButton::Undo);
+        check(gone == -1 && e.Model().Value(nMix) == own && e.Model().Value(nMorph, -1) == morph, "turned past its Morph value it is not morphed any more, one UNDO brings both back");
+        load(rigA);
+      }
+      {   // LOCK takes along the effect button that switches the module (manual p. 337)
+        load(rigB);
+        const std::string own = e.EffectButtonLed(1).what;
+        load(rigA);
+        const int slot = own.find("DLY") == std::string::npos ? 7 : 8;   // not what the next rig has there anyway
+        const RackButton key = slot == 7 ? RackButton::Delay : RackButton::Reverb;
+        e.AssignEffectButton(1, stomp(slot, "[EnableParam]"), false);
+        const std::string mine = e.EffectButtonLed(1).what;
+        click(RackButton::Lock);
+        click(key);
+        load(rigB);
+        const std::string next = e.EffectButtonLed(1).what;
+        click(RackButton::Lock);
+        click(key);
+        load(rigB);
+        check(mine != own && next == mine, "a locked module takes its effect button along into the next rig", own + ": " + next);
+        load(rigA);
+      }
+      {   // the first change of a cabinet's cut after a rig was loaded counts at once (until 2026-12-24 only the second one did)
+        const int nCut = fw2.nrpnFor("Stack/Cabinet/CabHighCut");
+        auto treble = [&](int cut) {   // how much of the sound is high up: its slope against its level, dB
+          if (cut >= 0) e.Model().SetValue(nCut, cut);
+          push();
+          R.render(1);
+          R.render(1);
+          double d = 0, x = 0;
+          for (size_t k = 1; k < R.lastWindow.size(); ++k) { d += std::pow(R.lastWindow[k] - R.lastWindow[k - 1], 2); x += std::pow(R.lastWindow[k], 2); }
+          return Rig::db(d) - Rig::db(x);
+        };
+        load(rigB);
+        const double open = treble(-1), once = treble(1000), twice = treble(999);
+        check(once < open - 3 && std::fabs(twice - once) < 1, "Cabinet High Cut: heard at the first turn", fmtd(open) + ", then " + fmtd(once) + " and " + fmtd(twice) + " dB");
+        load(rigA);
+        push();
+      }
+      {   // what the plug-in's output carries, and INPUT's Source: the second input as the Return (Reamp)
+        R.render(2);
+        R.render(1);
+        const double main = R.rms();
+        const int slots = e.OutputSlots();
+        e.SetPlugOutput(1);
+        R.render(1);
+        const double monitor = R.rms();
+        e.SetPlugOutput(0);
+        R.second = true;
+        R.render(1);
+        R.muteFrames = 44100 * 4;
+        R.render(1);
+        R.render(1);
+        const double silent = R.rms();
+        e.Model().SetValue(16300, 2);
+        push();
+        R.render(1);
+        const double reamp = R.rms();
+        e.Model().SetValue(16300, 0);
+        R.muteFrames = 0;
+        R.second = false;
+        push();
+        check(slots == 2 * 8 + 3 && std::fabs(monitor - main) > 1 && monitor > main - 40, "the plug-in's output: Main Out, or Monitor Out with its own volume", fmtd(main) + " / " + fmtd(monitor) + " dBFS");
+        check(silent < main - 20 && reamp > main - 6, "INPUT Source = Return: the second input plays the rig, otherwise it is not heard", fmtd(silent) + " / " + fmtd(reamp) + " dBFS");
+      }
+      if (e.Model().Liquid()) {   // a Liquid Profile: GAIN shows the amp model's gain and turns the Generic Gain; Restore EQ
+        const int gain = e.Model().Value(nGain);
+        const bool shows = std::fabs(e.KnobValue(RackKnob::Gain) - e.Model().Value(1300) / 16383.0) < 0.001;
+        e.HandleKnob(RackKnob::Gain, -0.1);
+        const bool turned = e.Model().Value(nGain) < gain;
+        e.HandleButton(RackButton::Undo);
+        e.RestoreProfile("Restore EQ");
+        bool same = true;
+        for (int k = 0; k < 5; ++k) same &= e.Model().Value(1412 + k) == e.Model().Value(1417 + k);
+        check(shows && turned && e.Model().Value(nGain) == gain && same, "a Liquid Profile: GAIN is the model's own, Restore EQ brings the profiled setting back");
+        load(rigA);
       }
       {   // PROFILER, listening to the profile: ON/OFF mutes the reference amp, any other key brings it back (manual p. 381)
         const int nMute = 16069;

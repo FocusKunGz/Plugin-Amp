@@ -61,6 +61,11 @@ template <class List> bool isOneChange(const List& values) {
   return false;
 }
 
+// Clarity and the cabinet's Low Cut / High Cut: the first value sent on its own after a rig was loaded only puts them into the
+// DSP's signal path, with the value they had; from the second on it counts (measured 2026-12-24: Clarity 0 -> 8.3, the cuts from
+// any value). In a frame the first one counts too.
+bool insertsFirst(int n) { return n == 1287 || n == 1545 || n == 1546; }
+
 bool hasRigExtension(const std::string& name) {
   const size_t dot = name.find_last_of('.');
   if (dot == std::string::npos) return false;
@@ -235,9 +240,10 @@ void RackEngine::Release() {
   // old one had been sent through the ring (m_replay, handed over like m_stream: no warm-up runs now).
   // Configure (another rig, or the same one reloaded) starts from the file on purpose and clears this.
   m_replay.clear();
-  m_replay.push_back({16000, 1});   // one frame: see insertsFirst
+  const bool frame = isOneChange(m_dspWrites) || std::any_of(m_dspWrites.begin(), m_dspWrites.end(), [](const auto& kv) { return insertsFirst(kv.first); });
+  if (frame) m_replay.push_back({16000, 1});
   for (const auto& kv : m_dspWrites) m_replay.push_back({(uint16_t)kv.first, (uint16_t)kv.second});
-  m_replay.push_back({16000, 0});
+  if (frame) m_replay.push_back({16000, 0});
   // What still waits in the ring / m_unsent is in m_replay with its latest value. Left there it would reach the
   // new engine after the replay -- and with the ring full (more than 64 writes no block drained), its newest
   // entry for an NRPN is older than the replay's, the correction waiting in m_unsent for an Idle that need not
@@ -809,7 +815,10 @@ void RackEngine::prepareRig(bool keepFirmware) {
       m_stream = bytes;   // a pre-converted .stream: plays, but carries no panel info
     }
   }
-  m_panel.SetRig(m_haveRig ? &m_rig : nullptr, m_stream.empty() ? nullptr : &m_stream, edits, modified, same && m_keepSteps);
+  // For the panel without the changes: a value the file leaves out (older rigs have no Low Cut) would count as the rig's own
+  std::vector<uint8_t> own;
+  if (m_haveRig && !edits.empty()) own = BuildRigStream(m_rig, m_fw, false, m_settings.model == "MK1" ? 2 : 4);
+  m_panel.SetRig(m_haveRig ? &m_rig : nullptr, !own.empty() ? &own : m_stream.empty() ? nullptr : &m_stream, edits, modified, same && m_keepSteps);
   if (open != Module::Count && m_panel.OpenModule() != open) { m_panel.PressModule(open); m_panel.SetPage(page); }
   m_rigInfo.clear();   // the firmware data (string ids, NRPNs) may have changed
   updateBrowseTabs();
@@ -1000,11 +1009,6 @@ void RackEngine::pushUnsent() {
   }
   if (m_frame == 2 && pushRing(16000, 0)) m_frame = 0;
 }
-
-// Clarity and the cabinet's Low Cut / High Cut: the first value sent on its own after a rig was loaded only puts them into the
-// DSP's signal path, with the value they had; from the second on it counts (measured 2026-12-24: Clarity 0 -> 8.3, the cuts from
-// any value). In a frame the first one counts too.
-static bool insertsFirst(int n) { return n == 1287 || n == 1545 || n == 1546; }
 
 void RackEngine::Flush(const Mirror& mirror) {
   // NRPNs >= 16384 are ARM-side settings the DSP never sees: they stay in the model only.
@@ -3365,7 +3369,8 @@ bool RackEngine::turnKnob(int n, double delta) {
   while (soft < 4 && m_panel.SoftKnobNrpn(soft) != n) ++soft;
   if (soft < 4) m_panel.TurnSoftKnob(soft, delta);
   else m_panel.SetValue(n, was + (int)std::lround(delta * 16383.0));
-  if (morph >= 0 && (was - morph) * (m_panel.Value(n) - morph) <= 0) m_panel.SetValue(kMorphId + n, -1);   // past its Morph value: not morphed any more (p. 176)
+  const int now = m_panel.Value(n);
+  if (morph >= 0 && now != was && (was - morph) * (now - morph) <= 0) m_panel.EndMorph(n);   // past its Morph value: not morphed any more (p. 176)
   return true;
 }
 

@@ -83,6 +83,11 @@ Good to know
   firmware. LOCK, then a module's key, keeps that module the same in every rig; INPUT is locked from the start
   in BROWSER mode. With KernAmp in a project, the locks, the settings and changes you have not stored are saved
   with it. UNDO goes back over every change made to the rig since it was loaded.
+- Rig Manager: right-click a block of the signal chain for other effects and their presets (amplifiers, cabinets
+  and the output have presets too).
+- The guitar goes into input 1. Input 2 is the device's Return and Alternative Input; it is only heard where the
+  rig or the INPUT and OUTPUT pages use it. Settings... > Plug-in output chooses which of the device's outputs
+  you hear (Main Out unless you change it).
 - The keys I-IIII in the bottom bar (MIDI CC 75-78) switch what the rig has assigned to them, or modules A-D if
   it has nothing. Right-click a key to choose something else, then STORE the rig to keep it.
 - KernAmp is a working prototype. It has not been compared systematically with a real Profiler. Classic

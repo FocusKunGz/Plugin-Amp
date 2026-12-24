@@ -136,12 +136,12 @@ void PanelModel::apply(int nrpn, int v, bool record, bool edit) {
   if (record) {
     // one knob turn is one undo step: changes of the same parameter in quick succession merge
     const double t = nowSec();
-    if (!m_group && !m_undo.empty() && m_undo.back().nrpn == nrpn && !m_undo.back().group && t - m_undo.back().at < 1.5) {
+    if (!m_group && !m_undo.empty() && m_undo.back().nrpn == nrpn && t - m_undo.back().at < 1.5) {
       m_undo.back().after = v;
       m_undo.back().at = t;
     } else {
       const ParamFormat* semi = SemitoneFormat(nrpn);
-      m_undo.push_back({nrpn, before < 0 ? (semi ? (semi->def >= 0 ? semi->def : semi->center) : none) : before, v, t, m_group});
+      m_undo.push_back({nrpn, before < 0 ? (semi ? (semi->def >= 0 ? semi->def : semi->center) : none) : before, v, m_group ? 0 : t, m_group});
       if (m_undo.size() > 1000) m_undo.erase(m_undo.begin());   // two effects that trade places are up to 440 of them
     }
     m_redo.clear();
@@ -178,6 +178,14 @@ int PanelModel::inRange(int nrpn, int v) const {
 
 void PanelModel::SetValue(int nrpn, int v) { m_morphShown.erase(nrpn); apply(nrpn, inRange(nrpn, v), true); }
 
+void PanelModel::EndMorph(int nrpn) {
+  Change turn = m_undo.back();
+  turn.group = m_groupNext++;
+  m_undo.back() = {kMorphId + nrpn, Value(kMorphId + nrpn, -1), -1, 0, turn.group};
+  m_undo.push_back(turn);   // the last of the two: turning on goes on with this step
+  apply(kMorphId + nrpn, -1, false);
+}
+
 void PanelModel::SetGlobal(int nrpn, int v) { apply(nrpn, inRange(nrpn, v), false, false); }
 
 void PanelModel::SetMode(int mode, const std::string& message) {
@@ -200,6 +208,13 @@ void PanelModel::SetTuner(bool valid, int midiNote, float cents) {
   // the bricks of the bubble tuner drift with the error: 10 cents = one cycle a second (this is called every 50 ms)
   if (valid) m_tunerPhase = std::fmod(m_tunerPhase + cents / 10.f * 0.05f + 1.f, 1.f);
   Rebuild();
+}
+
+bool PanelModel::StepIsGroup(bool undo) const {
+  const auto& v = undo ? m_undo : m_redo;
+  for (auto c = v.rbegin(); c != v.rend() && c->group && c->group == v.back().group; ++c)
+    if ((c->nrpn ^ v.back().nrpn) & (kMorphId - 1)) return true;   // not a knob and its Morph value (EndMorph)
+  return false;
 }
 
 void PanelModel::Undo() {
