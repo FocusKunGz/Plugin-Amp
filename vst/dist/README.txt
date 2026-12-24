@@ -78,6 +78,10 @@ Good to know
 - Rig Manager: to put a rig into a performance, drag it from the list onto one of the five slots at the right,
   or right-click it and choose Store in Performance. The button of that name at the bottom stores the rig that
   is playing, with the changes you made to it.
+- The front panel works like the device's: click a module's key to switch it on or off, hold it for half a
+  second to open its page. BROWSE and TYPE open lists: rigs, or the effects with the presets that came with the
+  firmware. LOCK, then a module's key, keeps that module the same in every rig; INPUT is locked from the start
+  in BROWSER mode. With KernAmp in a project, the locks and settings are saved with it.
 - The keys I-IIII in the bottom bar (MIDI CC 75-78) switch what the rig has assigned to them, or modules A-D if
   it has nothing. Right-click a key to choose something else, then STORE the rig to keep it.
 - KernAmp is a working prototype. It has not been compared systematically with a real Profiler. Classic

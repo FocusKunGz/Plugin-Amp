@@ -24,7 +24,7 @@ Kemper Profiler 自己的 DSP 固件来出声，并封装为 VST3 插件。不�
   内容全部在这里，这样不会出现两份文件不同步。每次改完代码，同一个会话里就把这里补上：改了什么、为什么、怎么验证的、哪些**没**验证。不要留到以后。
   新记录写在文件末尾，按日期加一节（`## YYYY-MM-DD ...`）；改动影响到旧记录里的说法时，同时在旧记录上加一句“已被 ... 取代”，不要留两条互相矛盾的说法。
 - **回复所有者用泰语**（所有者 Rapeepat 是泰语使用者）。本文件和代码注释保持中文 / 英文原样。
-- 所有者只通过 GitHub Actions（macOS universal）构建，没有本地工具链。本地没有编译过的东西（例如依赖 iPlug2 的 `RackPanel.cpp`、`KernAmp.h`）要如实说“没编译”；
+- 所有者只通过 GitHub Actions（macOS universal）构建，没有本地工具链。本地没有编译过的东西（例如依赖 iPlug2 的 `RackPanel.cpp`、`KernAmp.h`）要如实说“没编译”（2026-12-24 起知道怎么在 Linux 上编译并运行整个插件，只是没有窗口，见文末）；
   不要声称做过没做的检查。能做的是带存根头文件的 `-fsyntax-only` 和针对单个文件的小 harness。
 - 改动小而局部；保持文件原有的 CRLF / LF 换行；提交前看 `git status`，只提交自己改的文件。
 
@@ -119,7 +119,7 @@ Kemper Profiler 自己的 DSP 固件来出声，并封装为 VST3 插件。不�
   听感没验证）、27 / 29（关，保留尾音）、30（TAP：1 = 按下、0 = 松开，单独的 0 = 按下 + 松开；进 DSP 自己的 TAP，按住 = Beat Scanner，见下文"TAP / Beat Scanner"）、31（调音器开 / 关，回到原模式）、
   33 / 34 / 35（旋转音箱快慢 = 类型 69 的模块参数 30（2026-12-23 之前“快”没有作用，见文末“Rig Manager 对照手册”一节）；延迟无限 = 类型 145–166 的参数 95；延迟 + 混响冻结 = 类型 145–166 / 177–193 的 `Freeze`（ActionController2）；
   这三个按演奏操作写（`SetGlobal`，不算音色修改））、47（演出模式：预选演出）、48 / 49（演出模式：0 = 预选 ±1；1 = 先 ±1，按住 600 ms 后每 200 ms 再走一步，0 停（时间是推断的）；浏览：0 = 下 / 上一个音色，
-  1 = ±5，2 = 下一组五个的第一个 / 上一组的最后一个）、50–54（演出模式：加载预选或当前演出的槽 1–5；浏览：当前五个一组里的第 n 个；值 0 忽略；
+  1 = ±5，2 = 下一组五个的第一个 / 上一组的最后一个；**2026-12-24 起演出模式的 48 / 49 按 Perf.Load 设置，关掉的槽不能用 MIDI 加载，见文末**）、50–54（演出模式：加载预选或当前演出的槽 1–5；浏览：当前五个一组里的第 n 个；值 0 忽略；
   按的是已经加载的槽 / 音色时 = Morph 键：1 按下、0 松开，见下文"Morph 键"）、10（Panorama，NRPN 515）、68–71（DELAY / REVERB 四个旋钮的参数）、72（GAIN，宿主参数）、73（`Global/MonitorOutputVolume`
   16285，插件没有监听输出，听不到）。7 位值按文档 CC 119 的映射（64 → 8192，127 → 16383，`RackEngine::Midi7To14`）。NRPN：CC 99 / 98 地址、6 + 38 或 119 值，
   文档的地址（页 × 128 + 号）就是模型的参数号（`rack_e2e` 核对了 A = 50、DLY = 60、REV = 61、On/Off + 3、Panorama 4/3），写法同 Rig Manager（< 16256 是音色修改）。
@@ -161,8 +161,8 @@ Kemper Profiler 自己的 DSP 固件来出声，并封装为 VST3 插件。不�
   **TAP / Beat Scanner**（2026-11-21，反汇编 + `research/AGENTS.md`）：TAP 键在 DSP 里：`Global/Tap`（16002，ProfMIDI2.xml）按下 1 / 松开 0，
   DSP 自己测间隔并回报 `Patch/Tempo`（512）；按住时 DSP 开 Beat Scanner（回报 `Global/BeatDetectionActive` 16086 = 16383，松开 = 0），按听到的拍子
   不断回报速度（132 bpm 的点击声：3 s 130.1、10 s 131.8）。插件的 TAP 键和 CC 30 不再自己算速度（`tap()` 只在跟随宿主速度时用：只移动拍点），
-  改为 `dspTap`；最后一次按键 3 s 内（或按住、扫描中）DSP 回报的速度算音色修改，并在 LCD 显示。面板 TAP 键是按下 + 松开（鼠标按住不做
-  Beat Scanner）。16002 和 Looper 键一样不进 `m_dspWrites`。验证：`research/tap_probe`（5 次 0.6 s 的按键 → 99.44 bpm）；`rack_e2e`（面板 TAP 4 次
+  改为 `dspTap`；最后一次按键 3 s 内（或按住、扫描中）DSP 回报的速度算音色修改，并在 LCD 显示。面板 TAP 键是按下 + 松开（~~鼠标按住不做
+  Beat Scanner~~，2026-12-24 起按住就是）。16002 和 Looper 键一样不进 `m_dspWrites`。验证：`research/tap_probe`（5 次 0.6 s 的按键 → 99.44 bpm）；`rack_e2e`（面板 TAP 4 次
   400 ms → 149.6 bpm、CC 30 4 次 500 ms → 120.1 bpm、CC 30 按住 2 s → 16086 开、松开关）；App 的 `cc 30` 经音频线程。
   **效果键 I–IIII**（CC 75–78，2026-11-21，ProfMIDI.xml `modmatrix1–4` "Remote I..IIII" + Matrix.xml + PedalLogic.xml）：每个键是音色里的一个
   ModMatrix 槽（NRPN 0x5200 + 32 (n−1)：Source，然后 4 组 Type / Modifier / NRPN）；设备上的分配宏（`MatrixSetSlotN` →
@@ -201,7 +201,7 @@ Kemper Profiler 自己的 DSP 固件来出声，并封装为 VST3 插件。不�
   `Clock Enabled`）、Rate（`ModulationRateTremoloAsTime`，`Time Enabled`）、Skew(`ModulationManual`)、Edge(`ModulationEdge`)、Intensity(`Mix`)，第二页 Ducking / Volume。
   与已有页面的差别：(1) 缺 `To Tempo` 开关，已补到 Slicer 和 Autopanner（`togglebutton`，标签 "To Tempo" 取自 profiler.bin；固件自己的 XML 页面里同一个参数叫 "Tempo Sync"）；
   (2) 设备的 Rate 双旋钮用每个效果自己的 `Clock Enabled` / `Time Enabled`，这里仍用 Tremolo 页的 `Patch/Tempo Enabled` 对，因为 `PanelModel::ItemVisible` 不求值这两个表达式，
-  写成两个普通名字会把两个 Rate 都显示出来；结果 Rate 总是显示 notation 那个旋钮，不管 ToTempo 是 0 还是 1（延迟页同样有这个限制）；(3) Autopanner 的两份代码不同：
+  写成两个普通名字会把两个 Rate 都显示出来；~~结果 Rate 总是显示 notation 那个旋钮，不管 ToTempo 是 0 还是 1（延迟页同样有这个限制）~~（2026-12-18 起按 ToTempo 选一个，`PanelModel::SyncToggle`；音符值的显示见文末 2026-12-24 一节）；(3) Autopanner 的两份代码不同：
   0x5aa1fc 那份第一页只有 Rate / Skew / Edge（没有 Stereo），0x6466d8 那份第四个旋钮是 Stereo(`StereoSpread`)。保留带 Stereo 的，哪一份是设备实际用的没查出来
   （可能和单声道 / 立体声槽或机型有关，没读上层的选择条件）。参数全部能解析：Rate 6420、Skew 6425、Edge 6424（`ModulationAmount` 的别名）、Mix 6404、Ducking 6453、Volume 6406、
   Stereo 6407、ToTempo 6480；类型 77 / 78 → `stomp_TrSlicer`，79 / 80 → `stomp_TrPanner`。Skew 的范围 0..16383，默认 8192，显示 `Ten:1`（另有 `ModulationManualBipolar`，同一个 NRPN 6425，
@@ -328,29 +328,29 @@ cmake --build vst/KernAmp/build --config Release --target KernAmp-vst3
   让 `WarmCore` 中止、等 `ProcessBlock` 计数归零再销毁引擎；`RequestRewarm` 期间不允许新的 claim。
 - 按键背光（`RackHost::ButtonLight`，规则在 `RackEngine::ButtonLight`）：真机上当前状态下能用的键才亮。模块键 / RIG 键总亮；
   软键有标签才亮；EXIT 在编辑页亮；ON/OFF 在打开的模块有开关参数时亮（空效果槽不亮）；PAGE 键按页码亮；还没接功能的键
-  （SYSTEM、STORE、UNDO……）不亮。TAP 按音色速度（`Patch/Tempo`，NRPN 512，单位 1/64 bpm）每拍闪一次，敲击 TAP（2026-11-21 起由 DSP 测量，见上文"TAP / Beat Scanner"）按最近几次
+  （SYSTEM、STORE、UNDO……）不亮（2026-12-24 起都接上了；TAP 只在音色的 Tempo 开着或跟随宿主时闪，见文末）。TAP 按音色速度（`Patch/Tempo`，NRPN 512，单位 1/64 bpm）每拍闪一次，敲击 TAP（2026-11-21 起由 DSP 测量，见上文"TAP / Beat Scanner"）按最近几次
   间隔设置速度。`rack_e2e` 有对应检查。
   **宿主速度同步**（2026-11-19，主机参数 `Tempo Sync`，默认开）：宿主给出速度时，`Patch/Tempo` 跟随宿主（像真机跟随 MIDI clock）：
   音频线程在 `DrainWrites` 之后直接发送（`RackEngine::SendHostTempo`，每个新引擎在音色加载后再发一次，离线渲染也有效），
   UI 的 `FollowHostTempo` 把模型同步过来、把手动改的速度改回去（`SetGlobal`：不算音色修改、不进 UNDO）。此时 TAP 只移动拍点，
-  走带时 TAP 灯按宿主拍点（PPQ）闪。独立 APP 没有宿主，不跟随。还没验证 DSP 里速度同步的效果器（延迟 ToTempo）听感上确实跟着变。面板几何按 Rack 正面照片量出（1400×392 设计坐标），改了按键位置要同步
+  走带时 TAP 灯按宿主拍点（PPQ）闪。独立 APP 没有宿主，不跟随。~~还没验证 DSP 里速度同步的效果器（延迟 ToTempo）听感上确实跟着变~~（2026-12-24 量过：音色的 Tempo 关着时不跟，已修，见文末）。面板几何按 Rack 正面照片量出（1400×392 设计坐标），改了按键位置要同步
   `tests/uitest/panel_walkthrough.txt` 里的坐标。
 - 音色页顶部两个软键标签是音色浏览器的筛选和排序（`RackEngine::BrowseList`）：标签取自 `Repository.xml` 的 `FilterList` /
   `SortList`（`FirmwareUi::listEntries`，按文件里的顺序）。排序代码成对出现：代码 / 2 = 名称、作者、日期、箱头 / 箱体、增益，
-  偶数为降序。筛选里 My Rigs（需要机主名）和 Last Imported（需要导入记录）跳过。RIG 方向键和 BROWSE 按这个列表走。
+  偶数为降序。筛选里 My Rigs（需要机主名）和 Last Imported（需要导入记录）跳过。RIG 方向键和 BROWSE 按这个列表走（**2026-12-24 起** BROWSE 和这两个软键打开列表窗口，RIG 上 / 下按组走，见文末）。
   标签和效果链缩写用 m5x7 窄字体（CC0，`resources/fonts/m5x7*`），放不下时把空格压到 2 像素。
 - 音色文件操作（`RackEngine`）：`WriteKipr` 只改参数值和字符串标签，其余字节原样保留（`panel_probe --roundtrip` 校验）。
-  STORE 键：Replace（旧文件移到 `<音色目录>/Trash`）或 Store New Rig；音色页软键 3 Delete（先确认，移到 Trash）、软键 4
+  （**STORE 菜单和 Delete 的位置已被文末 2026-12-24 一节取代**）STORE 键：Replace（旧文件移到 `<音色目录>/Trash`）或 Store New Rig；音色页软键 3 Delete（先确认，移到 Trash）、软键 4
   Store Snapshot（`<音色目录>/Snapshots`）。按键 / 对话框文字从 profiler.bin 按 14.2.1 偏移读取（`ArmDisplay::UiText`）。
   UNDO / REDO 记录面板上的参数改动（同一参数 1.5 s 内的连续改动算一步）。`rack_e2e` 在临时目录里测这些操作，不碰原文件。
 - Rig Manager（**2026-12-17 起外观和窗口大小已被文末“Rig Manager 改成真机样子”取代**；下面是旧的列表式说明，功能仍有效）（`panel/RigManagerView`，底栏按钮打开，盖在面板上）：列出音色目录（与 `BrowseList` 同一筛选 / 排序），可搜索，
   点一行加载，上下键切换，Esc 关闭。UI 测试脚本支持 `rigmgr` / `key up|down|esc`。
-- 其余按键：TYPE 按固件 `ClassicTypes`（96 种）切换效果，新效果用固件声明的参数默认值；COPY / PASTE 以模块的 ProfMIDI unit 为单位
-  （音色页 = 整个音色），粘贴是一步 UNDO；LOCK 记下打开模块的参数，换音色后重新写入（**AMP / CAB / 整个音色都只带参数，不带 profile 和名字，见文末“前面板对照手册”一节**）；STOMPS / STACK / EFFECTS 切换
+- 其余按键（**TYPE、COPY / PASTE、LOCK、SYSTEM、QUICK 已被文末 2026-12-24 一节取代**）：TYPE 按固件 `ClassicTypes`（96 种）切换效果，新效果用固件声明的参数默认值；COPY / PASTE 以模块的 ProfMIDI unit 为单位
+  （音色页 = 整个音色），粘贴是一步 UNDO；LOCK 记下打开模块的参数，换音色后重新写入（以前 AMP / CAB / 整个音色都只带参数，不带 profile 和名字）；STOMPS / STACK / EFFECTS 切换
   `Effects/StompEffects/Mute` / `Stack/Mute` / `Effects/Mute`（576–578）。**这三个 "Mute" 参数 1 = 区段生效、0 = 旁路**（所有音色文件
   都是 1；Stack/Mute = 0 时输出低约 25 dB）。SYSTEM / QUICK 的页面定义（ProfilerGUI*.xml）不在更新包里，暂不亮。
 - 模式旋钮：TUNER 发 `Global/Tuner/TunerSelected` = 1（16080），DSP 按 TunerMute（启动流里是 1）自己静音（实测 −69 dB）；LCD 上的音高
-  是插件自己对输入做的 YIN 检测（DSP 的调音结果走 SHI 发给 ARM，KemperCore 目前不收 DSP→ARM 的数据）。OFF：LCD 熄灭、插件输出静音。
+  ~~是插件自己对输入做的 YIN 检测~~（2026-12-24 起是 DSP 自己的调音结果，见文末）。OFF：LCD 熄灭、插件输出静音。
   PROFILER 见下一条。
 - 机型：音色流的第一条消息是 `Global/DSPHardwareModel`（NRPN 16135），MK1 Head/Rack = 2，MK2 = 4（MK2 Head/Rack 也跑 CPUV2 程序，DSP
   程序两代相同）。插件默认 MK2（配置 `model`，DSP Info 页可切换，会重新预热）；`kipr2stream.py --model` 默认 MK1，保持旧基准。
@@ -373,7 +373,7 @@ cmake --build vst/KernAmp/build --config Release --target KernAmp-vst3
     DSP 收到 16079 = 1 + Start 后不启动自己的测量状态机（P:$51DDC，X:$4F1E7 保持空闲），只把输出级改成干净的 ×2 透传（X:$7EC，
     P:$18B8），Send（TX slot0）的源换掉：实测 ESAI0 所有输入 slot 都给噪声时 Send 为 −300 dB。所以模拟器里它静音是正确的，缺的是
     电脑端那一半。私有研究记录在 `research/profiling_mode.md` §6.1。
-- **SYSTEM / QUICK 键**（2026-11-19）：设备上这两个页面编在 ARM 程序里（ProfilerGUI*.xml 不在更新包），所以由 `FirmwareUi::addPanelViews`
+- **SYSTEM / QUICK 键**（2026-11-19；**页面已被文末 2026-12-24 一节取代**：SYSTEM 按设备排，QUICK 是一个功能键）：设备上这两个页面编在 ARM 程序里（ProfilerGUI*.xml 不在更新包），所以由 `FirmwareUi::addPanelViews`
   用固件已有的参数拼出两个页面（标签是我们写的，范围 / 显示规则 / 值列表仍取固件，只列出当前 ProfMIDI 里有的参数）：
   SYSTEM = 影响声音的全局设置（Master Tune、Space、Pure Cabinet、各输出音量、Tuner Mute……，3 页），QUICK = 跨模块的常用音色参数
   （Rig Volume、Definition、Clarity、Power Sagging、Pick……，3 页）。按键时 LCD 反馈：STOMPS / STACK / EFFECTS 显示 On / Bypassed，
@@ -467,7 +467,7 @@ Finish 全部走通（插件内部 Send→Return 回路）。RM 编辑器里改�
   每个 NRPN 的最后值（`m_dspWrites`，不含 16067 / 16068 这类命令），`Release` 把它交给 `warm()`，在 rig 流加载完、18000 帧稳定期之后、
   ready 之前重发；环里和 `m_unsent` 里还没送出的写入同时清掉（最新值已在重发列表里，留着会在重发之后送达，环满时还是旧值）。
   必须在稳定期之后：紧接 rig 流发送时，Soft Egg 的 Spring Reverb 关掉后和经环关掉的引擎一直差 −34 dB。
-  `Configure`（设置变化、重新预热）仍从文件开始，清空记录；换音色走 `ChangeRig`（见下一条），只清掉旧音色的参数（< 16000），保留全局设置。
+  `Configure`（设置变化、重新预热）仍从文件开始，清空记录（2026-12-24 起设备自己的设置 `isSetting` 留着）；换音色走 `ChangeRig`（见下一条），只清掉旧音色的参数（< 16000），保留全局设置。
   `rack_e2e` 的 re-warm 部分（`--rewarm-only` 单独跑）验证。
   真实宿主里的导出没有测过；宿主若在导出时用旧的 state 调 `setState`，`UnserializeState` 会按旧 state 重建，这条路径没有改。
 - **效果器颜色表只有 183 项**（类型 0–182）：Ionosphere Reverb（183）、Spring Reverb（193）没有颜色，LED 永远不亮（`rgb > 1`
@@ -486,7 +486,7 @@ Finish 全部走通（插件内部 Send→Return 回路）。RM 编辑器里改�
   （`RigChangeStream`：16097 lamport 递增、16000=1、音色内容、16000=0、之后 < 16000 的单值和 blob 0x41；不发 16004 / 16133 / 16080 /
   16282 / 16003 这些启动期全局量，免得换音色时把用户的全局设置改回去），作为环里的一个标记（`kRigMarker`，流本身在 4 个槽里）按顺序交给
   音频线程，追加到正在运行的引擎的 SHI 队列。固件自己完成交叉淡化。标记送出时 `m_engineGen` 加一，所以宿主速度（同一块）和主机参数
-  （下一块，`SyncChangedParams` 重新取基线）在新音色之后重发。实测（`research/rigswitch_probe`，14.2.2，MK2 流，3 对音色）：没有空档，
+  （下一块，`SyncChangedParams` 重新取基线）在新音色之后重发。实测（`research/rigswitch_probe`，14.2.2，MK2 流，3 对音色）：没有空档（只有一个线程时；宿主里会有一块静音，2026-12-24 才发现并修好，见文末），
   切换后约 75 ms 载入完成，接着约 60–100 ms 过渡；约 100 ms 起与全新预热的引擎相差 −45…−50 dB，1 s 后 −60…−67 dB，之后 −105 dB 以下；
   A→B 与 C→B 的结果一致到 −106 dB；JIT 与解释器表现相同（不是 JIT 旧代码问题）。最坏块：128 帧缓冲 1.1–1.9 ms（预算 2.9 ms），
   32 帧缓冲有一块 1.1 ms（预算 0.73 ms，不换音色时最坏块本来也有 1.4–1.7 ms）。`rack_e2e` "rig change into the running engine"：
@@ -514,7 +514,7 @@ Finish 全部走通（插件内部 Send→Return 回路）。RM 编辑器里改�
   再补两块错相的），普通输出在那一刻也有一次波形跳变，Live 模式只是晚 64 帧碰到同一个跳变。解释器 = JIT，关掉 spin skip、改 instrPerFrame
   都不变；6505 #2 + 每秒循环的吉他干声（rack_e2e 的输入）严格每 176512 帧（4.003 s）一次，同一段录音连续播放 30 s 一次也没有：由输入触发，
   推测是测试输入每秒一次的硬接缝落在块网格的特定相位上。固件为什么重新调度没查），状态栏显示 LIVE。总延迟 = 宿主输入缓冲 + 2.9 ms + 宿主输出缓冲（+ 声卡）；dsp_bench 在 32 / 64 帧缓冲下
-  20 s 没有超时块。工程状态升到版本 4（多了这个参数；旧版本只读 10 个参数，后面是 VST3 的旁路标志）。没在真实宿主里听过。
+  20 s 没有超时块。工程状态升到版本 4（多了这个参数；旧版本只读 10 个参数，后面是 VST3 的旁路标志；**现在是版本 5，见文末 2026-12-24 一节**）。没在真实宿主里听过。
 - **面板灯光与配色**（2026-11-19，所有者要求）：LCD 下面 4 个软旋钮改成和 GAIN 一样的 11 颗绿色 LED 环（随数值点亮，去掉了刻度线）。
   面板上所有绿色统一到一个色相（`RackPanel.cpp` 的 `kGreenHue` = 156°，`green(饱和度, 亮度)`）：以前印刷区 154–162°、DELAY / REVERB 区和
   RIG 十字几乎是灰色、LED 环是偏黄的 132°。灯光模拟 PWM 调光：LED（模块灯、旋钮环）、按键背光、LCD 背光各一组，亮度随一个慢拍频加少量抖动
@@ -522,7 +522,7 @@ Finish 全部走通（插件内部 Send→Return 回路）。RM 编辑器里改�
   重画的 CPU 开销还没在宿主里看过。
 - **旋钮数值提示**（2026-11-19）：前面板的数值旋钮（GAIN、VOLUME、NOISE GATE、MASTER VOLUME、DELAY FEEDBACK / MIX、
   REVERB TIME / MIX）转动时，LCD 中部弹出参数名 + 数值（`LcdState::popup`，`RackEngine::ShowKnobValue`，数值走固件显示规则
-  `FirmwareUi::formatValue`），最后一次转动 1.5 s 后消失；BROWSE 显示下一个音色名；音色主页上的 4 个软旋钮（主页只显示名称）
+  `FirmwareUi::formatValue`），最后一次转动 1.5 s 后消失；~~BROWSE 显示下一个音色名~~（2026-12-24 起打开列表窗口）；音色主页上的 4 个软旋钮（主页只显示名称）
   也弹出。编辑页的软旋钮数值本来就显示在名称下面，不弹。它不是对话框，不拦截软键。
 - **工程状态**（2026-11-19，`KernAmp::SerializeState`）：magic `ZPH2` + 版本 + 本实例的音色路径 + 面板修改（`PanelModel::Edits()`，
   即 STORE 会写的值）+ 主机参数。重开工程时每个实例加载自己的音色，再把修改按非 UNDO 的"修改"重新写入（经环形队列，引擎加载
@@ -910,7 +910,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 ### 3. 演出可写、可选槽、可命名（`RackEngine` / `PerfBank` / `RackPanel` / `RackControls.h` / `KernAmp.h`）
 - （**已被文末“Rig Manager 对照手册”一节取代**：现在都经 `RackEngine::editPerf`）`RackEngine::storeSlotToFile(file, slot, &what)`：重写 `.kipf` / `.kperformance`，只替换第 `slot+1` 个 KTrk（不足 6 个补空），  旧文件进 `<文件夹>/Trash/`，随后 `m_perfLib.invalidate()` + `load`。`m_loadedPerfFile` 记录当前槽所在文件；  `CanStoreSlot` 对文件演出也成立；`StoreRigToSlot` 对 `bankId<=0` 的演出走文件路径。
 - `PerfBank::SetMetaString(meta, id, text)`：在演出元数据里替换 / 追加字符串事件（槽名 id = `16385 + 槽`，演出名 = `16384`，  7 位文本）。存槽时槽名跟随 rig 名（`RackEngine::RigName()`），演出库和文件两条路径都写（**2026-12-23 起自己起过名的槽不跟，见文末“Rig Manager 对照手册”一节**）。
-- STORE 对话框：Browse 模式第 3 个键 **Perf Slot**（`Dlg::PickSlot`）：`Slot -` / `Slot +` 选槽 1..5（含空槽）、RIG 上下选演出、`Store` 写入、  `Cancel`；PERFORM 模式的 STORE 多一个 **Other Slot**，同一个选择器。状态：`m_pickPerf` / `m_pickSlot`，`showPickSlot()`。
+- （**菜单已被文末 2026-12-24 一节取代**，选择器没变）STORE 对话框：Browse 模式第 3 个键 **Perf Slot**（`Dlg::PickSlot`）：`Slot -` / `Slot +` 选槽 1..5（含空槽）、RIG 上下选演出、`Store` 写入、  `Cancel`；PERFORM 模式的 STORE 多一个 **Other Slot**，同一个选择器。状态：`m_pickPerf` / `m_pickSlot`，`showPickSlot()`。
 - 改名：`RackHost` 新增 `RigName()` / `RenameRig()` / `PerformanceName()` / `RenamePerformance()`（带默认实现，测试里的 mock 不用改）；  `RackPanel` 里 400 ms 内在 LCD 上按两次 → `CreateTextEntry`；PERFORM 模式下 LCD 上半（名字框）改演出名，下半（5 个槽）改 rig 名。  `RenameRig` = `SetRigString(1, name)`，**要 STORE 才保存**；`RenamePerformance` 立即写（演出库写覆盖层，文件重写，旧版进 `Trash/`）。
 - 空槽可选：`StepSlot` 不再跳过空槽；空槽加载 `<fwDir>/F/init.kipr`（固件的初始化音色）；STORE → Replace 存进该槽。
   固件没有 `F/init.kipr` 时，能选到空槽但不加载音色。
@@ -924,7 +924,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - PERFORM LCD 左边的 `MIDI Prg # / MIDI Bank #` 用同一个公式显示当前槽（先前按演出编号算的版本是错的，已改）。
 
 ### 4. LCD 外观与文字（`LcdRaster.cpp`）
-- PERFORM 页重画成设备的样子（机主截图）：上面 5 个槽框（当前槽实心、中间有短横线）、左侧 MIDI 框、右侧 `编号 | 演出名`、  深色条里是当前 rig 名、最下面是 4 个软旋钮名。设备顶部的 3 个页签（Slot Settings / Arrange Perf.s / External Storage）**没画**——  对应功能还不存在。`E` = 当前 rig 有未存改动。
+- PERFORM 页重画成设备的样子（机主截图）：上面 5 个槽框（当前槽实心、中间有短横线）、左侧 MIDI 框、右侧 `编号 | 演出名`、  深色条里是当前 rig 名、最下面是 4 个软旋钮名。设备顶部的 3 个页签（Slot Settings / Arrange Perf.s / External Storage）**没画**——  对应功能还不存在（2026-12-24 起有 Edit / Arrange / Slot Enabled，见文末）。`E` = 当前 rig 有未存改动。
 - **文字不再滚动、不再压缩**（机主明确要求）：`LcdRaster::text` 超宽时截断并加 `..`（按 UTF-8 字符），  `fitText` 不再收紧字距；`m_scrolling` 恒为 false（`period = 0`）。长的状态信息（`L.message`）和对话框文字用 `wrap` 自动换行  （最多 4 行 / 2 行）。
 - 验证：只在存根 `stb_truetype.h` 下通过语法检查；本机没有 iPlug2 / 字体，**没有看到实际渲染**，坐标按截图比例估算，可能要微调。
 
@@ -950,7 +950,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 1. 完整构建后点一遍：PERFORM 里双击 LCD 改名、Perf Slot / Other Slot 选择器、空槽、Program Change。
 2. 对着真机或 Rig Manager 核对 Fuzz / Double Tracker / Slicer 的参数配对（见 5；2026-12-13 已按 profiler.bin 改过，剩下没核对的见“固件没有页面的 5 种效果”一条末尾）。
 3. ~~核对 Bank Select LSB 的起点（见 3b）。~~（手册已确认，1..5）
-4. 按设备实际行为决定要不要做 Slot Settings / Arrange Perf.s / External Storage 页签。
+4. ~~按设备实际行为决定要不要做 Slot Settings / Arrange Perf.s / External Storage 页签。~~（2026-12-24：Edit / Arrange 做了，External Storage 没做）
 5. ~~文件演出的"导入"按钮~~（2026-12-13 已做：Rig Manager 视图 "Import Performance..."）。
 
 ## 2026-12-13 修复（所有者报告的 4 个问题）
@@ -1092,7 +1092,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - **TUNER 按键**：原因是 TUNER 模式下 `L.softButton` 还是后面页面（rig 浏览页）的标签，`ButtonLight` 按“标签非空”点灯，所以 4 个键全亮；
   `RackEngine` 的软键分支里 `home` 为真，按键触发了 `CycleRigFilter` / 删除对话框 / 快照。现在 `PanelModel::Rebuild`（`m_mode == 1`）把标签设成
   {Mute Signal, Bubble Tuner, "", Tuner@Volume 0}，只有 1、2、4 亮；`RackEngine` 软键分支先判断 `Mode() == 1`：键 1 / 4 走 `PressSoftButton`
-  （`Global/Tuner/TunerMute`、`Global/Volume0TunerEnable`），键 2 调 `PanelModel::ToggleTunerStyle()`，键 3 无动作。
+  （`Global/Tuner/TunerMute`、`Global/Volume0TunerEnable`），键 2 调 `PanelModel::ToggleTunerStyle()`，~~键 3 无动作~~（2026-12-24 起 = 显示升号，默认降号）。
 - **显示风格由键 2 决定（不再按 cent 自动切）**：`LcdState::tunerBubble`（默认 true）。true = 照片 2（白色管、斜纹、中间格里的气泡，斜纹随误差移动，气泡随 cent 滑动，
   |cent| < 1 居中；标签实心）；false = 照片 1（两排砖块，准的时候基本不动；标签空心）。**默认值是按所有者的话推测的**：“按下去是图 1，按出来是图 2”→ 默认图 2，按一次图 1。
   要反过来只改 `m_tunerBubble` 的初值。
@@ -1118,7 +1118,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   tint 变了会重建贴图（`mLcdTint`）。**颜色比例是照片目测的，没有实机对比。**
 - **INPUT 灯**：`RackEngine::FeedInput`（每个音频块，所有模式）记输入峰值 → `updateInputLed()`（UI 线程约 20 次/秒，峰值保持、40 dB/s 下落）→
   `PanelModel::SetInputLed`（`Rebuild` 保留）：< -60 dBFS 灭、绿色随电平变亮、≥ -12 dBFS 橙、≥ -1.5 dBFS 红。**阈值是我定的，真机的没查到。**
-  OUTPUT 灯没动（照片里是绿的，现在仍按原逻辑）。
+  OUTPUT 灯没动（照片里是绿的，现在仍按原逻辑）。（**已被文末 2026-12-24 一节取代**：两个灯都用 DSP 自己报告的值，自己定的阈值去掉了。）
 - **检查**：`PanelModel` / `LcdRaster` / `RackEngine` / `RackPanel` / `RigManagerView` `-fsyntax-only` 通过；用 harness 渲染了 Stomp A 失真（红）、Mod（蓝）两页对照照片，
   布局和配色接近。**没有**：完整构建、`rack_e2e` / `panel_probe`、宿主里看颜色和 INPUT 灯、真实音频下的灯。
 
@@ -1129,7 +1129,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - **无信号链**：`LcdState::plain`（`PanelModel::Rebuild`，INPUT / OUTPUT / RIG / SYSTEM / QUICK）时不画顶部信号链，照片里这几页上面是空的。Stomp / Amp / EQ / Cab / X / Mod / Delay / Reverb 仍画信号链。
 - **页名**：`ViewItem::blockName`（`FirmwareUi` 读 `<block id>`），页名 = 该页第一项所在 block 的 id 首字母大写（"main eq" → Output 页显示 "Main Output EQ"）。**没有块的页保持视图名**（System / Quick / Rig 多数页显示视图名）。
   **设备自己的页名表在 ARM 程序里（profiler.bin 里能看到 "Output Volumes / Monitor Output EQ / Main Output EQ / Output Filter / Output AddOns"），本次没有解析它**；
-  设备的分页也是按 block 一页，而 `CollectPage` 仍按每 4 个旋钮切页，所以页码（这里 Output 是 n/7，照片是 4/8）和设备不一定一致。
+  设备的分页也是按 block 一页，而 `CollectPage` 仍按每 4 个旋钮切页，所以页码（这里 Output 是 n/7，照片是 4/8）和设备不一定一致。（**2026-12-24 起** RIG / INPUT / OUTPUT / SYSTEM 按设备的页和页名排，Output 是 8 页，见文末。）
 - **旋钮值显示**：编辑页转软旋钮时，右框显示 `标签 值 [rig 里存的值]` + 横条（`LcdState::popupOrig / popupBar`，`PanelModel::ShowPopup` 加了两个可选参数，`RackEngine::ShowKnobValue` 同；
   括号里的值 = `LoadedValue` 经 `FormatValue`）。1.5 s 后消失（原有的 popup 定时）。值以 `+` / `-` 开头时横条从中间画（有符号），否则从左。**横条的画法（空心框 + 实心条）和有符号判断是我猜的**，照片里条的颜色分布和 +4.9 对不上（那帧在转动中）。rig 页（home）和前面板旋钮仍是原来的整宽 popup。
 - **TAP**：原因不确定。能确定的一种：插件（非 APP）里 Tempo Sync 开着且宿主给了速度时，TAP 只移动拍点，速度不变（设计如此，见上文 TAP 一节）。`KernAmp::ButtonPressed`：这时按面板 TAP 先把 Tempo Sync 关掉
@@ -1151,7 +1151,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 
 ## 2026-12-15（更正 2）TAP：插件跟宿主、standalone 自己算（所有者：插件应该固定跟 DAW；standalone 应该能 tap，但不行）
 
-- **撤销**：上一版 `KernAmp::ButtonPressed` 里“跟宿主时按 TAP 先关 Tempo Sync”的改动已删除（**2026-12-23 查到：那段代码还在，见文末“前面板对照手册”一节**）。插件里 Tempo Sync 开着且宿主给了速度时，TAP 只移动拍点，速度跟 DAW（原设计）。
+- **撤销**：上一版 `KernAmp::ButtonPressed` 里“跟宿主时按 TAP 先关 Tempo Sync”的改动已删除（2026-12-23 查到那段代码还在，2026-12-24 真的删了）。插件里 Tempo Sync 开着且宿主给了速度时，TAP 只移动拍点，速度跟 DAW（原设计）。
 - **standalone**：DSP 自己的 TAP（`dspTap`）在 standalone 里不起作用（插件里关了 Sync 后同一条路径是好的，原因没找到；两边的差别只在 APP 的 64 帧分块 / 无宿主，代码里没有 TAP 专属的分支）。
   现在 APP 构建里 `mRack.SetSoftTap(true)`（`KernAmp::ProcessBlock`，在 `SetFollowHostTempo(false)` 旁），面板 TAP 和 CC 30 走 `RackEngine::tap()`（UI 时钟量间隔，最近 5 次的平均，停顿 > 2 s 重新开始，
   写 `Patch/Tempo`，和以前跟宿主时的 `tap()` 是同一段）。代价：standalone 里没有 Beat Scanner（本来鼠标按住也不做）。面板 TAP 的“松开留到下一次 Idle”（`m_tapRelease`）保留，只影响走 DSP 的情况（插件）。
@@ -1162,7 +1162,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 
 - 与所有者给的旧 build（KernAmp-master）对比：TAP 的引擎代码（`dspTap`、`onDspValue`、`ButtonPressed`、`Receive`）逐字相同；iPlug2 的 `vector-chunks` 补丁只在回调长度不是 64 的倍数时有区别，所以不是它。
 - 解析了这个 rig（`PanelModel` 之外的小 harness）：`Patch/Tempo` = 120 bpm，**`Patch/TempoEnable` (514) = Disabled**。Rig 页的 Tempo 旋钮在它关着时是灰的（`ProfilerViews.xml` 里 `enabled="Patch/Tempo Enabled"`）。
-  推测：关着时 DSP 不接受 / 不回报 TAP 的速度（rack_e2e 用的出厂音色是开着的，所以那里通过）。**这是推测，没有在固件上验证**（没有构建环境）。
+  推测：关着时 DSP 不接受 / 不回报 TAP 的速度（rack_e2e 用的出厂音色是开着的，所以那里通过）。**这是推测，没有在固件上验证**（没有构建环境）。（2026-12-24 量过：关着时速度同步的效果固定按 120 bpm，见文末。）
 - 改动：`RackEngine::enableRigTempo()`：TAP（`dspTap` 按下、`tap()` 跟速度以外的情况）先把 `Patch/TempoEnable` 设成 1（算一次 rig 编辑，会让 rig 显示已修改）。standalone 的软件 TAP 也走这里。
 - 检查：`RackEngine.cpp` `-fsyntax-only` 通过，没有构建、没有运行。
 
@@ -1223,7 +1223,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 
 - **wah Manual**（取代上面"Wah Manual 最大值"一条里的 14000 上限）：所有者说旋钮 0..10 里转到 3 才"刚好"，再往上像踩出了踏板范围，要把 3 当成 10。
   现在 wah 类型 1–8 的 Manual（单元偏移 8）发给 DSP 的值 = `(v*3+5)/10`（旋钮 16383 → 4915，即原来的 3.0）：`Kipr.h` 的 `IsSqueezedWahType` / `WahManualToDsp`，
-  用在 `Kipr.cpp` 的 `limitWahManual`（rig 流，包括 live 换音色）、`RackEngine::queueDsp`（面板 / 自动化 / Morph 的实时写入）、`tools/kipr2stream.py`。
+  用在 `Kipr.cpp` 的 `limitWahManual`（rig 流，包括 live 换音色）、`RackEngine::queueDsp`（面板 / 自动化 / Morph 的实时写入）、`tools/kipr2stream.py`（2026-12-24 起 8 个效果槽都做，以前漏了 MOD / DLY / REV；换效果类型后也按新类型重发）。
   模型、UI 显示、.kipr 文件、STORE 保留真实的 0..16383，只有送进 DSP 的值变了；`kWahManualMax` / `WAH_MANUAL_MAX` 删除。类型 9 / 10 / 12（Ring Mod、Freq Shifter、
   Formant Shift）不动：它们的 Manual 是以 8192 为中心的双极旋钮（固件 `WahSet2Set`，用 `FirmwareUi::selectedMatches` 查出）。类型 116（Pedal Booster）和踏板路径（CC 1 → DSP 参数 1）不动。
   **后果**：真机上存的 rig 里 Manual = 5.0 的 wah 现在听起来像原来的 1.5；这是所有者要求的取舍，不是固件行为。
@@ -1326,7 +1326,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 
 ## 2026-12-18 Rig Manager：效果分类改成固定表 / Option + 软旋钮 = 编辑 Morph 值（所有者要求）
 
-- **分类**（取代上面"按名字关键词归类"的猜测）：`FirmwareUi::typeFamily` 先查一张固定表（所有者从 iPad Rig Manager 抄来的列表：Wah / Distortion / Booster / Shaper / Equalizer / Compressor / Noise Gate / Chorus / Phaser / Flanger / Pitch Shifter / Delay / Pitch Delay / Reverb / Loop），
+- **分类**（**已被文末 2026-12-24 一节取代**：类别取固件自己的 `ClassicCategoryList`，和设备 TYPE 窗口的第一列相同；固定表和关键词都删了）（取代上面"按名字关键词归类"的猜测）：`FirmwareUi::typeFamily` 先查一张固定表（所有者从 iPad Rig Manager 抄来的列表：Wah / Distortion / Booster / Shaper / Equalizer / Compressor / Noise Gate / Chorus / Phaser / Flanger / Pitch Shifter / Delay / Pitch Delay / Reverb / Loop），
   按效果名（小写、去括号）整串匹配；表里没有的才回退到原来的 ColorSet / 关键词。名字取自固件 `typeName`，若固件里的拼写和列表不同（例如 "Noise Gate 2:1"）就匹配不上、落到回退。
 - **Option + 软旋钮 = Morph**：Rig Manager 模块页里，按住 Option（`mod.A`；2026-12-23 起 Cmd 也行，和手册一样；Windows 是 Alt 或 Ctrl）拖动或滚动旋钮改的是该参数的 Morph 值（`RackEngine::EditMorphTarget`）。
   ~~不会被 STORE 写进文件，不算 rig 修改、不进 UNDO~~（2026-12-23 起都算，见文末“Morph 值能保存”一节）。离散参数按档走。
@@ -1341,7 +1341,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 ## 2026-12-19 Amp / Cabinet 分开换（Rig Manager 的 Amplifier / Cabinet 页左上的列表图标，像 iPad 版）
 
 - **哪个 blob 是 amp、哪个是 cab**（用所有者的 364 个 rig 分组得出）：`0x11` + `0x21` 跟着 amp（同一个 amp 的 rig 共用，如 "Fan BM SF" 全系、"Mars Plex #1..3"）；`0x31` + `0x41` 跟着 cabinet（"TH - Mars ..."、"MeBo" 一组共用）。证据是哈希分组，没有在真机 / 固件里对过声音。
-- `RackEngine::ProfileChoices(cab)`：浏览文件夹里各 rig 的 amp / cab 名（`RigInfo::ampTag` / `cabTag`，取 `Stack/Amp/NameTag` / `Stack/Cabinet/NameTag`），每个名字一项（取第一个有它的 rig 的路径），按名字排序。`SwapProfile(path, cab)`：在已加载 rig 上用 `WriteKipr` 只替换那一半的 blob + `Stack/Amp/` 或 `Stack/Cabinet/` 开头的字符串（面板改动、字符串改动保留），再 `PreviewRig` 播放（不是文件 rig：STORE 只有 Store New Rig）。参数（Gain、Cab Shift 等）不换，仍是当前 rig 的。
+- `RackEngine::ProfileChoices(cab)`：浏览文件夹里各 rig 的 amp / cab 名（`RigInfo::ampTag` / `cabTag`，取 `Stack/Amp/NameTag` / `Stack/Cabinet/NameTag`），每个名字一项（取第一个有它的 rig 的路径），按名字排序。`SwapProfile(path, cab)`：在已加载 rig 上用 `WriteKipr` 只替换那一半的 blob + `Stack/Amp/` 或 `Stack/Cabinet/` 开头的字符串（面板改动、字符串改动保留），再 `PreviewRig` 播放（不是文件 rig：STORE 只有 Store New Rig）。参数（Gain、Cab Shift 等）不换，仍是当前 rig 的。（**2026-12-24 起**连设置和 Morph 值一起换，= 那个音色里 COPY、这里 PASTE；音色仍是原来的文件，算修改，能 UNDO 和 Replace。）
 - `RigManagerView`：Amplifier / Cabinet 页左上的列表图标（hit 18）弹出菜单（平铺，没分类），选中即换。
 - 检查：`RackEngine.cpp` `-fsyntax-only` 通过；harness（`Kipr.cpp`）在两个真实 rig 上换 cab 的 blob：解析回来 0x31/0x41 = 源 rig、0x11/0x21 与参数不变、文件大小不变。**没有**：`RigManagerView.cpp` 编译（无 iPlug2）、跑真实引擎听声音（无固件）、`rack_e2e`、点击菜单。未知：cab 的其它部分（如 IR 以外的参数）是否也随 profile 走；菜单项在几百个 rig 时很长（没分页）；每次换都走 Preview，会丢掉 "Store Rig"（覆盖原文件）。
 
@@ -1483,7 +1483,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - **按手册 14.2 改的**：(1) "Latched / Momentary"：效果键快按 = 锁定；按住 1 s 以上 = 松开时把这一按改过的都还原（`m_fxBtnAt` / `m_fxBtnWas`，换音色时清掉；底栏按住鼠标也一样）。顺带的好处：锁存式踏板没选 Latching 时，隔 1 s 以上踩第二下（0）就是关。
   (2) "Morphing"：音色的 Tempo 开着时 Rise / Fall 是音符值、跟着速度（`RiseFallListNote` 就是 `RiseFallListTime` 在 120 bpm 的值，67 = 2.0 s = 1/1），所以时间 × 120 / bpm。以前没读文件，永远是 2 s；所有者带 Morph 声音的 19 个音色里 18 个是 0 / 0，现在立即切换。
   (3) 页面条件 `Patch/Tempo Enabled` 现在按音色的 Tempo 开关求值（`PanelModel::ItemVisible`）：RIG 页的 Rise / Fall Time 显示秒或音符。Flanger / Phaser 页的 Rate 也用这个条件：Tempo 关着时从没有单位的数字变成时间（2.0 s）；Tremolo 两种显示一样。
-- **手册和插件不一样、这次没改的**：CC 33 / 34 / 35（Rotary / Infinity / Freeze）手册说任何值都切换，插件是 1–127 = 开、0 = 关；没有分配时的 Autoassign（按信号链从左到右把前四个效果给 I–IIII）、锁定模块时一起锁定它的效果键、
+- **手册和插件不一样、这次没改的**（其中 Autoassign、Rig Button Morph 选项、停用的槽 2026-12-24 做了，见文末）：CC 33 / 34 / 35（Rotary / Infinity / Freeze）手册说任何值都切换，插件是 1–127 = 开、0 = 关；没有分配时的 Autoassign（按信号链从左到右把前四个效果给 I–IIII）、锁定模块时一起锁定它的效果键、
   Rig Button Morph 选项、槽停用后 CC 50–54 不加载、Morph 声音打开时拧旋钮改的是 Morph 值：都没有（Morph 值本身 2026-12-23 起能 STORE）。手册还说不能发松开消息的踏板应当总是发 0（CC 30 只测速度、不开 Beat Scanner；CC 48 / 49 只走一步、不滚动），插件已经支持这样发。
   设备上分配的方法是按住效果键再按模块键；插件没做成踏板 + 面板按键，因为锁存式踏板（所有者的）发完 127 就一直算“按住”，之后按模块键会悄悄改分配。
 - **检查**：767 个音色（所有者 403 + 出厂，新旧 `Kipr.cpp`）：发给 DSP 的流（MK1 / MK2 / slim）相同，不改任何值时 `WriteKipr` 逐字节还原原文件；把文件里的单元去掉再让 `WriteKipr` 追加，3064 个事件都和设备自己写的逐字节相同。
@@ -1515,12 +1515,12 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   Range / Location（音量踏板）、Parallel Mix / Path、Tempo、Rise / Fall Time、Momentary、Spillover Off。9 个旋钮 + 7 个开关，两排，不用滚动。
 - **这一页带出来的旧问题，一起修了**（前两个在机架 LCD 的 RIG 页上也有）：
   (1) Rise / Fall Time 是 0..115 的序号（`Patch/MorphRampRise / Fall`，16656 / 16657），旋钮却按 14 位转，拧一点就从 2.0 s 变成 290 s，STORE 会写进音色。现在一档一档转、夹在范围里（`PanelModel::SemitoneFormat`）。
-  不能对所有“声明范围 < 128”的参数都这样做：`ModulationRate` 声明 0..127，音色里存的却是它的 128 倍（到 16256），那样会弄坏 Flanger / Phaser / Chorus 的 Rate。
+  不能对所有“声明范围 < 128”的参数都这样做：`ModulationRate` 声明 0..127，音色里存的却是它的 128 倍（到 16256），那样会弄坏 Flanger / Phaser / Chorus 的 Rate（2026-12-24 起按固件的 `shift` 处理，见文末）。
   (2) Tempo 能转到 20 bpm 以下直到 0：`TurnSoftKnob` 不再低于固件声明的最小值（1280 = 20 bpm）。
   (3) Option + 拖 Rise / Fall Time 会给它一个 Morph 值并发给 DSP，而 ≥ 16384 的号发出去会变成别的参数（16656 → 272）：`EditMorphTarget` 直接返回（现在由 `PanelModel::CanMorph` 判断）。
   (4) 右键 IN / Amp / Cabinet / OUT 会弹出选了没反应的效果菜单；右键已经打开的效果槽会关掉它的页面、不弹菜单（`chooseEffect`）。
   (5) 多选项的控件（固件的 `modeselection`：Location、Main Output、Imprint Select、Pedal Mode……）把当前值写在名字的位置，下面总是 "Off"（例如 "Input / Off"）；现在名字在上、当前值在下（`ModuleControl::value`）。
-- **没有作用、没改的**（机架 LCD 上也一样）：这一页的 Volume Pedal（真机的 Lock Volume Pedal）和 Lock Tempo 两个开关（`UI/LockState…`，插件里没有代码用它们）；这一页的锁图标和 ••• 的 Copy / Paste。
+- **没有作用、没改的**（机架 LCD 上也一样；**两个锁 2026-12-24 起有效，RIG 页也按设备分成 6 页，见文末**）：这一页的 Volume Pedal（真机的 Lock Volume Pedal）和 Lock Tempo 两个开关（`UI/LockState…`，插件里没有代码用它们）；这一页的锁图标和 ••• 的 Copy / Paste。
 - **检查**：和上一节同一种测试（真实引擎、14.2.2 固件、6505 #2、代替 iPlug2 的小桩；看过渲染图）：每个旋钮和开关只改自己的参数；Rig Volume 拖到 +12 dB / 0 dB / −∞ 时 220 Hz 正弦的输出是 −4.2 / −16.2 / −240 dBFS，宿主参数和 DSP 都收到；
   双击、滚轮、Option、Duplicate 写进文件；右键 11 种情况。改之前的代码同一个测试失败 12 项。另外量了声音：Panorama、Transpose、Parallel Path / Mix、Range 都有作用；
   DLY+REV R. 拉到 +100% 时干声的混响消失、延迟不变（TwoTap Delay + Easy Reverb：短音之后 0.15–0.5 s 的尾音 −57.9 → −102 dBFS），和手册一致。
@@ -1588,6 +1588,8 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 
 ## 2026-12-23 前面板对照手册（Main Manual 14.2 + Head / Rack Quick Start 2025；只检查，没有改代码；所有者：“เอาตัว rack เป็น reference นะ เช็คว่าหน้าเครื่องทำไรได้”）
 
+**这一节是改之前的状态**：下一节（2026-12-24）已经按它改了；还没做的在下一节末尾。
+
 - **做法**：`RackEngine` / `PanelModel` + 14.2.2 固件，每个键和旋钮在五个模式里各试一次；真实的 `RackPanel.cpp` 用代替 iPlug2 的小桩画在 CPU 上，并接收点击；有声音的项目用真实 DSP 量电平。页码是 Main Manual 的。
 - **现在是错的**：
   1. 主页软键 3 = Delete，确认框的 "Yes" 也在软键 3 上：双击就把正在用的音色移进 `Trash`（点击试过，文件数 4 → 3）。设备主页的软键 3 是空的，Delete 在 BROWSE 的列表窗口里（p. 23）。模式旋钮在 OFF 时屏幕是黑的，但所有键和灯照常，这个双击也一样有效。
@@ -1613,4 +1615,62 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   - 预设就在用户自己的 `F/factory.db` 里（`MiniSqlite` 已经能读）：表 `stomps` 461 个、`amps` 53、`cabs` 18、`stacks` 54、`outputs` 10；`data` 和音色一样是一串 SysEx 事件（func 3 = 字符串，func 2 = 参数块，func 4 = profile），名字的字符串号是 6400 / 1280 / 1536 / 577 / 16268。所以不用往仓库里放任何数据。
   - `RackHost` 只有 `ButtonPressed`，没有松开事件：所有“按住”的功能都要先加上它。鼠标不能同时按两个键，LOCK + 模块键要做成 LOCK 按下后等下一个键。
 - **没验证**：没在 Mac / 宿主 / 真机上看过；手册写的是现在的机型，旧款 Rack 的 EQ / STOMPS / EFFECTS 键只提到几句。
-- **等所有者决定先做哪个**（建议的顺序）：上面 6 个错 → BROWSE / TYPE 的列表和预设 → 短按 / 按住、QUICK、LOCK、<PAGE>、INPUT 锁定 → 其余的页面和灯。
+- 所有者的决定：全部做（“ลองทำให้เหมือนเครื่องจริงเลยดิ”），见下一节。
+
+## 2026-12-24 前面板按真机工作（所有者：“ลองทำให้เหมือนเครื่องจริงเลยดิ”）
+
+依据：Main Manual 14.2 + Quick Start 2025（下面的页码是 Main Manual 的）和上一节的清单；RIG / OUTPUT / SYSTEM 等页面的排法从用户自己的 `CPUV2/profiler.bin` 的页面构造函数读出。
+面板的**画面**仍是旧款 Rack（有 EQ / STOMPS / EFFECTS 键），改的是**功能**。
+
+- **按键**（`RackEngine::KeyDown / keyHeld / KeyUp`；`RackHost::ButtonReleased` 是新的）：
+  - 模块键短按 = 开 / 关，按住 500 ms = 打开页面（p. 32）；空的效果槽短按也打开页面（设备怎样没写，这样才能选效果）。INPUT / EQ / OUTPUT / RIG / SYSTEM 一按就打开。RIG 按住 2 s = 收藏（p. 353）；TAP 按住 = Beat Scanner
+    （独立 App 用软件 TAP，要按住 1 s）。`HandleButton(模块键)` 仍是立即打开 / 关闭：Rig Manager、`RmLink`、测试都走它，不要改。
+  - RIG 左 / 右 = 上 / 下一个音色，上 / 下 = 上 / 下一组的第一个（`groupOf`：按当前排序的首字母 / 作者 / 日期 / 箱头 / 增益）；PERFORM 里上 / 下 = 演出，左 / 右和 <PAGE> = 槽。
+  - **LOCK**（p. 38）是一种状态：按一下，再按模块键（STOMPS / STACK / EFFECTS = 整段，EQ = AMP）锁定 / 解锁，亮着的模块键 = 已锁；LOCK / EXIT 或锁不了东西的键结束它（设备上是按住，鼠标做不到）。Browser 和 PERFORM 各有一套（`m_lock[2]`）；
+    新设备在 Browser 里默认锁定 INPUT（取第一个音色的设置）。锁定的模块等于全局：之后拧的值也留着；AMP / CAB 的锁带 profile 和名字（`Part`、`applyLocks`）。OUTPUT 本来就是全局。
+  - **QUICK** = 一个功能（`quickKey`，SYSTEM 第 1 页 Quick Funct.，16357），默认 Pure Cabinet 开 / 关（p. 36、318）。TUNER / PROFILER / OFF 里没有意义的键不动作（`deadKey`）。PROFILER 里 ON/OFF = 参考箱头静音（`muteReference`，16069：0 = Send 静音、1 = 通，量过；其他任何键恢复，p. 381）。
+  - 主页右上角是设备的符号（p. 370）：`E` 已修改、`*` 收藏、`M` Morph、`#` Program Change、`o` Control Change（设备上是小旋钮）、`c` 跟随宿主速度。
+- **列表窗口**（`enum List`，`ListView`，`turnList / moveCursor / loadEntry`）：BROWSE 第一格只打开窗口，之后每格走一项，停 250 ms 加载（软键 4 的 Autoload / Auto Type 关掉就要按它才加载），音色和演出的列表 2.5 s 后自己关。
+  音色：8 行 + 作者 / 日期 / 箱头，软键 1 Views、2 Sorting、3 Delete（Yes = 软键 1、No = 软键 4，主页的软键 3 不再是删除）；主页上 TYPE = Views。PERFORM 里 BROWSE = 把音色放进当前槽（没 STORE 的修改），TYPE = 演出列表。
+  效果槽：三列 = 类别（固件的 `ClassicCategoryList`，Rig Manager 的右键菜单现在也用它）/ 类型 / 预设；TYPE 只换类型、参数不变（p. 37），BROWSE 走预设。AMP / CAB：预设，或 From Rigs = 从别的音色取。在一个窗口里试的都算一步 UNDO。
+  **预设**来自用户自己的 `F/factory.db`（效果 461、箱头 53、箱体 18）；自己存的在 `<音色文件夹>/Presets/{Effects,Amplifiers,Cabinets}`，是只带那个模块的 .kipr。
+- **STORE**（`enum Dlg`）：打开着模块时先问存什么（预设 / 整个音色）；音色 = Replace / Store As / Rename / Perf Slot；PERFORM = Replace / Other Slot / Export Rig；名字在 LCD 上的输入框里打（`TextWanted / TextEntered`）。
+- **PERFORM**：在一个槽里改的东西留到换演出为止（p. 328，`m_unsaved`、`RigState`），用 MIDI 加载的槽是存着的那份（p. 329）。Edit（名字、作者、注释、槽名、Use Rig Name、Move Slot）、Arrange（移动、COPY / PASTE）、Slot Enabled（关掉的槽 CC 50–54 和 Program Change 都不加载，
+  `PerfBank::SlotsOn`；2–5 全关的旧文件里，有音色的槽算开着，因为以前这里存进槽时没有打开它）。Perf.Load（100900）：CC 48 / 49 = 等着选槽 / 保持槽号 / 槽 1。
+- **COPY / PASTE** 带 Morph 值，AMP / CAB 带 profile 和名字，整个音色 = 整个文件。Rig Manager 的 Amp / Cabinet 菜单（`SwapProfile`）现在也连设置一起换。旧格式 profile（0x10 / 0x20）的音色不能只换一半，会说明。
+- **页面**（`FirmwareUi::addPanelViews`，`ViewItem::place` = 第几页第几个键 / 旋钮，`@名字` = 不是参数的键，由 `softAction / keyLook` 处理）：RIG 6 页（Details、Tempo、Volume Pedal、Parallel Path、Morph、Effect Buttons；软键打开 Rig Tags 和 Snapshots），INPUT 1 页，
+  OUTPUT 8 页，SYSTEM 5 页 + 我们自己的 More（Cabinet Blend、Delay Mix、Reverb Mix，设备上没有）。Browser PrgChg 页写 `MIDI Assignments.txt`。Lock Tempo / Lock Volume Pedal 有效了。
+  Rig Manager 的模块页仍是一页全部显示：`ModuleControl::index`（不是列表里的位置）/ 4 = 页，% 4 = 第几个旋钮。
+- **MASTER VOLUME**：0–10，不是 dB（p. 35）；动所有连着的输出音量（p. 131，OUTPUT 第 2、6 页的 Link 键，100501–100505，默认全连）。DSP 开机时的值是 14100，面板从那里开始，第一次一碰不再掉 8.7 dB。**不要单独发 8192。**
+- **灯和调音器用 DSP 自己的报告**（`updateLights`）：15950–15952 调音器三个灯、15953 偏差、16084 音名、15954 / 15955 INPUT 绿 / 红、15956 / 15957 OUTPUT；输入超过满刻度时 INPUT 红 200 ms。自己做的 YIN 检测和自己定的阈值都删了。调音器默认降号，软键 3 = 升号（p. 74）。
+  CC 7 = 0 打开调音器、离开 0 关掉（“Tuner@Volume 0”，默认开，p. 75）。
+- **工程和独立 App 记住设备的设置**：`RackEngine::Session()`（文本：设备设置、两套锁连同 profile、窗口和调音器的软键、PERFORM 的位置）。工程状态版本 **5**（在修改之后多一个字符串，旧版本照样能读）；独立 App 没有工程，写在 config.json 旁边的 `session.txt`（换音色和退出时）。
+  `Configure(s, &session)` 才会换掉它们；空字符串 = 新设备。
+- **跟宿主速度时按 TAP 不再关掉 Tempo Sync**（2026-12-15 就该删的那段）。拧 Tempo 旋钮和 TAP 一样会打开音色的 Tempo（p. 82）。
+
+**声音方面的错**（都是用真实 DSP 量的，14.2.2；所有者手上的版本都有）：
+- **换音色时一个音频块静音**：`ChangeRig` 重建 `m_stream` 的约 2 ms 里，`BeginBlock` 看到它是空的就返回静音（2026-11-20 起；256 帧的块 60 次里 8 次，块越小越多）。现在只在引擎还没启动时才看它：64 / 128 / 256 帧各 60 次都没有静音块。
+  以前的测试只有一个线程，测不出来；是 ThreadSanitizer 报的。
+- **换效果要一次发完**：类型和它的参数逐个发，DSP 会一直停在错的状态（Compressor “Hard” −52.4 而不是 −38.5 dBFS，到重新加载为止），还有空档和爆音。现在一次修改（类型，或同一模块三个以上的值：`isOneChange`）放在 `16000 = 1` … `16000 = 0` 之间，和加载音色一样；461 个预设与“存好再加载”的声音一致
+  （20 个相差较大的都是自己会动的效果或包络哇音）。单个旋钮不能这样发：空的或只有一个值的帧会掉 3–4 dB 几毫秒。
+- **速度同步的效果不跟速度**：`Patch/TempoEnable`（514）= 0 时 DSP 固定按 120 bpm，不看 512；多数音色是关着的。设备收到 MIDI clock 时照样跟，所以跟宿主时另外发 514 = 1（面板仍显示音色自己的开关），宿主不给速度了再发回去。
+  音色流的结尾以前固定发 `512 = 7680`，所以独立 App 里所有音色都按 120 bpm：现在发音色自己的速度（C++ 和 Python 一起改；766 个音色 × MK1 / MK2 / slim 两边逐字节相同，速度是 120 的 586 个不变）。
+- **Rate 存成 128 倍**：`ProfMIDI.xml` 里 `ModulationRate` 有 `shift="7"`。以前新选的调制效果 Rate 写成 64（最慢），应该是 8192；现在 `ParamFormat::shift` 处理默认值、步进和显示，同步时显示音符（“1/4”），不同步时显示 Hz。
+- **少的旋钮和开关**（从 profiler.bin 读）：Tremolo / Flanger / Phaser 的 To Tempo、Flanger / Phaser Oneway 的 Rate（6473）、Studio EQ 的 Steep Low / High、Acoustic Simulator 的 Mix / Volume 等，在 `addStompViews()`。
+- **哇音的 Manual / Range 缩放**：MOD / DLY / REV 槽里的哇音和换类型之后也做了。
+
+**检查**：
+- `rack_e2e`：加了 14 条；拆成三个进程同时跑，合计 298 通过 / 8 失败（开头几条两个进程都跑，其中一条失败因此算了两次），失败的 7 项和改前一样（合成输入，和 Linux 的文件时间）；故意弄坏 12 处代码，新的检查都能发现。带新检查的整个测试没有在一个进程里跑过。
+- 整个插件（`KernAmp.cpp`）在 Linux 上编译并运行，没有窗口：按键、宿主参数、宿主速度、MIDI、工程存 / 开（再存一次字节相同、声音相同）、版本 4 / 3 / 2 / 1 / 无版本和截断的旧工程、什么都没导入、独立 App 的 `session.txt`（包括坏文件）：都通过。
+  音频线程旁边随机按键 / 旋钮 / MIDI / 存取工程 / 停用再激活，插件和独立 App 共 9 次、约 6 分钟：没有崩溃、NaN 或卡住；ThreadSanitizer 下只剩测试程序自己的两处。
+- 界面（代替 iPlug2 的小桩）：Rig Manager 的旧测试 384 项全过，所有页面的旋钮和键逐个试过。`rm_net_test` 仍是 Linux 上那 4 项。面板和 `KernAmp.cpp` 用 clang + libc++（macOS 的标准库）`-fsyntax-only` 没有错误。
+- 400 个音色时界面线程的时间（这台机器）：BROWSE 每格 0.03 ms、第一次打开列表 28 ms、换音色 2 ms。
+
+**怎么在 Linux 上做这些**（给以后的代理）：
+- 编译 `KernAmp.cpp`：在 `vst/iPlug2` 的副本里加一个自己的 API 类（继承 `IPlugAPIBase` + `IPlugProcessor`），`Timer::Create` 和 `MakeGraphics` 返回空，GL 类型自己 typedef，`IGraphicsLinux.h` 换成 `IGraphics_select.h`；`-fno-access-control -U_FORTIFY_SOURCE`，链接时 `--unresolved-symbols=ignore-all`。
+  VST3 版把 `VST3_API` 换成自己的宏，独立版用 `-DAPP_API`。然后像宿主一样调 `ProcessBlock` / `OnIdle` / `SerializeState`。**两个线程一起跑**（音频线程按实时节奏），单线程发现不了上面的静音块。
+- macOS 的标准库：`apt-get update && apt-get install libc++-18-dev libc++abi-18-dev`，`clang++ -stdlib=libc++ -std=c++17 -fsyntax-only`。先在这里查，省一次 Mac 构建。
+
+**和设备仍然不同的**：Auto Type 默认开（固件默认关）；延迟 / 混响 / 移调 / EQ 页的旋钮顺序是更新包里的，不是屏幕上的；插件只有 Main 输出听得到，INPUT 的 Source 选 Front Input 以外没有声音；LOCK 不会一起锁效果键；Morph 打开时拧旋钮改的仍是音色自己的值。
+**没做**：演出自己的速度、每个槽的 MIDI 设置、Key / Tonality、Signal LEDs Blue、Auto Favorite、Fixed FX、Rename Device / 机主名、My Rigs / Last Imported、External Storage、Liquid Profile 的 Amp Model / Restore，以及插件里没有意义的（耳机、USB、功放、网络、亮度）。
+**没验证**：真实的 Mac 窗口（按住鼠标、LCD 上的输入框）、DAW、真实踏板、真机对照、Windows；界面测试脚本 `tests/uitest`（加了 `down` / `up` 命令）没在 Mac 上跑过。
