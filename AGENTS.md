@@ -1758,4 +1758,6 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   - 面板（真实 `RackPanel` + 引擎）和 Rig Manager（代替 iPlug2 的小桩）的所有旧测试在最后的代码上重跑，全过（约 270 + 1150 项；几条旧检查按新功能改了：IN / OUT 现在有菜单，Amp 页多了旋钮）。
   - 整个插件（没有窗口）：宿主参数、速度、MIDI、工程存 / 开、旧版本工程；所有者的 396 个音色在音频线程运行时挨个加载，没有静音块；六次随机操作（VST3 / 独立 App 各三次，45 s）没有崩溃 / NaN；ThreadSanitizer 只剩测试程序自己的两处。
   - 759 个音色：不改任何值时文件逐字节相同，2277 个流 C++ = Python。
+  - AddressSanitizer / UBSan：整个插件（没有窗口，包括三次随机操作）、Rig Manager 的 6 个测试和面板的 7 个测试都没有错误。上一版存的工程（换了 amp、锁、两个改过的演出槽）在这一版里打开，值和声音相同。
+  - macOS 构建通过（run 51641743364，`e118943`，全部代码；第二次才等到 Mac）：引擎单元测试（arm64 和 Rosetta）、`exchange_test`（6 项）和 auval 也都通过。
 - **这一轮没验证的**：真实的 Mac 窗口（菜单、保存对话框、LCD 上的输入框）、DAW、发给真实设备的 MIDI、真实踏板、真机对照、Windows。
