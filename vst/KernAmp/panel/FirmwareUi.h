@@ -29,7 +29,7 @@ struct ViewItem {
   std::string kind;     // "knob" | "togglebutton" | "modeselection" | ...; "action": a key that is no parameter, named by `param`
   std::string param;    // parameter path, e.g. "Stack/Amp/Definition" (stomp pages use "Stomp 1")
   std::string text;     // label shown on the LCD
-  std::string visible;  // visibility expression (not evaluated yet; kept for later)
+  std::string visible;  // when it is there (PanelModel::ItemVisible): a condition, "!" in front = not, "&" between = both
   int block = -1;       // index of the enclosing <block>, -1 if none
   int place = 0;        // in a view with `pages`: page * 8 + 0..3 the soft key, 4..7 the soft knob
 };
@@ -37,7 +37,7 @@ struct ViewItem {
 struct View {
   std::string id;
   std::vector<ViewItem> items;
-  std::vector<std::string> pages;   // the titles of its pages (addPanelViews); empty: every four items make one
+  std::vector<std::string> pages;   // the titles of its pages (addPanelViews, addLcdViews: none); empty: every four items make one
 };
 
 // The pedals as soft knobs: System/MIDI/Controller001, 004, 007 and 011 have no number in ProfMIDI.xml. Here it is this + 1, 4, 7,
@@ -76,6 +76,11 @@ class FirmwareUi {
   // Evaluates the firmware's "<name> Selected" expression for a slot holding `typeId`:
   // 1 / 0, or -1 if there is no such (type-based) expression.
   int selectedMatches(const std::string& name, int typeId) const;
+  // The same for "<name> Enabled" ("Infinity Enabled"): the slot's parameter it reads and the value it wants (-1: any but 0), or null.
+  const std::pair<std::string, int>* enabledRule(const std::string& name) const {
+    const auto it = m_enabledExpr.find(name);
+    return it == m_enabledExpr.end() ? nullptr : &it->second;
+  }
 
   // ---- parameters (ProfMIDI) ----
   int nrpnFor(const std::string& path) const;          // -1 if unknown
@@ -129,6 +134,7 @@ class FirmwareUi {
   bool loadViews(const std::string& path, std::string& err);
   void addPanelViews();   // the RIG, INPUT, OUTPUT and SYSTEM pages
   void addStompViews();   // stomp pages the update file's ProfilerViews.xml lacks (see FirmwareUi.cpp)
+  void addLcdViews();     // the effects' pages as they are on the device's screen
   bool loadProfMidi(const std::string& path, std::string& err);
   bool loadDeviceTexts(const std::string& path, std::string& err);
   bool loadStomps(const std::string& path, std::string& err);
@@ -177,6 +183,7 @@ class FirmwareUi {
   uint32_t colorOf(const std::vector<uint32_t>& table, int typeId) const;   // also ids past the table (see the .cpp)
   std::map<std::string, uint32_t> m_consts;
   std::map<std::string, SelectExpr> m_selectExpr;   // key: name with spaces removed
+  std::map<std::string, std::pair<std::string, int>> m_enabledExpr;
 };
 
 }  // namespace kernamp

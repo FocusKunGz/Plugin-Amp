@@ -430,6 +430,12 @@ int main(int argc, char** argv) {
   check(e.Firmware().armTablesLoaded(), "ARM value tables loaded", e.Firmware().armTablesNote());
   check(R.render(2), "engine warms (offline) and renders");
   check(e.GetStatus() == RackEngine::kReady, "status ready");
+  if (e.Model().Value(1299) > 0) {   // a Liquid Profile: the DSP works out the amp's gain from the rig's Generic Gain and Gain Pot Reference as the device did when it was stored
+    const int stored = e.Model().LoadedValue(1300);
+    R.render(0.5);
+    check(std::abs(e.Model().Value(1300) - stored) < 200, "Liquid Profile: the DSP has the rig's Gain Pot Reference",
+          "gain " + std::to_string(stored) + ", the DSP's " + std::to_string(e.Model().Value(1300)));
+  }
   R.render(2);
   R.render(1);
   R.render(1);
@@ -2344,17 +2350,29 @@ int main(int argc, char** argv) {
         // Value lists whose declared range counts the entries: set to the entries' own values
         const int interval = fw2.nrpnFor("Effects/StompEffects/Stomp 1/Voice1Interval"), speed = fw2.nrpnFor("Effects/StompEffects/Stomp 1/ModulationSpeedSwitch");
         if (e.Model().OpenModule() != Module::StompA) e.HandleButton(RackButton::StompA);
-        e.Model().SetType(131);   // Harmonic Pitch, its first switch is Interval 1
+        e.Model().SetType(131);   // Harmonic Pitch, its first knob is Interval 1
         const int unison = e.Model().Value(interval);
-        e.HandleButton(RackButton::Soft1);
+        e.HandleKnob(RackKnob::Soft1, 1.1 / 53);
         const int second = e.Model().Value(interval);
         e.Model().SetType(69);    // Rotary Speaker
         e.HandleMidiCC(33, 1);
         const int fast = e.Model().Value(speed);
         e.HandleMidiCC(33, 0);
         check(unison == 64 && second == 65 && fast == 16383 && e.Model().Value(speed) == 0,
-              "a new harmony effect starts in unison (64), its switch goes on to the 2nd (65); CC 33: Rotary Fast is 16383",
+              "a new harmony effect starts in unison (64), a step of its knob is the 2nd (65); CC 33: Rotary Fast is 16383",
               std::to_string(unison) + " " + std::to_string(second) + " " + std::to_string(fast));
+        auto page = [&](const char* view, const std::vector<std::string>& want) {   // the knobs of the effect's first page
+          int t = 1;
+          while (t < 256 && fw2.viewForType(t) != view) ++t;
+          e.Model().SetType(t);
+          for (int k = 0; k < 4; ++k)
+            if (e.Model().SoftKnobNrpn(k) != (want[(size_t)k].empty() ? -1 : fw2.nrpnFor("Effects/StompEffects/Stomp 1/" + want[(size_t)k]))) return false;
+          return true;
+        };
+        check(page("stomp_CompressorSet", {"CompressorDrive", "CompressorAttack", "CompressorSquash", ""}) &&
+              page("stomp_DoubleTracker", {"ModulationDepth", "", "FlutterIntensity_cent", "Volume"}) &&
+              page("stomp_EasyReverb", {"DelayMix", "DecayTime", "FlutterIntensity", ""}),
+              "the display has an effect's knobs where the device has them, and no Stereo in the mono slots", e.Model().State().lcd.title);
       }
     }
     // The front panel as on the device (Main Manual 14.2; 2026-12-23): clicks and held keys, the INPUT lock, presets, a performance's

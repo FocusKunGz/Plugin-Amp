@@ -59,20 +59,15 @@ Msg encSingle(int id, int value, int slot = 0, int func = 0x0B) {
           (uint8_t)((value >> 7) & 0x7F), (uint8_t)(value & 0x7F), 0xF7};
 }
 
-// kipr2stream.py: _apply_amp_copy_rules
+// kipr2stream.py: _apply_amp_copy_rules. Only what the file does not have: rigs store 17, 22 or 24 of these values. Until 2026-12-24
+// the rules also replaced the ones it has, so a Liquid Profile played without its Gain Pot Reference and BrightCap Intensity.
 std::vector<int> ampCopyRules(const std::vector<int>& vals, int target) {
-  if ((int)vals.size() >= target) return std::vector<int>(vals.begin(), vals.begin() + target);
   std::vector<int> out(vals);
   out.resize((size_t)target, 0);
-  if (target > 23) {
-    out[17] = vals.size() > 0 ? vals[0] : 1;      // AmpModelOriginal = Type
-    out[18] = 0;
-    out[19] = 0;
-    out[20] = vals.size() > 4 ? vals[4] : 8192;   // AmpModelGain = Gain
-    out[21] = 16383;                              // BrightCabIntensity
-    out[22] = 0;
-    out[23] = 0;
-  }
+  auto missing = [&](size_t i, int v) { if (i >= vals.size() && i < out.size()) out[i] = v; };
+  missing(17, vals.size() > 0 ? vals[0] : 1);      // AmpModelOriginal = Type
+  missing(20, vals.size() > 4 ? vals[4] : 8192);   // AmpModelGain = Gain
+  missing(21, 16383);                              // BrightCabIntensity
   return out;
 }
 

@@ -89,21 +89,12 @@ def _apply_amp_copy_rules(vals, target_size):
       [21] BrightCabIntensity        = 16383  (max)
       [22] AmpPostProfileFreqOrig    = 0
       [23] AmpPostProfileQFactOrig   = 0
+    Only for those the file does not have (it stores 17, 22 or 24 values): until
+    2026-12-24 they also replaced the ones it has, so a Liquid Profile played
+    without its Gain Pot Reference and BrightCap Intensity.
     """
-    if len(vals) >= target_size:
-        return vals[:target_size]
-    out = list(vals)
-    while len(out) < target_size:
-        out.append(0)
-    # Apply copy rules
-    out[17] = vals[0] if len(vals) > 0 else 1     # AmpModelOriginal = Type
-    out[18] = 0                                     # AmpModelGainOriginal
-    out[19] = 0                                     # AmpModelGainReference
-    out[20] = vals[4] if len(vals) > 4 else 8192   # AmpModelGain = Gain
-    out[21] = 16383                                 # BrightCabIntensity
-    out[22] = 0                                     # AmpPostProfileFreqOriginal
-    out[23] = 0                                     # AmpPostProfileQFactOriginal
-    return out
+    rules = {17: vals[0] if len(vals) > 0 else 1, 20: vals[4] if len(vals) > 4 else 8192, 21: 16383}
+    return (vals + [rules.get(i, 0) for i in range(len(vals), target_size)])[:target_size]
 
 
 # Per-parameter default values, keyed by parameter NAME from ProfMIDI.xml.

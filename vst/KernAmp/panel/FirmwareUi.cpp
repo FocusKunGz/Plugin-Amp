@@ -148,6 +148,7 @@ bool FirmwareUi::load(const std::string& dirIn, std::string& err) {
   resolveFormats();
   addPanelViews();
   addStompViews();
+  addLcdViews();
   {   // Versions.xml: constant nodes [2, name, value]
     CborDoc vd;
     std::string e2;
@@ -373,6 +374,19 @@ void FirmwareUi::addStompViews() {
   if (m_viewIndex.count("stomp_DistortionSet2"))
     for (ViewItem& it : m_views[m_viewIndex["stomp_DistortionSet2"]].items)   // the file's switch has no name: a choice of two
       if (it.param == ns + "FullOCSwitchLPHP") { it.kind = "modeselection"; it.text = "HP / LP"; }
+  // Slips of the file (2026-12-24): Compressor56 is no rule, the device's page asks for the Compressor Sidechain (51); the second
+  // time of the Loop Pitch Delay is a ratio like the Two Tap Delay's (measured: DelayTime2 does nothing there); the Echo
+  // Reverb's Predelay goes up to 2000 ms (manual, and measured), not 320; the Graphic Equalizer's bands are an octave apart
+  // from 63 Hz to 8 kHz (manual, and measured), not 80 Hz to 10 kHz as in the parameters' names.
+  static const char* const kBands[8][2] = {{"EqHz80", "63 Hz"}, {"EqHz160", "125 Hz"}, {"EqHz320", "250 Hz"}, {"EqHz640", "500 Hz"},
+                                           {"EqHz1250", "1 kHz"}, {"EqHz2500", "2 kHz"}, {"EqHz5000", "4 kHz"}, {"EqHz10000", "8 kHz"}};
+  for (View& v : m_views)
+    for (ViewItem& it : v.items) {
+      for (const auto& b : kBands) if (it.param == ns + b[0]) it.text = b[1];
+      if (v.id == "stomp_CompressorSet" && it.visible.find("Compressor56") != std::string::npos) it.visible.replace(it.visible.find("Compressor56"), 12, "Compressor51");
+      if (v.id == "stomp_LoopPitchDelay" && it.param == ns + "DelayTime2") { it.param = ns + "DelayRatio2"; it.text = "Delay 2 Ratio"; }
+      if (v.id == "stomp_EchoReverb" && it.param == ns + "Predelay") it.param = ns + "DelayTime2";
+    }
   // The one-way Flanger and Phaser have a Rate of their own, up or down (the file shows ModulationRateBipolar, which does
   // nothing, or the Rate of the others), and no tempo. viewForType takes these before the page of the whole family.
   add("stomp_FlangerOneway", {
@@ -448,6 +462,170 @@ void FirmwareUi::addStompViews() {
   });
 }
 
+// Where the device's screen has the effects' knobs and keys. The pages of the update file are the Rig Manager's: one list per
+// effect, in another order, and that is how the Rig Manager here shows them. These, "LCD <page id>", are for the display
+// (PanelModel::CollectPage). Read from the page builders of the ARM program (CPUV2/profiler.bin, OS 14.2.2, 2026-12-24) like
+// addPanelViews: only parameter names and places, the labels come from the file's pages.
+// '|' = next page; "<digit><parameter>": soft key 0..3 or soft knob 4..7. In front of the digit: m = only in the mono slots A-D,
+// s = only in the stereo slots. "{X}", "{!X}": only for the effects of the firmware's rule "X Selected" (or "X Enabled").
+// "=label": where the file has none or one that says too little. "*" ends keys that are on every page.
+void FirmwareUi::addLcdViews() {
+  const std::string pos = "0DelayMixPrePost=Mix:,", duck = "|0DuckingPrePost=Ducking:,4Ducking",
+      twoTap = pos + "1ToTempo=To Tempo,2Freeze,3Infinity,4DelayMix,5DelayTime1,5DelayNoteValue1,6DelayRatio2,6DelayNoteValue2,7Feedback,7InfinityFeedback",
+      cuts = "|1DelayFilterIntensitySwitch=Cut More,4DelayLowCut,5DelayHighCut,6ReverseMix,s7DelayStereoSpread",
+      tape = "|4DelayModulation,5FlutterIntensity,6FlutterShape,7Grit", swell = "|4Swell,5Smear,6DelayChorus",
+      tapEnd = cuts + tape + swell + duck,
+      quad = pos + "1Freeze,4DelayMix,5Feedback,6DelayLowCut,7DelayHighCut|0ToTempo=To Tempo,4DelayRatio4,4DelayNoteValue4,5DelayRatio3,5DelayNoteValue3,"
+                   "6DelayRatio2,6DelayNoteValue2,7DelayTime1,7DelayNoteValue1",
+      volPan = "|4DelayVolume4,5DelayVolume3,6DelayVolume2,7DelayVolume1|4DelayPanorama4,5DelayPanorama3,6DelayPanorama2,7DelayPanorama1",
+      voices = "|0SmoothChords=Smooth Chords,1PureTuning,3FreezeFormants=Formant Shift,4Voice4Pitch,5Voice3Pitch,6Voice2Pitch,7Voice1Pitch",
+      intervals = "|0SmoothChords=Smooth Chords,1PureTuning,3FreezeFormants=Formant Shift,4Voice4Interval,5Voice3Interval,6Voice2Interval,7Voice1Interval",
+      formant = "|3FreezeFormants=Formant Shift,s4DelayStereoSpread,5DelayModulation,6Detune_cent,7FormantOffset",
+      formantKey = "|3FreezeFormants=Formant Shift,s4DelayStereoSpread,5DelayModulation,6Key,7FormantOffset",
+      quadEnd = "|2DuckingPrePost=Ducking:,4FlutterIntensity,5FlutterShape,6Ducking",
+      dual = pos + "1ToTempo=To Tempo,4DelayMix,5DelayTime1,5DelayNoteValue1,6DelayTime2,6DelayNoteValue2,7VoiceMix",
+      dual2 = dual + "|1FeedbackSyncSwitch=Feedback Sync,2Freeze,3DelayFilterIntensitySwitch=Cut More,4Feedback,5Feedback2,6DelayLowCut,7DelayHighCut",
+      dual3 = "|4ReverseMix,s5DelayStereoSpread,6DelayChorus,7PedalTouchBoost",
+      dual4 = "|2DuckingPrePost=Ducking:,4Swell,5Smear,6Ducking",
+      dualEnd = dual3 + "|4DelayModulation,5FlutterIntensity,6FlutterShape" + dual4,
+      epic = pos + "2Freeze,4DelayMix,5ReverbAttack,6DecayTimeSlow,7DelayModulation",
+      epicEnd = "|3DuckingPrePost=Ducking:,4Swell,s5DelayStereoSpread,7Ducking",
+      peaks = "|4DistortionDrive,5ModulationFeedback,6ModulationManualBipolar,7ModulationSpread",
+      decays = "|4ReverbLowDecay,5ReverbHighDecay,6ReverbHighCut",
+      eqEnd = "|4LowCut,5HighCut,7Volume|4Mix,5Ducking",
+      rate = "0ToTempo=To Tempo,4ModulationRateTremoloAsNotation,4ModulationRateTremoloAsTime,",
+      rate2 = "0ToTempo=To Tempo,4ModulationRateFlangerPhaserAsNotation,4ModulationRateFlangerPhaserAsTime,",
+      flange = "|m4Mix,m5Ducking,s4StereoSpread,s5Mix,s6Ducking,7Volume",
+      phase = "|4ModulationFeedback,5ModulationSpread,6ModulationStages,s7StereoSpread|4Mix,5Ducking,7Volume",
+      mixes = "|4VoiceMix,5Mix2,m6Ducking,m7Volume,s6DelayStereoSpread|s4Ducking,s7Volume",
+      pedal = "3System/MIDI/PitchPedal_to_Wah=WahPedal >Pitch";
+  const std::pair<const char*, std::string> table[] = {
+      {"DistortionSet1", "4DistortionDrive,5CompressorDrive{DistortionRecti},6Ducking{DistortionRecti},6Mix{DistortionSetWithMix},7Volume"},
+      {"DistortionSet2", "0FullOCSwitchLPHP{Full OC},4DistortionDrive,5DistortionTone,m6Volume,m7Mix{DistortionSetWithMix},s6Mix{DistortionSetWithMix},s7Volume"},
+      {"MetalDS", "4DistortionDrive,6Mix,7Volume|4ParametricEqLowGain,5ParametricEqPeakGain,6ParametricEqPeakFreq,7ParametricEqHighGain"},
+      {"KemperFuzz", "4DistortionDrive,5Volume,6TransistorShape,7ModulationDepth|4CompressorAttack,5ModulationLowCut,6CompressorDrive,7Mix"},
+      {"KemperDrive", "4DistortionDrive,5DistortionTone,6Volume|4ModulationFb10,5ModulationLowCut,7Mix"},
+      {"BoosterWithToneVolumeSet", "4DistortionTone,5Mix,6Ducking,7Volume"},
+      {"BoosterWithVolumeSet", "7Volume"},
+      {"BoosterWithRangeVolumeSet", "4PedalRange,7Volume"},
+      {"EqParametric", "4EqHz80,5EqHz160,6EqHz320,7EqHz640|4EqHz1250,5EqHz2500,6EqHz5000,7EqHz10000" + eqEnd},
+      {"EqStudio", "1ToTempo,3DelayFilterIntensitySwitch,4ParametricEqLowGain,5ParametricEqLowFreq,6ParametricEqHighGain,7ParametricEqHighFreq"
+                   "|4ParametricEqPeakGain,5ParametricEqPeakFreq,6ParametricEqPeakQFactor|4ParametricEqPeakGain2,5ParametricEqPeakFreq2,"
+                   "6ParametricEqPeakQFactor2" + eqEnd},
+      {"EqMetal", "4ParametricEqLowGain,5ParametricEqPeakGain,6ParametricEqPeakFreq,7ParametricEqHighGain" + eqEnd},
+      {"AcousticSimulator", "4Brilliance,5AccSimBass,6AccSimMid,7AccSimTreb|4Mix,5Volume"},
+      {"Widener", "4ModulationDepth{!DelayWidener},4ModulationDepth_Intensity{DelayWidener},5ModulationRate{EqWidener},6Ducking{EqWidener}"},
+      {"DoubleTracker", "4ModulationDepth,s5DelayStereoSpread,6FlutterIntensity_cent,7Volume"},
+      {"CompressorSet", "4CompressorDrive,5CompressorAttack{!Compressor51}=Attack,5CompressorAttack{Compressor51}=Release,6CompressorSquash{!Compressor51}|4Mix,5Volume"},
+      {"AutoSwell", "4ModulationRate,5CompressorDrive"},
+      {"WahSet", "4Pitch{!WahSet2Set},4PitchBipolar{WahSet2Set},5Peak{!WahSet2Set},6PedalRange,7PeakRange{!WahSet2Set},7Voice2Pitch{WahFormatShifter}"
+                 "|4PedalMode,s5StereoSpread{!WahPlusSet},6Mix{!WahPlusSet},7Ducking{!WahPlusSet},m6ModulationSpread{WahPlusSet},"
+                 "m7ModulationStages{WahPlusSet},s5ModulationSpread{WahPlusSet},s6ModulationStages{WahPlusSet},s7StereoSpread{WahPlusSet}"
+                 "|4PedalMode{WahPlusSet},6Mix{WahPlusSet},7Ducking{WahPlusSet}"
+                 "|4PedalTouchAttack{PedalMode Touch},5PedalTouchRelease{PedalMode Touch},7PedalTouchBoost{PedalMode Touch}|4Volume"},
+      {"VintageChorus", "4ModulationRate,5ModulationDepth,6ModulationCrossover,7Mix|4Ducking,s6StereoSpread,7Volume"},
+      {"HyperChorus", "4ModulationDepth,5ModulationAmount,6ModulationCrossover,7Mix|5Ducking,s6StereoSpread,7Volume"},
+      {"AirChorus", "4ModulationDepth,5ModulationCrossover|m4Volume,s4StereoSpread,s7Volume"},
+      {"Vibrato", "4ModulationRate,5ModulationDepth_DetuneUni,6ModulationCrossover|4Ducking,7Volume"},
+      {"RotarySpeaker", "0ModulationSpeedSwitch,4ModulationDistance,m7ModulationLowHighBalance,s6ModulationLowHighBalance,s7StereoSpread|4Mix,5Ducking,7Volume"},
+      {"MicroPitch", "4ModulationDepth_DetuneUni,5ModulationCrossover,6Mix,7Ducking|m4Volume,s4StereoSpread,s7Volume"},
+      {"Tremolo", rate + "5ModulationDepth,6Ducking,7Volume"},
+      {"TrSlicer", rate + "5ModulationManual,6ModulationEdge,7Mix|5Ducking,7Volume"},
+      {"TrPanner", rate + "5ModulationManual,6ModulationEdge,s7StereoSpread|4Mix,5Ducking,7Volume"},
+      {"ModulationFlangerSet", rate2 + "5ModulationDepth,6ModulationManual,7ModulationFeedback" + flange},
+      {"FlangerOneway", "4DelayRatio2_Rate,5ModulationDepth,6ModulationManualBipolar,7ModulationFeedback" + flange},
+      {"ModulationPhaserSet", rate2 + "5ModulationDepth,6ModulationManual" + phase},
+      {"PhaserOneway", "4DelayRatio2_Rate,5ModulationDepth,6ModulationManualBipolar" + phase},
+      {"LoopSet", "0DelayMixPrePost{!Loop Distortion}=Mix:,4Mix{!Loop Distortion},5Ducking{!Loop Distortion},7Volume"},
+      {"Transpose", "0SmoothChords=Smooth Chords,4Voice1Pitch"},
+      {"PedalPitch", "0FreezeFormants=Freeze Formants,1SmoothChords=Smooth Chords,2PureTuning," + pedal + "*4Voice2Pitch,5Voice1Pitch,7Mix|4Ducking,7Volume"},
+      {"PedalVinylStop", "0FreezeFormants=Freeze Formants," + pedal + ",4Mix,7Volume"},
+      {"ChromaticPitch", "0SmoothChords=Smooth Chords,1PureTuning,3FreezeFormants=Formant Shift*4Voice1Pitch,5Voice2Pitch,6Detune_cent,7FormantOffset" + mixes},
+      {"HarmonicPitch", "2PureTuning,3FreezeFormants=Formant Shift*4Voice1Interval,5Voice2Interval,6Key,7FormantOffset" + mixes},
+      {"Octaver", "4VoiceMix,5Mix2,6ModulationLowCut,s7StereoSpread|4Ducking,7Volume"},
+      {"LegacyDelay", "0ToTempo=To Tempo,4DelayMix,5DelayTime1,5DelayNoteValue1,6DelayRatio2,6DelayNoteValue2,7Feedback|4CompressorAttack,5CompressorSquash,"
+                      "6DelayModulation,7Ducking"},
+      {"SingleDelay", pos + "1ToTempo=To Tempo,2Infinity,3Freeze,4DelayMix,5DelayTime1,5DelayNoteValue1,6Feedback,6InfinityFeedback,7ReverseMix"
+                      "|1DelayFilterIntensitySwitch=Cut More,4DelayLowCut,5DelayHighCut,s6DelayStereoSpread,7DelayChorus" + tape + duck},
+      {"DualDelay", dual + "|0Infinity,1FeedbackSyncSwitch=Feedback Sync,2Freeze,3DelayFilterIntensitySwitch=Cut More,4Feedback,4InfinityFeedback,5Feedback2,6DelayLowCut,"
+                    "7DelayHighCut" + dual3 + tape + dual4},
+      {"TwoTapDelay", twoTap + tapEnd},
+      {"SerialTwoTapDelay", twoTap + "|2FeedbackSyncSwitch=Feedback Sync,4Mix2_Percent,5DelayRatio3,5DelayNoteValue3,6Feedback2" + tapEnd},
+      {"KristallDelay", twoTap + "|1PureTuning,4Mix2_Percent,5Voice3Pitch,6Detune_cent" + tapEnd},
+      {"LoopPitchDelay", twoTap + "|1PureTuning,4Mix2_Percent,5Voice3Pitch,6Detune_cent" + tapEnd},
+      {"FrequencyShifterDelay", twoTap + "|4Mix,5PitchBipolar" + tapEnd},
+      {"RhythmDelay", quad + volPan + "|s4DelayStereoSpread,5DelayModulation,6FlutterIntensity,7FlutterShape" + duck},
+      {"QuadDelay", quad + volPan + "|s4DelayStereoSpread,5DelayModulation,6PedalTouchBoost" + quadEnd},
+      {"DelayMelodyChromatic", quad + voices + volPan + formant + quadEnd},
+      {"DelayMelodyHarmonic", quad + intervals + volPan + formantKey + quadEnd},
+      {"DelayQuadChromatic", quad + voices + volPan + formant + "|4PedalTouchBoost,5FlutterIntensity,6FlutterShape" + duck},
+      {"DelayQuadHarmonic", quad + intervals + volPan + formantKey + "|4PedalTouchBoost,5FlutterIntensity,6FlutterShape" + duck},
+      {"DualChromatic", dual2 + "|0SmoothChords=Smooth Chords,1PureTuning,3FreezeFormants=Formant Shift,4Voice1Pitch,5Voice2Pitch,6Detune_cent,7FormantOffset" + dualEnd},
+      {"DualHarmonic", dual2 + "|2PureTuning,3FreezeFormants=Formant Shift,4Voice1Interval,5Voice2Interval,6Key,7FormantOffset" + dualEnd},
+      {"DualCrystal", dual2 + "|2PureTuning,4Mix2_Percent,5Voice1Pitch,6Voice2Pitch,7Detune_cent" + dualEnd},
+      {"DualLoopPitch", dual2 + "|2PureTuning,4Mix2_Percent,5Voice1Pitch,6Voice2Pitch,7Detune_cent" + dualEnd},
+      {"LegacyReverb", "4DelayMix,5DecayTime,6LegacyReverbType,7Predelay|4ReverbHighDecay,5CompressorAttack,6CompressorSquash,7Ducking"},
+      {"EasyReverb", pos + "1Freeze,4DelayMix,5DecayTime,6FlutterIntensity" + decays},
+      {"EchoReverb", pos + "1Freeze,2ToTempo=To Tempo,4DelayMix,5DecayEcho,6DelayTime2,6DelayNoteValue2,7Feedback2" + decays +
+                     "|3DuckingPrePost=Ducking:,s4DelayStereoSpread,7Ducking"},
+      {"NaturalReverb", pos + "1Freeze,3ToTempo=To Tempo,4DelayMix,5DecayTime,6DelaySize,7Predelay,7DelayNoteValue2"
+                        "|0DelayFilterIntensitySwitch,4ReverbLowDecay,4ReverbLowMultiplier,5ReverbHighDecay,6ReverbHighCut,7DistortionToneLegacy"
+                        "|4FlutterIntensity,5FlutterShape,s6DelayStereoSpread,7Swell|3DuckingPrePost=Ducking:,7Ducking"},
+      {"EpicReverb", epic + decays + ",7DistortionToneLegacy" + epicEnd},
+      {"FormantReverb", epic + peaks + decays + epicEnd},
+      {"IonosphereReverb", epic + "|4Mix2_Percent,5Voice1Pitch,6Voice2Pitch,7Feedback2" + peaks + decays + ",7Grit" + epicEnd},
+      {"SpringReverb", pos + "1Freeze,4DelayMix,5DecayTime,6Dripstone,7Grit" + decays + ",7ModulationManual"
+                       "|3DuckingPrePost=Ducking:,4DelaySize,s5DelayStereoSpread,7Ducking"},
+  };
+  const std::string ns = "Effects/StompEffects/Stomp 1/";
+  for (const auto& row : table) {
+    const std::string id = std::string("stomp_") + row.first;
+    if (!view(id)) continue;
+    auto named = [&](const std::string& page, const std::string& path, bool number) -> const ViewItem* {
+      for (const View& v : m_views)
+        if (page.empty() ? v.id.compare(0, 6, "stomp_") == 0 : v.id == page)
+          for (const ViewItem& it : v.items) if (number ? nrpnFor(it.param) == nrpnFor(path) : it.param == path) return &it;
+      return nullptr;
+    };
+    View v;
+    v.id = "LCD " + id;
+    v.pages.resize((size_t)std::count(row.second.begin(), row.second.end(), '|') + 1);
+    int page = 0;
+    for (size_t at = 0, end; at < row.second.size(); at = end + 1) {
+      end = std::min(row.second.find_first_of(",|*", at), row.second.size());
+      std::string t = row.second.substr(at, end - at);
+      ViewItem it;
+      if (t[0] == 'm' || t[0] == 's') { it.visible = (t[0] == 'm' ? "!" : "") + ns + "Stomp Is Stereo"; t.erase(0, 1); }
+      const size_t eq = t.find('='), brace = t.find('{');
+      const std::string param = t.substr(1, std::min(eq, brace) - 1);
+      it.param = param.find('/') == std::string::npos ? ns + param : param;
+      it.place = page * 8 + (t[0] - '0');
+      const ViewItem* file = named(id, it.param, false);
+      if (!file) file = named(id, it.param, true);
+      if (!file) file = named("", it.param, false);
+      it.kind = t[0] > '3' ? "knob" : file && t.find(':') == std::string::npos ? file->kind : "modeselection";
+      it.text = eq != std::string::npos ? t.substr(eq + 1) : file ? file->text : "";
+      std::string rule;
+      if (brace != std::string::npos) {
+        std::string name = t.substr(brace + 1, t.find('}') - brace - 1);
+        const bool no = name[0] == '!';
+        name.erase(0, no);
+        rule = (no ? "!" : "") + ns + name + (selectedMatches(name, 0) >= 0 ? " Selected" : " Enabled");
+      } else if (file && param != "ToTempo" && file->visible.find(" Enabled") != std::string::npos) {
+        rule = file->visible;
+      }
+      it.visible += (it.visible.empty() || rule.empty() ? "" : "&") + rule;
+      v.items.push_back(it);
+      if (end < row.second.size() && row.second[end] == '|') ++page;
+      if (end < row.second.size() && row.second[end] == '*')
+        for (size_t k = 0, n = v.items.size(); k < n; ++k)
+          for (int p = 1; p < (int)v.pages.size(); ++p) { v.items.push_back(v.items[k]); v.items.back().place += p * 8; }
+    }
+    m_viewIndex[v.id] = m_views.size();
+    m_views.push_back(std::move(v));
+  }
+}
+
 bool FirmwareUi::loadViews(const std::string& path, std::string& err) {
   std::string text;
   if (!readFile(path, text)) { err = "cannot read " + path; return false; }
@@ -460,17 +638,17 @@ bool FirmwareUi::loadViews(const std::string& path, std::string& err) {
     // walk this view's subtree, tracking the nearest enclosing <block>
     struct Walker {
       View& v; int& blocks;
-      // only the tempo conditions are inherited: other block conditions (FLOOR model, ...) were never evaluated and stay ignored
-      static bool tempoVis(const std::string& e) { auto ends = [&](const char* x) { const size_t n = std::strlen(x); return e.size() >= n && e.compare(e.size() - n, n, x) == 0; }; return ends("Time Enabled") || ends("Clock Enabled"); }
+      // a block's condition holds for its items ("&": theirs too). Not the FLOOR model's: its pages are replaced (addPanelViews)
       void go(const xml::Node& p, int block, const std::string& bvis = std::string()) {
         for (const auto& c : p.children) {
-          if (c->name == "block") { go(*c, blocks++, tempoVis(c->get("visible")) ? c->get("visible") : bvis); continue; }
+          if (c->name == "block") { const std::string e = c->get("visible"); go(*c, blocks++, e.find("StompEffects/") < e.size() ? e : bvis); continue; }
           if (c->name == "ref") {
             ViewItem it;
             it.param = c->get("is");
             it.kind = c->get("as");
             it.text = c->get("text");
-            it.visible = c->get("visible").empty() ? bvis : c->get("visible");   // a <block visible=...> applies to its items (dual delay Time / Clock Enabled)
+            it.visible = c->get("visible");
+            if (!bvis.empty()) it.visible = it.visible.empty() ? bvis : bvis + "&" + it.visible;
             it.block = block;
             v.items.push_back(std::move(it));
           }
@@ -604,6 +782,12 @@ bool FirmwareUi::loadStomps(const std::string& path, std::string& err) {
       auto& dst = *name == "ColorSetLedType" ? m_ledColors : *name == "ColorSetDisplayType" ? m_displayColors : m_nominalColors;
       dst.clear();
       for (size_t k = 2; k < a.size(); ++k) dst.push_back(a[k].isInt() ? (uint32_t)a[k].i : 0u);
+    } else if (kind == kExpression && name->size() > 8 && name->compare(name->size() - 8, 8, " Enabled") == 0 && a.back().isArray()) {
+      // "<Name> Enabled": [param P], or [param P] [const N]
+      const auto& toks = a.back().a;
+      const bool eq = toks.size() == 2 && isElement(toks[1]) && toks[1].a[0].i == kTokConst && toks[1].a.size() > 1 && toks[1].a[1].isInt();
+      if ((toks.size() == 1 || eq) && isElement(toks[0]) && toks[0].a[0].i == kTokParam && toks[0].a.size() > 1)
+        if (const std::string* p = doc.str(toks[0].a[1])) m_enabledExpr.emplace(name->substr(0, name->size() - 8), std::make_pair(*p, eq ? (int)toks[1].a[1].i : -1));
     } else if (kind == kExpression && name->size() > 9 &&
                name->compare(name->size() - 9, 9, " Selected") == 0 && a.back().isArray()) {
       // "<Name> Selected": [param Type] followed by [in-set S] or [const N] (then "and enabled")

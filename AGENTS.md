@@ -195,14 +195,14 @@ Kemper Profiler 自己的 DSP 固件来出声，并封装为 VST3 插件。不�
   Volume；Slicer = Rate / Skew(ModulationManual) / Edge(ModulationEdge) / Intensity(Mix)，第二页 Ducking / Volume；Autopanner = Rate / Skew / Edge /
   Stereo(StereoSpread)，第二页 Mix / Ducking / Volume。这些参数名都是固件自己的 Stomps.xml / ProfMIDI.xml 定义的（多数是通用槽参数的别名）。以前 Kemper Fuzz
   借用 DistortionSet2 的页面，是猜的，已去掉。没有照设备核对的部分：Rate 的速度 / 时间两个旋钮和 Double Tracker 的 Stereo 沿用 Tremolo / Widener 页的可见性写法
-  （单声道槽里设备不显示 Stereo，这里还显示）；标签 "Trans. Shape" / "Trans. Tone" 是 Rig Manager 的缩写，设备上是 Transistor Shape / Tone。
+  （单声道槽里设备不显示 Stereo，~~这里还显示~~ 2026-12-24 起屏幕上也不显示，见文末）；标签 "Trans. Shape" / "Trans. Tone" 是 Rig Manager 的缩写，设备上是 Transistor Shape / Tone。
   **2026-12-13 重新读了 Slicer / Autopanner**（`profiler.bin`，用 `ldr rX,[pc,#n]` 解析字符串池，`TrSlicer Selected` / `TrPanner Selected` 各有两份页面构造代码：
   0x5a8e5c / 0x6453b4 和 0x5aa1fc / 0x6466d8）：Slicer 两份完全一致 = `To Tempo` 开关(`ToTempo`，NRPN 6480) 先加载，然后 Rate（`ModulationRateTremoloAsNotation`，可见条件
   `Clock Enabled`）、Rate（`ModulationRateTremoloAsTime`，`Time Enabled`）、Skew(`ModulationManual`)、Edge(`ModulationEdge`)、Intensity(`Mix`)，第二页 Ducking / Volume。
   与已有页面的差别：(1) 缺 `To Tempo` 开关，已补到 Slicer 和 Autopanner（`togglebutton`，标签 "To Tempo" 取自 profiler.bin；固件自己的 XML 页面里同一个参数叫 "Tempo Sync"）；
-  (2) 设备的 Rate 双旋钮用每个效果自己的 `Clock Enabled` / `Time Enabled`，这里仍用 Tremolo 页的 `Patch/Tempo Enabled` 对，因为 `PanelModel::ItemVisible` 不求值这两个表达式，
+  (2) 设备的 Rate 双旋钮用每个效果自己的 `Clock Enabled` / `Time Enabled`，这里仍用 Tremolo 页的 `Patch/Tempo Enabled` 对，因为 `PanelModel::ItemVisible` 不求值这两个表达式（2026-12-24 起 "X Enabled" 也求值），
   写成两个普通名字会把两个 Rate 都显示出来；~~结果 Rate 总是显示 notation 那个旋钮，不管 ToTempo 是 0 还是 1（延迟页同样有这个限制）~~（2026-12-18 起按 ToTempo 选一个，`PanelModel::SyncToggle`；音符值的显示见文末 2026-12-24 一节）；(3) Autopanner 的两份代码不同：
-  0x5aa1fc 那份第一页只有 Rate / Skew / Edge（没有 Stereo），0x6466d8 那份第四个旋钮是 Stereo(`StereoSpread`)。保留带 Stereo 的，哪一份是设备实际用的没查出来
+  0x5aa1fc 那份第一页只有 Rate / Skew / Edge（没有 Stereo），0x6466d8 那份第四个旋钮是 Stereo(`StereoSpread`)。保留带 Stereo 的，哪一份是设备实际用的没查出来（2026-12-24：没有 Stereo 的是单声道槽 A–D 的，有的是立体声槽的；Mix 在第二页）
   （可能和单声道 / 立体声槽或机型有关，没读上层的选择条件）。参数全部能解析：Rate 6420、Skew 6425、Edge 6424（`ModulationAmount` 的别名）、Mix 6404、Ducking 6453、Volume 6406、
   Stereo 6407、ToTempo 6480；类型 77 / 78 → `stomp_TrSlicer`，79 / 80 → `stomp_TrPanner`。Skew 的范围 0..16383，默认 8192，显示 `Ten:1`（另有 `ModulationManualBipolar`，同一个 NRPN 6425，
   中心 8192 显示 -5..+5；设备页面读到的是 `ModulationManual`，所以按 0..10 显示）。验证：`FirmwareUi` 小 harness 读出两页的项目和 NRPN；没有在真机 / 宿主里看过。
@@ -1678,7 +1678,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   VST3 版把 `VST3_API` 换成自己的宏，独立版用 `-DAPP_API`。然后像宿主一样调 `ProcessBlock` / `OnIdle` / `SerializeState`。**两个线程一起跑**（音频线程按实时节奏），单线程发现不了上面的静音块。
 - macOS 的标准库：`apt-get update && apt-get install libc++-18-dev libc++abi-18-dev`，`clang++ -stdlib=libc++ -std=c++17 -fsyntax-only`。先在这里查，省一次 Mac 构建。
 
-（下面两条**大部分已做，见下一节**。）**和设备仍然不同的**：Auto Type 默认开（固件默认关）；延迟 / 混响 / 移调 / EQ 页的旋钮顺序是更新包里的，不是屏幕上的；插件只有 Main 输出听得到，INPUT 的 Source 选 Front Input 以外没有声音；LOCK 不会一起锁效果键；Morph 打开时拧旋钮改的仍是音色自己的值。
+（下面两条**大部分已做，见下一节**。）**和设备仍然不同的**：Auto Type 默认开（固件默认关）；~~延迟 / 混响 / 移调 / EQ 页的旋钮顺序是更新包里的，不是屏幕上的~~（已按设备排）；插件只有 Main 输出听得到，INPUT 的 Source 选 Front Input 以外没有声音；LOCK 不会一起锁效果键；Morph 打开时拧旋钮改的仍是音色自己的值。
 **没做**：演出自己的速度、每个槽的 MIDI 设置、Key / Tonality、Signal LEDs Blue、Auto Favorite、Fixed FX、Rename Device / 机主名、My Rigs / Last Imported、External Storage、Liquid Profile 的 Amp Model / Restore，以及插件里没有意义的（耳机、USB、功放、网络、亮度）。
 **没验证**：真实的 Mac 窗口（按住鼠标、LCD 上的输入框）、DAW、真实踏板、真机对照、Windows；界面测试脚本 `tests/uitest`（加了 `down` / `up` 命令）没在 Mac 上跑过。
 
@@ -1716,3 +1716,14 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   - 没有意义、没做的：Startup Dialog（开机问时间）、Factory Reset（会删掉用户的音色文件）、Contrast / Brightness / LCD Color（63 种颜色的值没找到）、USB Keyboard。
   - 检查：小 harness（真实 `RackPanel` + 引擎，不出声）30 项：窗口、输入框、空视图、导入后的视图、Auto Favorite 存盘再读、蓝灯、Init Globals 发给 DSP 的值、session；Rig Manager 的导出 12 项（取消、写不了的文件夹、文件名里的 `:` `/`、导出的演出再导入一样）；
     `rack_e2e` 加了 2 条、改了 1 条，都通过。没在 Mac 上点过（保存对话框是 iPlug2 的）。
+- **屏幕上每个效果的页面按设备排**（`FirmwareUi::addLcdViews`，视图 "LCD <页名>"，`PanelModel::CollectPage` 在 Rig Manager 没打开时用它）：更新包里的页面是给 Rig Manager 的（一个长列表，顺序不同），设备屏幕上哪个键 / 旋钮在哪页哪个位置是从
+  `CPUV2/profiler.bin` 的页面构造函数里读出来的（73 种页面）；代码里只有参数名和位置，标签仍取用户的文件。语法写在函数上面。A–D 是单声道槽：没有 Stereo、别的旋钮往前补（`m` / `s` 前缀）。条件："X Selected" 和 "X Enabled"（`FirmwareUi::enabledRule`，
+  例如 Infinity 开着时 Feedback 换成 Infinity Feedback，Touch 模式才有 Attack / Release / Boost）；`ViewItem::visible` 可以用 "!" 和 "&"。Rig Manager 的模块页仍是一页全部显示、顺序不变。没照搬的：True Impedance（手册：Head / Rack 没有）、
+  打开的效果关着时屏幕背光变暗。Tremolo 页在设备上没有 Crossover / Stereo（Rig Manager 里还有）。
+  - **更新包页面里的四处笔误**（两边都改了）：Compressor 页的条件写成不存在的 Compressor56（所以没有 Attack 和 Squash，应为 51 = Sidechain）；Loop Pitch Delay 的第二个时间是 Ratio（`DelayTime2` 在那里没有作用，量过）；Echo Reverb 的 "Predelay" 到 2000 ms
+    （`DelayTime2`，量过）；Graphic Equalizer 的 8 段是 63 Hz–8 kHz 每段一个八度（量过，手册也这样写），不是参数名里的 80 Hz–10 kHz。
+  - 检查：小 harness 把 95 种效果 × 单声道 / 立体声槽逐页列出来（没有两个东西在同一个位置，没有不认识的参数，和 Rig Manager 的页面相比不少旋钮），看过屏幕截图；`rack_e2e` 加了 1 条（改了 1 条：Interval 现在是旋钮）。
+- **修好的声音错误：Liquid Profile 播放时没有用音色自己的 Gain Pot Reference 和 BrightCap Intensity**（`ampCopyRules`，`tools/kipr2stream.py` 的 `_apply_amp_copy_rules`，原来就有）：给旧音色补 1297–1303 的规则把音色里**有**的值也换成了默认值
+  （音色存 17、22 或 24 个值）。所有者 396 个音色里有 58 个是 Liquid Profile（出厂 363 个里 57 个），其中 18 个的 BrightCap 不是最大：以前更亮，GAIN 的走向也不对。
+  证据：DSP 按 Generic Gain 和这个参考值算出放大器自己的增益（1300）并回报；修好后 60 个文件里回报值和设备当初存进文件的值相同或只差一点（十来个差 0.5–6 %，多是 Pea V），以前只有 8 个对得上。电平变化最大约 4 dB（DR - Value Crunch #1，220 Hz 正弦），多数 < 1 dB。
+  检查：759 个音色的流 C++ = Python（2277 个），只有 130 个文件的 1280 这一条消息变了（其中 15 个只是 Type 0 的音色里没有作用的 1297）；`rack_e2e` 加了 1 条（DSP 回报的增益 = 文件里的）。没和真机对比过。

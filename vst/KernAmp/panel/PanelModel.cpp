@@ -364,6 +364,13 @@ const ViewItem* PanelModel::SyncToggle(const View* v) const {
 bool PanelModel::ItemVisible(const ViewItem& it, int slot) const {
   std::string e = it.visible;
   if (e.empty()) return true;
+  if (const size_t amp = e.find('&'); amp != std::string::npos) {
+    ViewItem one = it;
+    one.visible = e.substr(0, amp);
+    if (!ItemVisible(one, slot)) return false;
+    one.visible = e.substr(amp + 1);
+    return ItemVisible(one, slot);
+  }
   bool neg = false;
   if (e[0] == '!') { neg = true; e.erase(0, 1); }
   // "<stomp ns>/<Name> Selected": evaluate with the slot's effect type, exactly like the firmware.
@@ -386,6 +393,13 @@ bool PanelModel::ItemVisible(const ViewItem& it, int slot) const {
       }
     }
   }
+  if (slot > 0) {
+    const std::string name = e.substr(e.rfind('/') + 1);
+    if (name == "Stomp Is Stereo") return (slot > 4) != neg;   // A to D are mono
+    const auto* rule = name.size() > 8 && name.compare(name.size() - 8, 8, " Enabled") == 0 ? m_fw->enabledRule(name.substr(0, name.size() - 8)) : nullptr;
+    if (const int n = rule ? m_fw->nrpnFor(stompPath(slot, rule->first.c_str())) : -1; n >= 0)
+      return (rule->second < 0 ? Value(n, 0) != 0 : Value(n, 0) == rule->second) != neg;
+  }
   if (e == "Panel/LCD/MainMode is PerformMode") return (m_mode == 3) != neg;
   if (e == "Performance/PerformanceTempoEnabled") return (m_mode == 3 && m_perform.tempo) != neg;
   if (e == "Profiler/Software/Feature/FeatureFixEffectsEnabled") return HasFixedFx() != neg;
@@ -402,20 +416,26 @@ void PanelModel::CollectPage(std::vector<const ViewItem*>& knobs, std::vector<co
   pages = 1;
   const View* v = m_fw ? m_fw->view(ViewIdFor(m_open)) : nullptr;
   if (!v) return;
+  const int slot = StompSlot(m_open);
+  if (const View* lcd = m_ampWithEq ? nullptr : m_fw->view("LCD " + v->id)) v = lcd;   // the Rig Manager shows the whole module at once
   if (!v->pages.empty()) {   // laid out page by page: every item has its place, some stay free (null)
     pages = (int)v->pages.size();
     knobs.assign((size_t)pages * 4, nullptr);
     buttons = knobs;
     for (const auto& it : v->items)
-      if (ItemVisible(it, 0)) (it.place % 8 < 4 ? buttons : knobs)[(size_t)(it.place / 8 * 4 + it.place % 4)] = &it;
-    auto blank = [](const std::vector<const ViewItem*>& i) { return std::all_of(i.end() - 4, i.end(), [](const ViewItem* p) { return !p; }); };
-    while (pages > 1 && blank(knobs) && blank(buttons)) {   // the MK 1 has no fixed effects
-      knobs.resize((size_t)--pages * 4);
-      buttons.resize(knobs.size());
+      if (ItemVisible(it, slot)) (it.place % 8 < 4 ? buttons : knobs)[(size_t)(it.place / 8 * 4 + it.place % 4)] = &it;
+    // pages without a knob for this effect; of the others only the last ones, as their titles go by the number (the MK 1 has no fixed effects)
+    for (int p = pages - 1; p >= 0 && pages > 1; --p) {
+      auto none = [p](const std::vector<const ViewItem*>& i) { return std::all_of(i.begin() + p * 4, i.begin() + p * 4 + 4, [](const ViewItem* x) { return !x; }); };
+      if (none(knobs) && (slot || none(buttons))) {
+        for (auto* i : {&knobs, &buttons}) i->erase(i->begin() + p * 4, i->begin() + p * 4 + 4);
+        --pages;
+      } else if (!slot) {
+        break;
+      }
     }
     return;
   }
-  const int slot = StompSlot(m_open);
   const int eqBlock = v->items.empty() ? -1 : v->items.front().block;   // tone-stack block of the amp page
   const ViewItem* sync = slot > 0 ? SyncToggle(v) : nullptr;   // shown as a switch again (2026-12-22): pressing it swaps Time <-> Note Value
   // GAIN is a knob of its own on the front panel, so the firmware's Amplifier page has none. The Rig Manager covers the front
@@ -809,7 +829,7 @@ void PanelModel::Rebuild() {
         if (buttons[ki]->kind == "modeselection" && n >= 0) {   // shows the selected entry, not a toggle
           bool exact = true;
           const std::string v = m_fw->formatValue(SlotPath(buttons[ki]->param, slot), ShownValue(n), &exact);
-          if (exact) { L.softButton[(size_t)k] = v; L.softButtonOn[(size_t)k] = false; }
+          if (exact) { L.softButton[(size_t)k] = (buttons[ki]->text.find(':') + 1 ? buttons[ki]->text + " " : "") + v; L.softButtonOn[(size_t)k] = false; }
           if (const ParamFormat* pf = m_fw->paramFormat(SlotPath(buttons[ki]->param, slot))) { m_buttonList[(size_t)k] = pf->list; m_buttonPath[(size_t)k] = SlotPath(buttons[ki]->param, slot); }
         }
         m_buttonNrpn[(size_t)k] = n;
