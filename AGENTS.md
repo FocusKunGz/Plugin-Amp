@@ -1783,7 +1783,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   宿主里可以超过 0 dBFS，独立 App 会削波。Direct Out 在 PROFILER 模式的 Send 不加。
   - **以前存的音量换算成一样响的位置**（`VolumeNow`，DSP 的曲线：每 4096 翻倍，最下面 1 / ln 2 格是直线）：`Session()` 里 16256–16259 现在写成 `vol`，旧的 `set` 读进来时换算一次；版本 2–4 工程的修改里有音量时也换算。
     例：10.0 → 6.4、8.6 → 5.0、7.3 → 3.7、5.0 → 2.0、3.1 → 1.1。8 个音量的旧工程和独立 App 的 `session.txt` 打开后电平相差 ≤ 0.05 dB。
-  - 不一样的：上一版（zip -20）里选了 Plug-in output = Monitor / Direct / Headphones、又没动过那个音量的工程，现在大 8.7 dB（和 Main 一样都是 5.0；这几个输出当时才有一天）。
+  - 不一样的：上一版（zip -20）里选了 Plug-in output = Monitor / Direct / Headphones、又没动过那个音量的工程，现在大 8.7 dB（和 Main 一样都是 5.0；这几个输出当时才有一天）。用 MIDI NRPN 直接写 16256–16259 的，同一个数现在也大 8.7 dB（不换算）。
   - 双击 MASTER VOLUME = 所有连着的输出都回到 5.0（以前只有 Main）。OUTPUT 灯不受 MASTER VOLUME 影响（量过）。
 - **顺带修的两个旧错**：设备的设置（16000–16383）在 OUTPUT 页改过之后会留在音色的修改里（`Edits()`），所以换 amp 预设后 UNDO、回到改过的演出槽、重开工程时，旧的音量又回来（例：3000 变成 9830，突然变响）。现在 `PanelModel::apply` 不记它们；版本 5 工程和会话文本里已有的忽略（设置本来就另外存着）。
 - **检查**（Linux，真实 14.2.2 固件）：
