@@ -2420,6 +2420,53 @@ int main(int argc, char** argv) {
           lost += (e.Model().Value(nMix) == mix && L2.list.kind != ListView::None ? " kept" : " lost");
         }
         check(lost == " kept kept", "a list of presets is open and DELAY MIX is turned: the next preset leaves it alone", "effect, amplifier:" + lost);
+      }
+      {   // UNDO goes back over everything, other amplifiers and cabinets too (the rig loads again with them)
+        load(rigB);
+        load(rigA);   // as it is in its file
+        auto tag = [&](int id) { const auto& t = e.Rig().strings; return t.count(id) ? t.at(id) : std::string("-"); };
+        auto state = [&] { return std::to_string(e.Model().Value(stomp(7, "DelayMix"))) + " " + std::to_string(e.Model().Value(nGain)) + " " + tag(16) + " " + tag(32); };
+        auto press = [&](RackButton b) { e.HandleButton(b); e.Idle(0); return state(); };
+        auto browse = [&](RackButton key) {
+          hold(key, 600);
+          for (int k = 0; k < 3; ++k) e.HandleKnob(RackKnob::Browse, 1);
+          e.Idle(0);
+          click(RackButton::Exit);
+        };
+        auto lockAmp = [&] { for (const RackButton b : {RackButton::Lock, RackButton::Amp, RackButton::Lock}) click(b); };
+        std::vector<std::string> was = {state()};
+        e.HandleKnob(RackKnob::DelayMix, 0.1);
+        was.push_back(state());
+        browse(RackButton::Amp);
+        was.push_back(state());
+        e.HandleKnob(RackKnob::DelayMix, 0.1);
+        was.push_back(state());
+        browse(RackButton::Cab);
+        was.push_back(state());
+        int ok = 0;
+        for (int k = 3; k >= 0; --k) ok += was[(size_t)k] != was[(size_t)k + 1] && press(RackButton::Undo) == was[(size_t)k];
+        const bool clean = !e.Model().Edited();
+        for (size_t k = 1; k < 5; ++k) ok += press(RackButton::Redo) == was[k];
+        check(ok == 8 && clean, "UNDO goes back step by step, over another amplifier and cabinet too, REDO forth", std::to_string(ok) + " of 8, " + was[4]);
+        // a locked amplifier: UNDO takes back a preset tried in it; unlocked in the next rig it stays there
+        load(rigA);
+        lockAmp();
+        const std::string own = tag(16);
+        browse(RackButton::Amp);
+        const std::string tried = tag(16);
+        press(RackButton::Undo);
+        const std::string back = tag(16);
+        load(rigB);
+        lockAmp();
+        browse(RackButton::Cab);
+        check(tried != own && back == own && tag(16) == own && !e.IsLocked(Module::Amp), "a locked amplifier: UNDO as well; unlocked in another rig it stays", own + " > " + tried + " > " + back + " > " + tag(16));
+        const std::string project = e.Session(true);   // ...and in a project
+        RackSettings sb = s2;
+        sb.rigPath = rigB;
+        RackEngine d;
+        d.Configure(sb, &project);
+        check(d.HaveRig() && d.Rig().blobs == e.Rig().blobs && d.Model().Edits() == e.Model().Edits() && d.Model().Edited() && d.Session(true) == project && e.Session().size() < project.size(),
+              "a project keeps an amplifier and a cabinet that are not stored", std::to_string(project.size()) + " bytes");
         load(rigA);
       }
       {   // the Rate of a new modulation effect (ProfMIDI stores 128 times its 0..127): the default is the middle, the knob goes in its steps
@@ -2486,6 +2533,12 @@ int main(int argc, char** argv) {
         click(RackButton::PageRight);
         e.Idle(0);
         const bool other = e.SlotIndex() == 1 && e.Model().Value(nGain) != 1111;
+        const std::string project = e.Session(true);
+        RackEngine d;
+        d.Configure(s2, &project);
+        d.SelectPerformance(0, 0);
+        d.Idle(0);
+        check(d.Model().Value(nGain) == 1111, "a project keeps the changed slots of the performance", std::to_string(d.Model().Value(nGain)));
         click(RackButton::PageLeft);
         e.Idle(0);
         const int kept = e.Model().Value(nGain);

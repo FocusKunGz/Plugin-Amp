@@ -35,6 +35,8 @@ bool readFile(const std::string& path, std::vector<uint8_t>& out) {
   return !out.empty();
 }
 
+std::vector<uint8_t> kiprTrack(const std::vector<uint8_t>& b);
+
 constexpr int kSlots[] = {6400, 6528, 6656, 6784, 7168, 7424, 7680, 7808};   // A-D, X, MOD, DLY, REV: the slot's first parameter, its type
 
 void encSingle(uint8_t out[8], int id, int value) {   // kwire.py enc_single: func 0x0B WriteSingle
@@ -278,7 +280,7 @@ void RackEngine::Configure(const RackSettings& s, const std::string* session) {
   Configure(perf);
 }
 
-std::string RackEngine::Session() const {
+std::string RackEngine::Session(bool project) const {
   if (m_newDevice) return {};
   std::ostringstream s;
   s << "keys " << m_byCategory << ' ' << m_autoType << ' ' << m_autoPreset << ' ' << m_panel.TunerBubble() << ' ' << m_panel.TunerSharps() << ' '
@@ -294,6 +296,19 @@ std::string RackEngine::Session() const {
       for (const auto& b : kv.second.blobs) s << "blob " << b.first << ' ' << toHex(b.second) << '\n';
       for (const auto& t : kv.second.tags) s << "tag " << t.first << ' ' << toHex({t.second.begin(), t.second.end()}) << '\n';
     }
+  if (!project) return s.str();
+  // What is not stored yet: every changed slot of the performance, and a rig with another amplifier / cabinet than its file
+  // (changed values of a rig file are in the project already)
+  auto rigs = m_unsaved;
+  if (m_haveRig && (m_panel.Modified() || !m_stringEdits.empty() || !m_prof.blobs.empty() || (IsPerfPath(m_loadedPath) && m_panel.Edited())))
+    rigs[m_loadedPath] = rigState();
+  for (const auto& kv : rigs) {
+    std::vector<uint8_t> out;
+    std::string err;
+    if (!WriteKipr(kv.second.bytes, {}, kv.second.strings, out, err)) continue;
+    s << "rig " << toHex(out) << ' ' << kv.first << '\n';
+    for (const auto& nv : kv.second.edits) s << "edit " << nv.first << ' ' << nv.second << '\n';
+  }
   return s.str();
 }
 
@@ -302,8 +317,10 @@ void RackEngine::takeSession(const std::string& text) {
   m_dspWrites.clear();
   for (auto& kv : m_own) kv.second = kv.first != kPerfLoad;
   for (auto& locks : m_lock) locks.clear();
-  m_locksKept = true;   // these, not what they are in the rig loaded now
+  m_unsaved.clear();
+  m_haveRig = m_dropChanges = false;   // nothing goes on from the rig that is loaded now (leaveRig)
   Part* part = nullptr;
+  RigState* rig = nullptr;
   std::istringstream lines(text);
   for (std::string line; std::getline(lines, line);) {
     std::istringstream in(line);
@@ -328,6 +345,13 @@ void RackEngine::takeSession(const std::string& text) {
       in >> hex;
       const auto t = fromHex(hex);
       part->tags[a] = std::string(t.begin(), t.end());
+    } else if (key == "rig" && in >> hex) {
+      std::string path;
+      std::getline(in >> std::ws, path);
+      rig = &m_unsaved[path];
+      *rig = {fromHex(hex), {}, {}, true};
+    } else if (rig && key == "edit" && in >> a >> b) {
+      rig->edits[a] = b;
     }
   }
 }
@@ -412,7 +436,9 @@ void RackEngine::rigChanged() {
   if (isOneChange(m_late)) m_frame = 1;
   for (const auto& nv : m_late) queueDsp(nv.first, nv.second);
   m_unsaved.erase(m_settings.rigPath);   // it is the loaded rig now
-  m_dropChanges = m_locksKept = false;
+  m_dropChanges = m_locksKept = m_keepSteps = false;
+  for (Module m : m_relock) ToggleLock(m);
+  m_relock.clear();
   if (!m_noteAfter.empty()) notice(m_noteAfter, m_panel.OpenModule() == Module::Count ? RigName() : m_panel.State().lcd.title);
   m_noteAfter.clear();
   if (Mode() == 3) updatePerformView();
@@ -495,20 +521,40 @@ RackEngine::RigState RackEngine::rigState() const {
   return s;
 }
 
+void RackEngine::loadChanged(RigState s) {
+  m_unsaved[m_settings.rigPath] = std::move(s);
+  m_keepSteps = true;
+  reloadSlot();
+}
+
 void RackEngine::replaceRig(RigState s, Module changed, const Part* part) {
   if (!m_locksKept) keepLocks();
-  if (!m_listUndo || !m_undoRig) m_undoRig.reset(new RigState(rigState()));   // else: browsing, back to where that began
-  m_rigUndone = false;
   auto& locks = m_lock[lockSet(m_loadedPath)];
+  if (!m_listUndo || !m_panel.BackToRigStep()) {   // else: browsing, back to where that began
+    m_rigStep = std::make_shared<RigStep>(RigStep{rigState(), locks});
+    m_panel.AddRigStep(m_rigStep);
+  }
   if (part && locks.count(changed)) locks[changed] = *part;   // put into a locked module: that is what is locked now
-  m_unsaved[m_settings.rigPath] = std::move(s);
-  reloadSlot();
+  loadChanged(std::move(s));
+}
+
+void RackEngine::stepRig(bool undo) {
+  if (!m_locksKept) keepLocks();
+  auto& locks = m_lock[lockSet(m_loadedPath)];
+  RigStep to{rigState(), locks};
+  std::swap(to, *std::static_pointer_cast<RigStep>(m_panel.MoveRigStep(undo)));
+  // the locks stay, but hold what they held then; a module that was not locked then is the rig's own
+  for (const auto& kv : to.locks) if (!locks.count(kv.first)) putInto(to.rig, kv.first, kv.second);
+  for (const auto& kv : locks) if (!to.locks.count(kv.first)) m_relock.push_back(kv.first);
+  for (Module m : m_relock) locks.erase(m);
+  for (auto& kv : locks) kv.second = to.locks.at(kv.first);
+  loadChanged(std::move(to.rig));
 }
 
 void RackEngine::leaveRig() {
   const bool other = m_loadedPath != m_settings.rigPath;
   if (m_haveRig && !m_locksKept) keepLocks();
-  if (other) { m_undoRig.reset(); m_preset.clear(); }
+  if (other) m_preset.clear();
   auto perf = [](const std::string& p) { return IsPerfPath(p) ? p.substr(0, p.find('/')) : std::string(); };
   if (m_haveRig && other && IsPerfPath(m_loadedPath) && !m_dropChanges && (m_panel.Edited() || !m_stringEdits.empty() || !m_prof.blobs.empty()))
     m_unsaved[m_loadedPath] = rigState();
@@ -599,14 +645,18 @@ bool RackEngine::putPart(Module m, const Part& p) {
     m_panel.ApplyValues(partValues(m, p), true);
     return true;
   }
-  RigState s = m_listUndo && m_undoRig ? *m_undoRig : rigState();
+  RigState s = m_listUndo && m_panel.UndoNrpn() == PanelModel::kRigStep ? m_rigStep->rig : rigState();
+  if (!putInto(s, m, p)) return false;
+  replaceRig(std::move(s), m, &p);
+  return true;
+}
+
+bool RackEngine::putInto(RigState& s, Module m, const Part& p) {
   std::vector<uint8_t> out;
   if (!putParts(s.bytes, p.blobs, p.tags, out)) return false;
   s.bytes.swap(out);
   for (const auto& nv : partValues(m, p)) s.edits[nv.first] = nv.second;
   for (const auto& t : p.tags) s.strings.erase(t.first);
-  s.modified = true;
-  replaceRig(std::move(s), m, &p);
   return true;
 }
 
@@ -615,7 +665,11 @@ void RackEngine::ToggleLock(Module m) {
   if (m_panel.ModuleUnit(m).empty() || !m_haveRig) return;
   auto& locks = m_lock[lockSet(m_settings.rigPath)];
   Part p;
-  if (locks.count(m)) locks.erase(m);
+  if (locks.count(m)) {   // what plays goes on, and is this rig's own now
+    std::vector<uint8_t> out;
+    if (takePart(m, p) && putParts(m_ownBytes, p.blobs, p.tags, out)) m_ownBytes.swap(out);
+    locks.erase(m);
+  }
   else if (takePart(m, p)) locks[m] = p;
   else { notice("Lock", "not possible: a profile in the old format"); return; }
   showLocks();
@@ -640,7 +694,8 @@ bool RackEngine::lockWrite(int n, int v) {
 void RackEngine::prepareRig(bool keepFirmware) {
   if (m_loadedPath != m_settings.rigPath && (m_list == List::Effects || m_list == List::Parts || m_list == List::RigTags)) closeList();   // about the rig that goes
   leaveRig();
-  const Module open = m_loadedPath == m_settings.rigPath ? m_panel.OpenModule() : Module::Count;   // the same rig, changed: its page stays
+  const bool same = m_loadedPath == m_settings.rigPath;
+  const Module open = same ? m_panel.OpenModule() : Module::Count;   // the same rig, changed: its page stays
   const int page = m_panel.Page();
   m_loadedPath = m_settings.rigPath;
   m_ownBytes.clear();
@@ -687,10 +742,10 @@ void RackEngine::prepareRig(bool keepFirmware) {
     if (LooksLikeKipr(bytes)) {
       const auto was = m_unsaved.find(m_settings.rigPath);
       if (was != m_unsaved.end()) {
+        modified = kiprTrack(was->second.bytes) != kiprTrack(bytes);
         bytes = was->second.bytes;
         edits = was->second.edits;
         m_stringEdits = was->second.strings;
-        modified = was->second.modified;
       }
       if (!m_fw.loaded()) { if (m_error.empty()) m_error = "a .kipr rig needs the firmware data folder"; }
       else if (ParseKipr(bytes, m_rig, err)) {
@@ -714,7 +769,7 @@ void RackEngine::prepareRig(bool keepFirmware) {
       m_stream = bytes;   // a pre-converted .stream: plays, but carries no panel info
     }
   }
-  m_panel.SetRig(m_haveRig ? &m_rig : nullptr, m_stream.empty() ? nullptr : &m_stream, edits, modified);
+  m_panel.SetRig(m_haveRig ? &m_rig : nullptr, m_stream.empty() ? nullptr : &m_stream, edits, modified, same && m_keepSteps);
   if (open != Module::Count) { m_panel.PressModule(open); m_panel.SetPage(page); }
   m_rigInfo.clear();   // the firmware data (string ids, NRPNs) may have changed
   updateBrowseTabs();
@@ -1987,8 +2042,9 @@ bool RackEngine::SetRigFileTag(const std::string& path, int id, const std::strin
   if (m_haveRig && path == m_settings.rigPath) {
     KiprRig nr;
     std::string e2;
-    m_ownBytes = out;
-    if (WriteKipr(m_rigBytes, {}, {{id, text}}, out, e2)) m_rigBytes = out;
+    std::vector<std::vector<uint8_t>*> all = {&m_ownBytes, &m_rigBytes};
+    for (const auto& s : m_panel.RigSteps()) all.push_back(&std::static_pointer_cast<RigStep>(s)->rig.bytes);   // UNDO keeps it too
+    for (auto* b : all) if (WriteKipr(*b, {}, {{id, text}}, out, e2)) *b = out;
     if (ParseKipr(m_rigBytes, nr, e2)) m_rig = nr;   // the model keeps pointing at m_rig
     m_stringEdits.erase(id);
     m_panel.Refresh();
@@ -3186,13 +3242,10 @@ void RackEngine::HandleButton(RackButton b) {
       break;
     }
     case B::Undo: case B::Redo: {   // what was undone / redone, with its value now
+      if (m_keepSteps) break;   // the rig of the last step is not loaded yet
       const int n = b == B::Undo ? m_panel.UndoNrpn() : m_panel.RedoNrpn();
-      if (canUndoRig(b == B::Undo)) {   // a pasted rig / amp / cabinet: back to the rig as it was, and forth
-        RigState now = rigState(), back = *m_undoRig;
-        back.modified = true;
-        replaceRig(std::move(back));
-        *m_undoRig = std::move(now);
-        m_rigUndone = b == B::Undo;
+      if (n == PanelModel::kRigStep) {   // a pasted rig / amp / cabinet: back to the rig as it was, and forth
+        stepRig(b == B::Undo);
         m_noteAfter = b == B::Undo ? "Undo" : "Redo";
         break;
       }
@@ -4178,12 +4231,12 @@ float RackEngine::ButtonLight(RackButton b) const {
       return fw && !L.softButton[(size_t)((int)b - (int)B::Soft1)].empty() ? 1.f : 0.f;
     case B::Exit: return fw && (!L.home || L.dialog || m_list != List::None) ? 1.f : 0.f;
     case B::Store: return CanStore() || CanStoreSlot() ? 1.f : 0.f;
-    case B::Undo: return m_panel.CanUndo() || canUndoRig(true) ? 1.f : 0.f;
+    case B::Undo: return m_panel.CanUndo() ? 1.f : 0.f;
     case B::Copy: return m_haveRig && (L.home || kindOf(m_panel.OpenModule()) != ClipKind::None) && !L.dialog ? 1.f : 0.f;
     case B::Paste:   // goes off after pasting, the clipboard stays
       return !L.dialog && (m_list == List::Arrange ? m_perfClip != nullptr : CanPaste() && m_clip.fresh) ? 1.f : 0.f;
     case B::Lock: return m_haveRig ? 1.f : 0.f;
-    case B::Redo: return m_panel.CanRedo() || canUndoRig(false) ? 1.f : 0.f;
+    case B::Redo: return m_panel.CanRedo() ? 1.f : 0.f;
     case B::OnOff: return m_panel.CanToggleOnOff() || (m_prof.phase != ProfPhase::Off && m_panel.Value(16065, 0) == 0 && !m_prof.muted) ? 1.f : 0.f;
     case B::PageLeft: return fw && (m_list != List::None || (L.home ? Mode() == 3 : L.page > 0)) ? 1.f : 0.f;
     case B::PageRight: return fw && (m_list != List::None || (L.home ? Mode() == 3 : L.page + 1 < L.pages)) ? 1.f : 0.f;

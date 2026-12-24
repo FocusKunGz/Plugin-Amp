@@ -342,7 +342,7 @@ cmake --build vst/KernAmp/build --config Release --target KernAmp-vst3
 - 音色文件操作（`RackEngine`）：`WriteKipr` 只改参数值和字符串标签，其余字节原样保留（`panel_probe --roundtrip` 校验）。
   （**STORE 菜单和 Delete 的位置已被文末 2026-12-24 一节取代**）STORE 键：Replace（旧文件移到 `<音色目录>/Trash`）或 Store New Rig；音色页软键 3 Delete（先确认，移到 Trash）、软键 4
   Store Snapshot（`<音色目录>/Snapshots`）。按键 / 对话框文字从 profiler.bin 按 14.2.1 偏移读取（`ArmDisplay::UiText`）。
-  UNDO / REDO 记录面板上的参数改动（同一参数 1.5 s 内的连续改动算一步）。`rack_e2e` 在临时目录里测这些操作，不碰原文件。
+  UNDO / REDO 记录面板上的参数改动（同一参数 1.5 s 内的连续改动算一步；**2026-12-24 起**换 amp / cab、粘贴整个音色也在里面，见文末）。`rack_e2e` 在临时目录里测这些操作，不碰原文件。
 - Rig Manager（**2026-12-17 起外观和窗口大小已被文末“Rig Manager 改成真机样子”取代**；下面是旧的列表式说明，功能仍有效）（`panel/RigManagerView`，底栏按钮打开，盖在面板上）：列出音色目录（与 `BrowseList` 同一筛选 / 排序），可搜索，
   点一行加载，上下键切换，Esc 关闭。UI 测试脚本支持 `rigmgr` / `key up|down|esc`。
 - 其余按键（**TYPE、COPY / PASTE、LOCK、SYSTEM、QUICK 已被文末 2026-12-24 一节取代**）：TYPE 按固件 `ClassicTypes`（96 种）切换效果，新效果用固件声明的参数默认值；COPY / PASTE 以模块的 ProfMIDI unit 为单位
@@ -528,7 +528,7 @@ Finish 全部走通（插件内部 Send→Return 回路）。RM 编辑器里改�
   即 STORE 会写的值）+ 主机参数。重开工程时每个实例加载自己的音色，再把修改按非 UNDO 的"修改"重新写入（经环形队列，引擎加载
   音色后送达）。没有 magic 的旧状态（9 个 double）照旧读取。`config.json` 只作为新实例的默认值。新引擎的主机参数基线取音色自己的
   值（`mRigValue`），所以工程里与音色不同的 GAIN 等会在引擎就绪时发出（以前会显示 70% 实际仍是 50%）。`rack_e2e` 用第二个引擎
-  模拟重开工程（残差 −88 dB）；`SerializeState` / `UnserializeState` 本身只做了编译，还没在宿主里实际保存 / 重开过。
+  模拟重开工程（残差 −88 dB）；`SerializeState` / `UnserializeState` 本身只做了编译，还没在宿主里实际保存 / 重开过。（**2026-12-24 起**是版本 5：还有设备的设置、锁、没存的 amp / cab 和演出槽，并且在没有窗口的整个插件里测过，见文末。）
 - 底栏（2026-11-19；2026-12-07 加回 Segments...）：Import kaos.bin... / Segments... / Rig... / Rig Manager / DSP Info / Size... / Live
   + 状态行（引擎状态、`OS <版本> <机型>`、DSP 负载和 MIPS、跟随宿主时的速度；没配置时提示下一步该点哪个按钮）。NRPN 调试发送器已去掉。
   "Segments..." 换一个段文件目录（导入时取不到段文件才需要；`KernAmp::SetSegmentFolder`：目录里要有 `seg*.p24`，否则不改；
@@ -1627,7 +1627,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
     （独立 App 用软件 TAP，要按住 1 s）。`HandleButton(模块键)` 仍是立即打开 / 关闭：Rig Manager、`RmLink`、测试都走它，不要改。
   - RIG 左 / 右 = 上 / 下一个音色，上 / 下 = 上 / 下一组的第一个（`groupOf`：按当前排序的首字母 / 作者 / 日期 / 箱头 / 增益）；PERFORM 里上 / 下 = 演出，左 / 右和 <PAGE> = 槽。
   - **LOCK**（p. 38）是一种状态：按一下，再按模块键（STOMPS / STACK / EFFECTS = 整段，EQ = AMP）锁定 / 解锁，亮着的模块键 = 已锁；LOCK / EXIT 或锁不了东西的键结束它（设备上是按住，鼠标做不到）。Browser 和 PERFORM 各有一套（`m_lock[2]`）；
-    新设备在 Browser 里默认锁定 INPUT（取第一个音色的设置）。锁定的模块等于全局：之后拧的值也留着；AMP / CAB 的锁带 profile 和名字（`Part`、`applyLocks`）。OUTPUT 本来就是全局。
+    新设备在 Browser 里默认锁定 INPUT（取第一个音色的设置）。锁定的模块等于全局：之后拧的值也留着；AMP / CAB 的锁带 profile 和名字（`Part`、`applyLocks`）。在别的音色里解锁：正在响的就归这个音色。OUTPUT 本来就是全局。
   - **QUICK** = 一个功能（`quickKey`，SYSTEM 第 1 页 Quick Funct.，16357），默认 Pure Cabinet 开 / 关（p. 36、318）。TUNER / PROFILER / OFF 里没有意义的键不动作（`deadKey`）。PROFILER 里 ON/OFF = 参考箱头静音（`muteReference`，16069：0 = Send 静音、1 = 通，量过；其他任何键恢复，p. 381）。
   - 主页右上角是设备的符号（p. 370）：`E` 已修改、`*` 收藏、`M` Morph、`#` Program Change、`o` Control Change（设备上是小旋钮）、`c` 跟随宿主速度。
 - **列表窗口**（`enum List`，`ListView`，`turnList / moveCursor / loadEntry`）：BROWSE 第一格只打开窗口，之后每格走一项，停 250 ms 加载（软键 4 的 Autoload / Auto Type 关掉就要按它才加载），音色和演出的列表 2.5 s 后自己关。
@@ -1644,6 +1644,10 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - **MASTER VOLUME**：0–10，不是 dB（p. 35）；动所有连着的输出音量（p. 131，OUTPUT 第 2、6 页的 Link 键，100501–100505，默认全连）。DSP 开机时的值是 14100，面板从那里开始，第一次一碰不再掉 8.7 dB。**不要单独发 8192。**
 - **灯和调音器用 DSP 自己的报告**（`updateLights`）：15950–15952 调音器三个灯、15953 偏差、16084 音名、15954 / 15955 INPUT 绿 / 红、15956 / 15957 OUTPUT；输入超过满刻度时 INPUT 红 200 ms。自己做的 YIN 检测和自己定的阈值都删了。调音器默认降号，软键 3 = 升号（p. 74）。
   CC 7 = 0 打开调音器、离开 0 关掉（“Tuner@Volume 0”，默认开，p. 75）。
+- **UNDO / REDO 是一条历史**（手册 p. 40：any modifications）：单个值、一组值（换效果、粘贴效果）和整个音色的改动（AMP / CAB 的预设、From Rigs、粘贴 amp / cab / 整个音色、PERFORM 里用 BROWSE 放进槽的音色）按顺序排在 `PanelModel::m_undo / m_redo` 里，
+  可以一直退到音色加载时的样子（“E” 就灭），再一直前进回来。整个音色的那种是 `kRigStep`，内容归 `RackEngine`（`RigStep` = 另一边的音色 + 那时锁着的内容；`stepRig`），重新加载同一个音色时历史留着（`m_keepSteps`），换音色 / 换槽才清空。
+  以前它只记一步，再往前的单个值就没了；在锁着的 AMP / CAB 里试的预设也退不回去。改名和收藏直接写进文件，不是一步，UNDO 不会把旧的带回来。退回去的值不再夹到声明的范围（`inRange` 只管用户 / MIDI 给的值）。
+- **工程也留着没存的改动**（`Session(true)`：`rig <hex> <路径>` + `edit <号> <值>`）：换了 amp / cab 的音色、PERFORM 里每个改过的槽。只有 `Edits()` 时，重开工程得到的是新 amp 的设置加原来的 profile。独立 App 的 `session.txt` 不带这些（和设备关机一样）。
 - **工程和独立 App 记住设备的设置**：`RackEngine::Session()`（文本：设备设置、两套锁连同 profile、窗口和调音器的软键、PERFORM 的位置）。工程状态版本 **5**（在修改之后多一个字符串，旧版本照样能读）；独立 App 没有工程，写在 config.json 旁边的 `session.txt`（换音色和退出时）。
   `Configure(s, &session)` 才会换掉它们；空字符串 = 新设备。
 - **跟宿主速度时按 TAP 不再关掉 Tempo Sync**（2026-12-15 就该删的那段）。拧 Tempo 旋钮和 TAP 一样会打开音色的 Tempo（p. 82）。
@@ -1661,12 +1665,13 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - **哇音的 Manual / Range 缩放**：MOD / DLY / REV 槽里的哇音和换类型之后也做了。
 
 **检查**：
-- `rack_e2e`：加了 15 条，294 通过 / 7 失败，失败的 7 项和改前一样（合成输入，和 Linux 的文件时间）；故意弄坏 12 处代码，新的检查都能发现。
-- 整个插件（`KernAmp.cpp`）在 Linux 上编译并运行，没有窗口：按键、宿主参数、宿主速度、MIDI、工程存 / 开（再存一次字节相同、声音相同）、版本 4 / 3 / 2 / 1 / 无版本和截断的旧工程、什么都没导入、独立 App 的 `session.txt`（包括坏文件）：都通过。
-  音频线程旁边随机按键 / 旋钮 / MIDI / 存取工程 / 停用再激活，插件和独立 App 共 9 次、约 6 分钟：没有崩溃、NaN 或卡住；ThreadSanitizer 下只剩测试程序自己的两处。
+- `rack_e2e`：加了 19 条，298 通过 / 7 失败，失败的 7 项和改前一样（合成输入，和 Linux 的文件时间）；故意弄坏 18 处代码，新的检查都能发现。
+- UNDO / REDO（不出声的小 harness，真实固件和音色）：约 1900 轮随机操作（旋钮、软键、预设、换类型、粘贴、MIDI、Morph 值、From Rigs，中途锁定 / 解锁），每轮退到头再前进到头：每一步都是出现过的状态，最后和开头完全相同。CC 16 和一个键切换几个目标的效果键仍是每个目标一步。
+- 整个插件（`KernAmp.cpp`）在 Linux 上编译并运行，没有窗口：按键、宿主参数、宿主速度、MIDI、工程存 / 开（再存一次字节相同、声音相同；带没存的 amp 和两个改过的演出槽也一样）、版本 4 / 3 / 2 / 1 / 无版本和截断的旧工程、什么都没导入、独立 App 的 `session.txt`（包括坏文件）：都通过。
+  音频线程旁边随机按键 / 旋钮 / MIDI / 存取工程 / 停用再激活，插件和独立 App 共 13 次、约 9 分钟：没有崩溃、NaN 或卡住；ThreadSanitizer 下只剩测试程序自己的两处。
 - 界面（代替 iPlug2 的小桩）：Rig Manager 的旧测试 384 项全过，所有页面的旋钮和键逐个试过。`rm_net_test` 仍是 Linux 上那 4 项。面板用 clang + libc++（macOS 的标准库）`-fsyntax-only` 没有错误，`KernAmp.cpp` 和几个 View 只剩 iPlug2 头文件在 Linux 上自己的错误。
 - 400 个音色时界面线程的时间（这台机器）：BROWSE 每格 0.03 ms、第一次打开列表 28 ms、换音色 2 ms。
-- macOS 构建通过（run 51536896590，在 `m_listChanges` 那处修改之前）：引擎单元测试（arm64 和 Rosetta）、`exchange_test` 和 auval 也都通过。
+- macOS 构建通过（run 51540046429，在 UNDO 和工程这两处修改之前）：引擎单元测试（arm64 和 Rosetta）、`exchange_test` 和 auval 也都通过。
 
 **怎么在 Linux 上做这些**（给以后的代理）：
 - 编译 `KernAmp.cpp`：在 `vst/iPlug2` 的副本里加一个自己的 API 类（继承 `IPlugAPIBase` + `IPlugProcessor`），`Timer::Create` 和 `MakeGraphics` 返回空，GL 类型自己 typedef，`IGraphicsLinux.h` 换成 `IGraphics_select.h`；`-fno-access-control -U_FORTIFY_SOURCE`，链接时 `--unresolved-symbols=ignore-all`。

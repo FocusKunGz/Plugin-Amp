@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <utility>
@@ -149,8 +150,9 @@ class PanelModel {
   // nullptr: no rig (LCD says so). `bootStream` (the ARM->DSP stream the engine is given) seeds the
   // values of everything the rig file does not carry -- output volumes, EQs and other globals. `edits`: changes
   // of the rig that are not in its file; nothing is queued for the DSP (they are in the stream it gets). `modified`: so is
-  // more than parameters (another profile, a pasted rig).
-  void SetRig(const KiprRig* rig, const std::vector<uint8_t>* bootStream = nullptr, const std::map<int, int>& edits = {}, bool modified = false);
+  // more than parameters (another profile, a pasted rig). `keepSteps`: it is the loaded rig after a step of UNDO / REDO.
+  void SetRig(const KiprRig* rig, const std::vector<uint8_t>* bootStream = nullptr, const std::map<int, int>& edits = {}, bool modified = false,
+              bool keepSteps = false);
 
   // ---- panel events ----
   void PressModule(Module m);               // open/close that module's page
@@ -245,6 +247,13 @@ class PanelModel {
   bool CanRedo() const { return !m_redo.empty(); }
   void Undo();
   void Redo();
+  // A step that changes the whole rig (a pasted rig, another amplifier; UndoNrpn: kRigStep) stands in line with the others, but
+  // is RackEngine's: what it keeps in it is the rig on the other side of the step.
+  static constexpr int kRigStep = -2;
+  void AddRigStep(std::shared_ptr<void> other);
+  bool BackToRigStep();                           // forgets the steps after the last of them; false: there is none
+  std::shared_ptr<void> MoveRigStep(bool undo);   // UNDO (REDO) of it: the step is one for REDO (UNDO) now
+  std::vector<std::shared_ptr<void>> RigSteps() const;
 
   // ---- dialog: replaces the soft-button tabs and the page body until closed ----
   void ShowDialog(const std::string& title, const std::string& text, const std::array<std::string, 4>& buttons);
@@ -336,9 +345,10 @@ class PanelModel {
   bool m_tunerBubble = true, m_tunerSharps = false;
   LedState m_inputLed, m_outputLed;
 
-  struct Change { int nrpn, before, after; double at; int group; };   // group != 0: undone together
+  struct Change { int nrpn, before, after; double at; int group; std::shared_ptr<void> rig = {}; };   // group != 0: undone together
   int m_group = 0, m_groupNext = 1;   // current undo group (ApplyValues), 0 = none
   void apply(int nrpn, int v, bool record, bool edit = true);
+  int inRange(int nrpn, int v) const;
   std::map<int, int> m_edited;
   int m_changes = 0;
   std::vector<Change> m_undo, m_redo;

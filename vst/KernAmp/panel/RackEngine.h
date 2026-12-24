@@ -81,8 +81,9 @@ class RackEngine {
   // session: what Session() gave, taken back before the rig loads; empty = a new device.
   void Configure(const RackSettings& s, const std::string* session = nullptr);
   // What the device keeps when it is switched off, as text: its own settings, the locks (with what is locked), the soft keys
-  // of the tuner and of the list windows, and the performance slot in PERFORM mode.
-  std::string Session() const;
+  // of the tuner and of the list windows, and the performance slot in PERFORM mode. `project`: also the rigs that are not stored
+  // yet as they are now (what a project has beside its list of changed values).
+  std::string Session(bool project = false) const;
   // Another rig (Idle: the panel, PERFORM slots, Rig Manager, MIDI program changes) -- 2026-11-20: into the
   // RUNNING engine, the way the real device changes rigs: the firmware crossfades from the old rig to the new
   // one ("Rig Change Crossfade Time", Browse and Performance mode) and lets DLY / REV tails spill over. No gap;
@@ -450,10 +451,11 @@ class RackEngine {
   static std::string slotPath(int perf, int slot) { return "perf:" + std::to_string(perf) + "/" + std::to_string(slot); }
   struct Part;
   void replaceRig(RigState s, Module changed = Module::Count, const Part* part = nullptr);   // the loaded rig becomes this, one step of UNDO
+  void stepRig(bool undo);                    // UNDO / REDO of such a step
+  void loadChanged(RigState s);               // both: the loaded rig loads again, as this
+  bool m_keepSteps = false;                   // ...with its steps of UNDO
+  bool putInto(RigState& s, Module m, const Part& p);
   bool putParts(const std::vector<uint8_t>& bytes, const std::map<int, std::vector<uint8_t>>& blobs, const std::map<int, std::string>& tags, std::vector<uint8_t>& out);
-  std::unique_ptr<RigState> m_undoRig;        // the other side of that step
-  bool m_rigUndone = false;                   // ...is where REDO goes, not UNDO
-  bool canUndoRig(bool undo) const { return m_undoRig && m_rigUndone != undo && (undo ? !m_panel.CanUndo() : !m_panel.CanUndo() && !m_panel.CanRedo()); }
   void leaveRig();                            // prepareRig: the rig in the model is about to go
   std::string m_loadedPath;                   // that rig (m_settings.rigPath is the next one by then)
   void setRigPath(const std::string& p) { m_settings.rigPath = m_loadedPath = p; m_pathChanged = true; }   // the same rig, somewhere else
@@ -759,6 +761,9 @@ class RackEngine {
   std::vector<std::pair<int, int>> partValues(Module m, const Part& p) const;
   struct Clip { ClipKind kind = ClipKind::None; Part part; std::vector<uint8_t> rig; bool fresh = false; } m_clip;   // fresh: not pasted yet
   std::map<Module, Part> m_lock[2];   // the locked modules: Browser, PERFORM
+  struct RigStep { RigState rig; std::map<Module, Part> locks; };   // the other side of a step of UNDO (PanelModel::AddRigStep)
+  std::shared_ptr<RigStep> m_rigStep;   // the last one made
+  std::vector<Module> m_relock;         // stepRig: to be locked when that rig is loaded
   static size_t lockSet(const std::string& rigPath) { return IsPerfPath(rigPath) ? 1 : 0; }
   std::map<Module, Part> locksNow(bool set) const;
   void keepLocks() { const bool set = lockSet(m_loadedPath); m_lock[set] = locksNow(set); m_locksKept = true; }

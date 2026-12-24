@@ -629,7 +629,7 @@ bool KernAmp::SerializeState(IByteChunk& chunk) const
 {
   const std::string& cur = mRack.Settings().rigPath;
   // a performance slot ("perf:...") or a Rig Manager preview ("preview:...") is not a file; the config field
-  // keeps the last rig file (the edits belong to the slot / preview rig, so they are not kept either)
+  // keeps the last rig file (the edits belong to the slot / preview rig: a slot's are in Session, a preview's are not kept)
   const bool perf = !kernamp::RackEngine::IsFilePath(cur);
   const std::string rig = perf ? mConfig.rigStream : cur;
   chunk.Put(&kStateMagic);
@@ -644,7 +644,7 @@ bool KernAmp::SerializeState(IByteChunk& chunk) const
       chunk.Put(&n);
       chunk.Put(&v);
     }
-  chunk.PutStr(mRack.Session().c_str());
+  chunk.PutStr(mRack.Session(true).c_str());
   return SerializeParams(chunk);
 }
 
@@ -716,7 +716,7 @@ int KernAmp::UnserializeState(const IByteChunk& chunk, int startPos)
     const auto it = edits.find(kv.first);
     if (it == edits.end() ? true : it->second != kv.second) { foreign = true; break; }
   }
-  if ((exists && (path != cur || foreign)) || mRack.Session() != session.Get())
+  if ((exists && (path != cur || foreign)) || mRack.Session(true) != session.Get())
   {
     if (exists) mConfig.rigStream = path;
     kernamp::RackSettings rs = mRack.Settings();

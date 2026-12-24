@@ -37,15 +37,14 @@ bool firstNumber(const std::string& s, std::string& token, double& value) {
 
 }  // namespace
 
-void PanelModel::SetRig(const KiprRig* rig, const std::vector<uint8_t>* bootStream, const std::map<int, int>& edits, bool modified) {
+void PanelModel::SetRig(const KiprRig* rig, const std::vector<uint8_t>* bootStream, const std::map<int, int>& edits, bool modified, bool keepSteps) {
   m_rig = rig;
   m_modified = modified;
   m_values.clear();
   m_morphShown.clear();
   m_pending.clear();
   m_edited.clear();
-  m_undo.clear();
-  m_redo.clear();
+  if (!keepSteps) { m_undo.clear(); m_redo.clear(); }
   m_dialog.open = false;
   if (bootStream) {
     // F4 <func> <slot> <id_hi> <id_lo> ...: func 6 = multi (count + values), 0x0B = single value
@@ -132,8 +131,6 @@ void PanelModel::apply(int nrpn, int v, bool record, bool edit) {
   if (nrpn < 0) return;
   const int none = nrpn >= kMorphId ? -1 : 0;   // a Morph value can be missing
   v = std::max(none, std::min(16383, v));
-  const ParamFormat* semi = SemitoneFormat(nrpn);
-  if (semi) v = std::max(semi->min, std::min(semi->max, v));
   const int before = Value(nrpn, -1);
   if (before == v) return;
   if (record) {
@@ -143,6 +140,7 @@ void PanelModel::apply(int nrpn, int v, bool record, bool edit) {
       m_undo.back().after = v;
       m_undo.back().at = t;
     } else {
+      const ParamFormat* semi = SemitoneFormat(nrpn);
       m_undo.push_back({nrpn, before < 0 ? (semi ? (semi->def >= 0 ? semi->def : semi->center) : none) : before, v, t, m_group});
       if (m_undo.size() > 1000) m_undo.erase(m_undo.begin());   // two effects that trade places are up to 440 of them
     }
@@ -172,9 +170,15 @@ bool PanelModel::Edited() const {
   return false;
 }
 
-void PanelModel::SetValue(int nrpn, int v) { m_morphShown.erase(nrpn); apply(nrpn, v, true); }
+// What a rig brings stays as it is (ApplyValues, UNDO): a voice its effect does not have can be below the range.
+int PanelModel::inRange(int nrpn, int v) const {
+  const ParamFormat* f = SemitoneFormat(nrpn);
+  return f ? std::max(f->min, std::min(f->max, v)) : v;
+}
 
-void PanelModel::SetGlobal(int nrpn, int v) { apply(nrpn, v, false, false); }
+void PanelModel::SetValue(int nrpn, int v) { m_morphShown.erase(nrpn); apply(nrpn, inRange(nrpn, v), true); }
+
+void PanelModel::SetGlobal(int nrpn, int v) { apply(nrpn, inRange(nrpn, v), false, false); }
 
 void PanelModel::SetMode(int mode, const std::string& message) {
   // The mode knob shows that mode's own screen: an edit page left open (EQ, a stomp ...) is closed, otherwise PERFORM
@@ -219,6 +223,32 @@ void PanelModel::Redo() {
     c.at = 0;   // never merge with the next change
     m_undo.push_back(c);
   } while (g && !m_redo.empty() && m_redo.back().group == g);
+}
+
+void PanelModel::AddRigStep(std::shared_ptr<void> other) {
+  m_undo.push_back({kRigStep, 0, 0, 0, 0, std::move(other)});
+  m_redo.clear();
+  ++m_changes;
+}
+
+bool PanelModel::BackToRigStep() {
+  while (!m_undo.empty() && m_undo.back().nrpn != kRigStep) m_undo.pop_back();
+  m_redo.clear();
+  return !m_undo.empty();
+}
+
+std::shared_ptr<void> PanelModel::MoveRigStep(bool undo) {
+  auto &from = undo ? m_undo : m_redo, &to = undo ? m_redo : m_undo;
+  to.push_back(from.back());
+  from.pop_back();
+  return to.back().rig;
+}
+
+std::vector<std::shared_ptr<void>> PanelModel::RigSteps() const {
+  std::vector<std::shared_ptr<void>> r;
+  for (const auto* v : {&m_undo, &m_redo})
+    for (const Change& c : *v) if (c.rig) r.push_back(c.rig);
+  return r;
 }
 
 void PanelModel::ShowDialog(const std::string& title, const std::string& text, const std::array<std::string, 4>& buttons) {
