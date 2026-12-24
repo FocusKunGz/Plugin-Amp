@@ -1678,6 +1678,20 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   VST3 版把 `VST3_API` 换成自己的宏，独立版用 `-DAPP_API`。然后像宿主一样调 `ProcessBlock` / `OnIdle` / `SerializeState`。**两个线程一起跑**（音频线程按实时节奏），单线程发现不了上面的静音块。
 - macOS 的标准库：`apt-get update && apt-get install libc++-18-dev libc++abi-18-dev`，`clang++ -stdlib=libc++ -std=c++17 -fsyntax-only`。先在这里查，省一次 Mac 构建。
 
-**和设备仍然不同的**：Auto Type 默认开（固件默认关）；延迟 / 混响 / 移调 / EQ 页的旋钮顺序是更新包里的，不是屏幕上的；插件只有 Main 输出听得到，INPUT 的 Source 选 Front Input 以外没有声音；LOCK 不会一起锁效果键；Morph 打开时拧旋钮改的仍是音色自己的值。
+（下面两条**大部分已做，见下一节**。）**和设备仍然不同的**：Auto Type 默认开（固件默认关）；延迟 / 混响 / 移调 / EQ 页的旋钮顺序是更新包里的，不是屏幕上的；插件只有 Main 输出听得到，INPUT 的 Source 选 Front Input 以外没有声音；LOCK 不会一起锁效果键；Morph 打开时拧旋钮改的仍是音色自己的值。
 **没做**：演出自己的速度、每个槽的 MIDI 设置、Key / Tonality、Signal LEDs Blue、Auto Favorite、Fixed FX、Rename Device / 机主名、My Rigs / Last Imported、External Storage、Liquid Profile 的 Amp Model / Restore，以及插件里没有意义的（耳机、USB、功放、网络、亮度）。
 **没验证**：真实的 Mac 窗口（按住鼠标、LCD 上的输入框）、DAW、真实踏板、真机对照、Windows；界面测试脚本 `tests/uitest`（加了 `down` / `up` 命令）没在 Mac 上跑过。
+
+## 2026-12-24 把上一节没做的做完（所有者：“ทำส่วนที่ยังไม่ได้ทำต่อให้ครบเลย ละ preset ในก้อนอยากให้มีใน rig manager ได้ด้วย แบบเอาเมาส์ไปชี้ตรงก้อนละเป็น preset อีก catagory นึง ละตรง -empty- ไม่ต้องมี subcatagory ก็ได้”）
+
+依据同上一节：Main Manual 14.2、用户自己的固件资源和 `CPUV2/profiler.bin`。
+
+- **Rig Manager 的预设**（`RigManagerView::chooseEffect`，`RackEngine::Presets / LoadPreset / CanStorePreset / StorePreset`）：右键效果格（或模块页左上的列表图标）的菜单有三层：类别 ▸ 效果 ▸ 它的预设（Default、自己存的、固件的），
+  正在用的打勾；"-empty-" 和没有预设的效果直接点（17 个类别项，95 个效果，92 个有预设，共 461 个）。AMP / CABINET 格：Presets ▸（53 / 18）和 From Rigs ▸。加载一个预设 = 一步 UNDO。••• 菜单多了 Store as Preset...；覆盖和删除自己的预设仍在面板上（BROWSE 窗口、STORE）。
+- **演出自己的速度、Key、Tonality、每个槽的 MIDI**（都存在演出文件的 meta 里：`PerfBank::MetaValue / SetMetaValue`，16416 / 16417 速度，16432 / 16433 调，16448 + 32 × 槽 + 4 × m = 第 m 条 MIDI 消息）：
+  - 面板：PERFORM 的 Edit 现在打开页面 “Perform”（`Module::Performance`）：第 1 页 = Perform. Tags / Perform. Tempo / MIDI Settings / Slot Settings + Tempo、Key、Tonality，后面五页 = Slot n MIDI（以前的列表在 Perform. Tags / Slot Settings 后面）；RIG 的 Tempo 页在 PERFORM 里多了 Use Perf.Tempo；SYSTEM 多了 “Perform Mode: MIDI”。
+    最后一次转动 1 s 后才写文件（`m_perfSet`、`storePerfSet`，换演出 / 改文件之前也写）。Rig Manager 的右栏里 Tempo、Key / Tonality、槽开关现在可以改，槽卡片的右键菜单有 Program Change to MIDI Device A/B...。
+  - 速度：打开时所有槽都用演出的速度。只在发给 DSP 的路上换掉（`prepareRig` 的 `sent[512]`、`queueDsp(512)`），音色自己的速度和“已修改”不变；打开那一刻取当前的速度；TAP、速度旋钮、TAP 灯、Morph 时间都跟它；宿主速度优先；Lock Tempo 锁的是正在用的。Tempo 关着的音色仍按 120（手册如此）。
+  - MIDI：加载**另一个**槽时发它的 Program Change（只有模式 1 = PrgChg；每个设备一条），要在 SYSTEM 里打开 Send to A / B（默认关）。为此 `PLUG_DOES_MIDI_OUT` = 1（VST3 多一条事件输出总线，音频总线没变）；插件（不是 App）另外把收到的 MIDI 原样送出：REAPER 把一个有 MIDI 输出的插件的输出交给下一个插件，不转发的话后面的插件就收不到了。
+    补丁 `vst/patches/iplug2-midi-out.patch`：App 和 AU 把 Program Change 发成 3 个字节（多出来的 0 会被当成第二个 Program Change），VST3 宿主不给输出列表时队列一直变长。
+    没做：给设备 A / B 起名、Pedals to MIDI、MIDI THRU、PrgChg 以外的消息。

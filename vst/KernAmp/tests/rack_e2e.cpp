@@ -2574,6 +2574,32 @@ int main(int argc, char** argv) {
         e.Model().SetValue(nLoad, 0);
         e.Flush(nullptr);
         check(got == "0/2 1/2 1/0 ", "Perf.Load: CC 48 only preselects the next performance, loads its same slot, loads its slot 1", got);
+        // PERFORM > Edit: a tempo for all slots of the performance, and what a slot sends to an external device
+        e.SelectPerformance(0, 0);
+        e.Idle(0);
+        const int nTempo = fw2.nrpnFor("Patch/Tempo"), nPerf = fw2.nrpnFor("Performance/Tempo"), own = e.Model().Value(nTempo);
+        click(RackButton::Soft1);
+        click(RackButton::Soft2);
+        e.HandleKnob(RackKnob::Soft1, 0.05);
+        push();
+        const int tempo = e.Model().Value(nPerf), now = sent(nTempo);
+        const bool rigs = e.Model().Value(nTempo) == own && !e.Model().Edits().count(nTempo);
+        for (const auto& nv : std::initializer_list<std::pair<const char*, int>>{{"Performance/Slot 2/MIDI Message 1/Mode", 1}, {"Performance/Slot 2/MIDI Message 1/Number", 41},
+                                                                                 {"Global/MidiOutPortA", 1}, {"Global/MidiOutChannelA", 5}})
+          e.Model().SetValue(fw2.nrpnFor(nv.first), nv.second);
+        e.Flush(nullptr);
+        int status = 0, number = 0;
+        const bool early = e.TakeMidiOut(status, number);
+        e.SelectPerformance(0, 1);
+        e.Idle(0);
+        PerformanceLibrary lib;
+        lib.load(s2.fwDir, tmp);
+        const auto& meta = lib.at(0).meta;
+        check(tempo > own && now == tempo && rigs && std::fabs(e.TempoBpm() - tempo / 64.0) < 0.01 && PerfBank::MetaValue(meta, 16416) == 1 && PerfBank::MetaValue(meta, nPerf) == tempo,
+              "PERFORM: the performance's own tempo plays, the rig keeps its own", std::to_string(own) + " " + std::to_string(tempo) + " " + std::to_string(now) + " " + std::to_string(e.TempoBpm()));
+        check(!early && e.TakeMidiOut(status, number) && status == 0xC5 && number == 41 && !e.TakeMidiOut(status, number), "loading a slot sends its program change", std::to_string(status) + " " + std::to_string(number));
+        e.Model().SetValue(fw2.nrpnFor("Global/MidiOutPortA"), 0);
+        e.Flush(nullptr);
       }
       {   // the locks (with the amp's profile), the settings and the performance slot: a new device given the text of Session()
         e.SetMode(2);

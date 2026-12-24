@@ -19,8 +19,9 @@
 // Rig Exchange (2026-12-22): Kemper's own page in a web view over the table and the details (macOS; elsewhere the entry opens the
 // browser). A rig downloaded on it is copied into the rig folder and played.
 // Performances (2026-12-22, owner: "like this, slots on the right"): the table is #, Name, Date, Author, Comment; the right
-// column is Performance Settings (name, author, tempo, comment) and one card per slot (slot name, on / off, Rig Name, Amp,
-// Cabinet). A click on a card plays that slot. Tempo and on / off are shown, not edited.
+// column is Performance Settings (name, author, tempo, key, comment) and one card per slot (slot name, on / off, Rig Name, Amp,
+// Cabinet). A click on a card plays that slot. All of it can be changed there (2026-12-24); what a slot sends to two MIDI devices
+// is in the card's menu.
 // Rigs into performances (2026-12-23, owner: "like the manual, saving a rig into a performance is a bit too hard"): Kemper's manual
 // drags rigs from a second window onto the slots; here the five slots are on the Rigs page itself, under the rig's details, with
 // the performance's name above them (a click chooses another or a new one). A rig row is dragged onto a card; the same without
@@ -67,19 +68,16 @@ class RigManagerView : public iplug::igraphics::IControl {
  private:
   // kind 0 filter, 1 column header, 2 source (value = tab), 3 import folder, 4 import performance, 5 duplicate, 6 save,
   // 7 chain cell (value = RackButton), 10 on/off, 11 switch, 12 knob, 13 power button of a chain cell, 14 morph bar, 15 lock,
-  // 16 more, 17 scroll bar of the knobs, 18 amp / cabinet list, 19 slot card (value = 0..4), 20 import rig,
-  // 21 the performance's name above the cards, 22 a text of the right column (value = its tag), 23 favorite box, 24 store in performance
+  // 16 more, 17 scroll bar of the knobs, 18 list icon of the open module, 19 slot card (value = 0..4), 20 import rig,
+  // 21 the performance's name above the cards, 22 a text of the right column (value = its tag), 23 favorite box, 24 store in performance,
+  // 25 a slot's switch, 26 the performance's tempo box, 27 its key / tonality (value = PerfBank::MetaValue's number)
   struct Hit { iplug::igraphics::IRECT r; int kind, value; };
   const Hit* hitAt(float x, float y, int kind) const;
   bool morphEdit(int idx, double d01, bool remove = false);
   void setMorphFrom(float x);
   void chooseMore();
   void onPage(int idx, const std::function<void(int)>& f);   // act on knob / switch idx of the open module (all of it is one page here)
-  void chooseEffect(RackButton slot);   // right-click menu: the effect in that slot
-  iplug::igraphics::IPopupMenu m_typeMenu;
-  iplug::igraphics::IPopupMenu m_profMenu;
-  std::vector<std::string> m_profPaths;
-  void chooseProfile(bool cab);
+  void chooseEffect();                                       // menu: what the open module can be instead
   void refresh();                 // rebuild both lists from the engine (filter, sort, search)
   void load(int row);             // play that row of the list
   void playPerformance(int perf);
@@ -115,7 +113,8 @@ class RigManagerView : public iplug::igraphics::IControl {
   void showExchange();                              // Rig Exchange source: show / hide the site's page over the table
   void exchangeFile(const std::string& path);       // a file downloaded there ("" = failed): into the rig folder, and play it
   bool twice(int kind, int value);                  // the second press within 400 ms on the same Hit
-  // a text entry over `r`: kind 0 the search, 1 the text tag `id` of the rig file `path`, 2 the text `id` of performance `perf`
+  // a text entry over `r`: kind 0 the search, 1 the text tag `id` of the rig file `path`, 2 the text or number `id` of performance
+  // `perf`, 3 the name of a new preset
   void edit(int kind, int id, const iplug::igraphics::IRECT& r, const std::string& path = std::string(), int perf = -1);
   int rowCount() const { return m_tab == 1 ? (int)m_perfRows.size() : m_tab == 2 ? 0 : (int)m_rows.size(); }
 
@@ -125,6 +124,7 @@ class RigManagerView : public iplug::igraphics::IControl {
   void perfMenu(int row);
   void slotMenu(int slot, const iplug::igraphics::IRECT& card);
   void choosePerformance();
+  void chooseKey(int id);
   void storeMenu();                                 // the playing rig
   void storeItems(iplug::igraphics::IPopupMenu& m, const std::string& path);
   void clearMenu();
@@ -147,18 +147,19 @@ class RigManagerView : public iplug::igraphics::IControl {
   std::string m_selRig;                       // the rig chosen in the list, "" = none: the loaded one
   int m_perf = 0, m_perfPlaying = -1;         // shownPerf()
   iplug::igraphics::IRECT m_perfName;         // where its name is drawn
+  iplug::igraphics::IRECT m_modName;          // ...and the open module's
   std::string m_drawnRig, m_drawnPending;
   int m_drawnStatus = -1;
   std::vector<Hit> m_hits;
   // What the mouse button went down on: 1 a rig row (path), 2 a performance row (value = its index), 3 a slot card, 4 a chain cell.
   // Let go in place it is a click; moved away it is dragged, if it has a label.
   struct Drag { int kind = 0, value = 0; std::string label, path; float x0 = 0, y0 = 0, x = 0, y = 0; bool on = false; } m_drag;
+  std::string perfNumber(int perf, int id) const;   // a number of a performance as it is typed: its tempo, a slot's program change
   int gapAt(float y) const;                   // performance rows: the place between two rows a dragged one goes to
   int m_modScroll = 0;                        // first visible row of the open module's knobs
   Module m_modScrollMod = Module::Count;
   iplug::igraphics::IRECT m_morphBar;
   bool m_dragMorph = false;
-  iplug::igraphics::IPopupMenu m_moreMenu;
   int m_dragKnob = -1;                        // the soft knob being dragged (0..3)
   std::chrono::steady_clock::time_point m_knobClickAt;   // a second press within 400 ms on a knob = back to the rig's value
   int m_knobClick = -1;

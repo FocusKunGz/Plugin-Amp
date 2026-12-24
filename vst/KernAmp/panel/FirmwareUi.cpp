@@ -177,8 +177,10 @@ bool FirmwareUi::load(const std::string& dirIn, std::string& err) {
 // setting is on which page, at which key or knob, was read from the page builders of the ARM program (CPUV2/profiler.bin, OS
 // 14.2.2, 2026-12-23: each loads the item's rectangle, its label and the parameter's name). The labels are ours; ranges, display
 // rules and value lists are the firmware's, and only parameters its ProfMIDI knows are listed. Left out is what a plug-in has no
-// part for (power amp, USB, network, screen, pedal sockets), the fixed effects (they do nothing here) and the performance tempo.
+// part for (power amp, USB, network, screen, pedal sockets) and the fixed effects (they do nothing here).
 // The last SYSTEM page is our own: settings the DSP has that the device shows nowhere.
+// "Perform" (2026-12-24) is behind PERFORM's key Edit: the page "Edit Performance", and for each slot the page of its Slot
+// Settings with what goes to two MIDI devices when it is loaded.
 void FirmwareUi::addPanelViews() {
   for (int cc : {1, 4, 7, 11}) {
     char path[32];
@@ -189,6 +191,7 @@ void FirmwareUi::addPanelViews() {
   m_nrpnByPath["MIDI/CurrentProgram"] = kPrgKnob;
   m_pathByNrpn[kPrgKnob] = "MIDI/CurrentProgram";
   for (auto& e : m_fmt["CurrentProgram"]) e.f.list.clear();   // its first two values would read Off and On
+  for (const char* p : {"MidiOutPortA", "MidiOutPortB"}) for (auto& e : m_fmt[p]) e.f.list.clear();   // here a switch: there is no MIDI THRU
   // place: 0..3 the soft keys, 4..7 the soft knobs. "@name": a key that is no parameter (RackEngine::softAction). "=label": a key
   // that shows the entry of the parameter's list that is chosen. visible: a switch that has to be on ("!": off).
   struct Item { int place; const char* param; const char* label; const char* visible = ""; };
@@ -218,7 +221,10 @@ void FirmwareUi::addPanelViews() {
     {"Details", {{0, "@RigTags", "Rig Tags"}, {1, "@Favorite", "Favorite"}, {2, "Patch/SpilloverMute", "Spillover Off"},
                  {3, "@Snapshots", "Snapshots"}, {4, "Patch/Panorama", "Panorama"}, {5, "Patch/Transpose", "Transpose"},
                  {6, "Patch/DelRev Balance", "DLY+REV R."}, {7, "Patch/Volume", "Rig Volume"}}},
-    {"Tempo", {{0, "Patch/TempoEnable", "Tempo Enable"}, {3, "UI/LockStateTempo", "Lock Tempo"}, {4, "Patch/Tempo", "Tempo"}}},
+    {"Tempo", {{0, "Patch/TempoEnable", "Tempo Enable"},
+               {1, "Performance/PerformanceTempoEnable", "Use Perf.Tempo", "Panel/LCD/MainMode is PerformMode"},
+               {3, "UI/LockStateTempo", "Lock Tempo"}, {4, "Patch/Tempo", "Rig Tempo", "!Performance/PerformanceTempoEnabled"},
+               {4, "Performance/Tempo", "Perf.Tempo", "Performance/PerformanceTempoEnabled"}}},
     {"Volume Pedal", {{0, "UI/LockStateVolumePedal", "Lock Vol.Pedal"}, {3, "System/MIDI/VolumePedal_to_Wah", "WahPedal >Vol."},
                       {4, "Patch/VolumePedalLocation", "Location"}, {5, "Patch/VolumePedalRange", "Range"}}},
     {"Parallel Path", {{0, "Patch/ParallelPathEnable", "Parallel Path"}, {4, "Patch/ParallelPathMix", "Path Mix"}}},
@@ -277,8 +283,24 @@ void FirmwareUi::addPanelViews() {
                      {4, "System/MIDI/Controller011", "Morph Pedal"}, {5, "System/MIDI/Controller001", "Wah Pedal"},
                      {6, "System/MIDI/Controller007", "Volume Pedal"}, {7, "System/MIDI/Controller004", "Pitch Pedal"}}},
     {"Browser PrgChg", {{0, "@Assign", "Assign"}, {1, "@Unassign", "Unassign"}, {4, "MIDI/CurrentProgram", "PrgChg#"}}},
+    {"Perform Mode: MIDI", {{0, "Global/MidiOutPortA", "Send to A"}, {1, "Global/MidiOutPortB", "Send to B"},
+                            {4, "Global/MidiOutChannelA", "MIDI Channel A"}, {5, "Global/MidiOutChannelB", "MIDI Channel B"}}},
     {"More", {{4, "Global/Cabinet Blend", "Cabinet Blend"}, {5, "Global/DelayMixCtrl", "Delay Mix"}, {6, "Global/ReverbMixCtrl", "Reverb Mix"}}},
   });
+  std::vector<Page> perf = {
+    {"Edit Performance", {{0, "@PerfTags", "Perform. Tags"}, {1, "Performance/PerformanceTempoEnable", "Perform. Tempo"},
+                          {2, "@PerfMidi", "MIDI Settings"}, {3, "@PerfSlots", "Slot Settings"}, {4, "Performance/Tempo", "Tempo"},
+                          {5, "Performance/Key", "Key"}, {6, "Performance/Mode", "Tonality"}}}};
+  std::string text[5][5];
+  for (int k = 0; k < 5; ++k) {
+    const std::string slot = "Slot " + std::to_string(k + 1);
+    text[k][0] = slot + " MIDI";
+    for (int i = 0; i < 4; ++i) text[k][1 + i] = "Performance/" + slot + (i < 2 ? "/MIDI Message 1/" : "/MIDI Message 2/") + (i % 2 ? "Number" : "Mode");
+    const std::string* t = text[k];
+    perf.push_back({t[0].c_str(), {{4, t[1].c_str(), "Device A"}, {5, t[2].c_str(), "MIDI Message", t[1].c_str()},
+                                   {6, t[3].c_str(), "Device B"}, {7, t[4].c_str(), "MIDI Message", t[3].c_str()}}});
+  }
+  add("Perform", perf);
 }
 
 // Stomp pages that the update file's X/ProfilerViews.xml does not have: Kemper Fuzz, Double Tracker, Pulse / Saw Slicer

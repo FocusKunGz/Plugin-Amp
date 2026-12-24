@@ -1162,6 +1162,9 @@ void KernAmp::OnIdle()
 
 void KernAmp::ProcessMidiMsg(const IMidiMsg& msg)
 {
+#if !defined(APP_API)
+  SendMidiMsg(msg);   // for the next plug-in: hosts that hand MIDI down a chain (REAPER) take it from the output of one that has one
+#endif
   // Settings > MIDI channel: 0 = omni; otherwise only that channel's messages (the device's own MIDI channel setting)
   const int chan = mMidiChan.load(std::memory_order_relaxed);
   if (chan != 0 && msg.Channel() != chan - 1) return;
@@ -1285,6 +1288,7 @@ void KernAmp::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
   SyncChangedParams(*core);
   mRack.DrainWrites(*core);
   mRack.SendHostTempo(*core);   // after the panel's writes: the host tempo wins over a stale one in the ring
+  for (int status, number; mRack.TakeMidiOut(status, number);) SendMidiMsg({0, (uint8_t)status, (uint8_t)number});
 
 #if defined(APP_API)
   // Standalone app: +5 dB on top of the Output parameter (2026-12-13, owner: too quiet), automatic, so the Output / master

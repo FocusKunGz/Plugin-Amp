@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 #include <utility>
@@ -39,7 +40,7 @@ struct Col { const char* label; float w; int key; };
 const Col kCols[] = {{"Name", 0.27f, 0}, {"Date", 0.16f, 2}, {"Author", 0.14f, 1}, {"Gain", 0.1f, 4}, {"Favorite", 0.07f, -1}, {"Amp Name", 0.13f, 3},
                      {"Cabinet Name", 0.13f, -1}};
 const Col kPerfCols[] = {{"#", 0.07f, -1}, {"Name", 0.31f, -1}, {"Date", 0.21f, -1}, {"Author", 0.17f, -1}, {"Comment", 0.24f, -1}};
-constexpr float kCardH = 82, kCardLowH = 42, kCardHeadH = 24;   // a slot card of the right column (low on the Rigs page), and its title row
+constexpr float kCardH = 81, kCardLowH = 42, kCardHeadH = 24;   // a slot card of the right column (low on the Rigs page), and its title row
 
 
 int effectSlot(RackButton b) {   // index into LcdState::chain*, -1 = not an effect slot
@@ -152,6 +153,7 @@ const RigManagerView::Hit* RigManagerView::hitAt(float x, float y, int kind) con
 }
 
 void RigManagerView::Open() {
+  m_engine.PanelClosed();   // covered now
   m_selRig.clear();
   refresh();
   if (selRow() >= 0) ensureVisible(selRow());
@@ -358,6 +360,7 @@ void RigManagerView::drawDetails(IGraphics& g) {
         const float px = head.R - 16, py = head.MH();
         g.DrawArc(pc, px, py, 6.f, 40.f, 320.f, nullptr, 1.6f);
         g.DrawLine(pc, px, py - 8, px, py - 1, nullptr, 1.6f);
+        if (!p.unused) m_hits.push_back({IRECT(head.R - 28, head.T, head.R, head.B), 25, k});   // before the card: the first hit counts
       }
       const RackEngine::RigInfo r = empty ? RackEngine::RigInfo() : m_engine.InfoOf(s.rig);
       const std::pair<const char*, std::string> lines[] = {{height < kCardH ? "Rig" : "Rig Name", r.name}, {"Amp", r.ampTag}, {"Cabinet", r.cabTag}};
@@ -384,12 +387,18 @@ void RigManagerView::drawDetails(IGraphics& g) {
     g.DrawText(IText(12.f, kDim, "Roboto-Regular", EAlign::Near, EVAlign::Middle), "Tempo", IRECT(dr.L + 12, y, dr.L + 112, y + 22));
     g.DrawRect(kDim, IRECT(dr.L + 118, y + 4, dr.L + 132, y + 18));
     if (p.tempoOn) g.FillRect(kText, IRECT(dr.L + 121, y + 7, dr.L + 129, y + 15));
-    if (p.tempo > 0) {
-      char bpm[24];
-      snprintf(bpm, sizeof bpm, "%.1f bpm", p.tempo / 64.0);
-      g.DrawText(IText(12.f, kText, "Roboto-Regular", EAlign::Near, EVAlign::Middle), bpm, IRECT(dr.L + 140, y, dr.R - 12, y + 22));
-    }
+    if (p.tempo > 0) g.DrawText(IText(12.f, kText, "Roboto-Regular", EAlign::Near, EVAlign::Middle), (perfNumber(pi, 16417) + " bpm").c_str(), IRECT(dr.L + 140, y, dr.R - 12, y + 22));
+    if (!p.unused) m_hits.push_back({IRECT(dr.L + 112, y, dr.L + 138, y + 22), 26, 0});
+    m_hits.push_back({IRECT(dr.L + 138, y, dr.R - 8, y + 22), 22, 16417});
     y += 22;
+    const float half = dr.L + 185;   // the key, then the tonality
+    for (int id : {16433, 16432}) {
+      const float x = id == 16432 ? dr.L + 118 : half;
+      const std::string s = fw.formatValue(id == 16432 ? "Performance/Key" : "Performance/Mode", PerfBank::MetaValue(p.meta, id));
+      g.DrawText(IText(12.f, kText, "Roboto-Regular", EAlign::Near, EVAlign::Middle), s.empty() ? "-" : s.c_str(), IRECT(x, y, x + 60, y + 22));
+      if (!p.unused) m_hits.push_back({IRECT(x - 4, y, id == 16432 ? half - 4 : dr.R - 8, y + 22), 27, id});
+    }
+    kv("Key", "");
     kv("Comment", p.comment, 16407);
     y += 4;
     cards(kCardH);
@@ -508,7 +517,7 @@ void RigManagerView::drawChain(IGraphics& g) {
   const IRECT kr(cr.L, cr.T + kCellsH, cr.R, cr.B);
   g.DrawLine(kLine, kr.L, kr.T, kr.R, kr.T, nullptr, 1.f);
   if (openMod == Module::Count || L.home) {
-    g.DrawText(IText(12.f, kDim, "Roboto-Regular", EAlign::Center, EVAlign::Middle), "click an effect in the chain to edit its knobs, double-click = on / off, right-click to change the effect, drag it onto another slot to swap the two", kr);
+    g.DrawText(IText(12.f, kDim, "Roboto-Regular", EAlign::Center, EVAlign::Middle), "click an effect in the chain to edit its knobs, double-click = on / off, right-click = another effect or a preset, drag it onto another slot to swap the two", kr);
     return;
   }
   // like the real Rig Manager's module editor: list icon + green effect name at the left, the morph bar in the middle, power /
@@ -517,10 +526,10 @@ void RigManagerView::drawChain(IGraphics& g) {
   const IColor led(255, 84, 220, 150);
   const IColor red(255, 214, 72, 60), blue(255, 60, 140, 214);
   for (int k = 0; k < 3; ++k) g.FillRoundRect(led, IRECT(kr.L + 14, kr.T + 9 + 5.f * k, kr.L + 30, kr.T + 12 + 5.f * k), 1.f);
-  if (m_engine.Model().OpenModule() == Module::Amp || m_engine.Model().OpenModule() == Module::Cab)   // the list: pick another rig's amp / cabinet
-    m_hits.push_back({IRECT(kr.L + 8, kr.T + 2, kr.L + 36, kr.T + 28), 18, 0});
+  m_hits.push_back({IRECT(kr.L + 8, kr.T + 2, kr.L + 36, kr.T + 28), 18, 0});
+  m_modName = IRECT(kr.L + 40, kr.T + 4, kr.L + 320, kr.T + 26);
   g.DrawText(IText(14.f, led, "Roboto-Regular", EAlign::Near, EVAlign::Middle),
-             clip(L.slotName.empty() ? L.title : L.plain || L.morphPage ? L.slotName : L.slotName + ": " + L.title, 270, 14).c_str(), IRECT(kr.L + 40, kr.T + 4, kr.L + 320, kr.T + 26));
+             clip(L.slotName.empty() ? L.title : L.plain || L.morphPage ? L.slotName : L.slotName + ": " + L.title, 270, 14).c_str(), m_modName);
   {  // morph bar: rig sound (red) .. morph sound (blue); drag to move the position
     m_morphBar = IRECT(kr.MW() - 220, kr.T + 5, kr.MW() + 220, kr.T + 25);
     g.FillRoundRect(IColor(255, 30, 30, 32), m_morphBar.GetPadded(3.f), 4.f);
@@ -855,7 +864,7 @@ void RigManagerView::OnMouseDown(float x, float y, const IMouseMod& mod) {
         case 14: m_dragMorph = true; setMorphFrom(x); break;
         case 15: m_engine.ToggleLock(); break;
         case 16: chooseMore(); return;
-        case 18: chooseProfile(m_engine.Model().OpenModule() == Module::Cab); return;
+        case 18: chooseEffect(); return;
         case 19: {   // a slot card: a click plays it, a second press within 400 ms renames it
           const int perf = shownPerf();
           if (perf < 0) return;
@@ -868,6 +877,20 @@ void RigManagerView::OnMouseDown(float x, float y, const IMouseMod& mod) {
         case 22: if (twice(h.kind, h.value)) edit(m_tab == 1 ? 2 : 1, h.value, h.r, detailRig(), shownPerf()); return;
         case 23: setTag(detailRig(), 5, m_engine.Info(detailRig()).favourite ? "" : RackEngine::kOwner); break;
         case 24: storeMenu(); return;
+        case 25: {
+          const bool ok = m_engine.ToggleSlot(shownPerf(), h.value), on = m_engine.Performances().at((size_t)shownPerf()).slotOn[(size_t)h.value];
+          said(ok, "slot " + std::to_string(h.value + 1) + (on ? " is on" : " is off: a pedal does not load it"));
+          break;
+        }
+        case 26: {
+          const int pi = shownPerf();
+          std::map<int, int> v = {{16416, !m_engine.Performances().at((size_t)pi).tempoOn}};
+          if (v[16416] && pi == m_engine.LoadedPerformance()) v[16417] = (int)std::lround(m_engine.TempoBpm() * 64);   // the tempo of the moment
+          const bool ok = m_engine.SetPerformanceValues(pi, v);
+          said(ok, v[16416] ? "all slots play at " + perfNumber(pi, 16417) + " bpm" : "each slot plays at its rig's tempo");
+          break;
+        }
+        case 27: chooseKey(h.value); return;
         case 17: { const IRECT& tr = h.r; m_modScroll += y < tr.MH() ? -1 : 1; break; }
         case 13:   // chain power button: open that module if needed, then toggle it
           if (m_engine.Model().OpenModule() != ModuleOfButton((RackButton)h.value)) m_engine.HandleButton((RackButton)h.value);
@@ -918,10 +941,19 @@ void RigManagerView::edit(int kind, int id, const IRECT& r, const std::string& p
   } else if (kind == 2) {
     const Performance& p = m_engine.Performances().at((size_t)perf);
     if (p.unused && id != 16384) return;   // a name makes it a performance
-    was = p.unused ? std::string() : id == 16384 ? p.name : id == 16407 ? p.comment : id == 16408 ? p.author : p.slots[(size_t)(id - 16385)].name;
-  }
+    was = p.unused ? std::string() : id == 16384 ? p.name : id == 16407 ? p.comment : id == 16408 ? p.author
+          : id > 16408 ? perfNumber(perf, id) : p.slots[(size_t)(id - 16385)].name;
+  } else if (kind == 3) was.clear();
   m_edit = {kind, id, path, perf, was};
   GetUI()->CreateTextEntry(*this, IText(13.f, COLOR_BLACK, "Roboto-Regular", EAlign::Near), r, was.c_str());
+}
+
+std::string RigManagerView::perfNumber(int perf, int id) const {
+  const std::vector<uint8_t>& meta = m_engine.Performances().at((size_t)perf).meta;
+  const int v = PerfBank::MetaValue(meta, id);
+  char s[24];
+  snprintf(s, sizeof s, "%.1f", v / 64.0);
+  return id == 16417 ? s : PerfBank::MetaValue(meta, id - 1) == 1 ? std::to_string(v + 1) : std::string();
 }
 
 int RigManagerView::gapAt(float y) const {
@@ -1032,8 +1064,11 @@ static int enabled(bool can) { return can ? IPopupMenu::Item::kNoFlags : IPopupM
 void RigManagerView::contextMenu(float x, float y) {
   const IRECT lr = listRect();
   const int row = lr.Contains(x, y) ? m_scroll + (int)((y - lr.T) / kRowH) : rowCount();
-  if (const Hit* h = hitAt(x, y, 7)) chooseEffect((RackButton)h->value);
-  else if (const Hit* card = hitAt(x, y, 19)) slotMenu(card->value, card->r);
+  if (const Hit* h = hitAt(x, y, 7)) {
+    const RackButton b = (RackButton)h->value;
+    if (m_engine.Model().OpenModule() != ModuleOfButton(b)) m_engine.HandleButton(b);   // what is chosen goes into the open module
+    chooseEffect();
+  } else if (const Hit* card = hitAt(x, y, 19)) slotMenu(card->value, card->r);
   else if (row < rowCount()) { if (m_tab == 1) perfMenu(row); else rigMenu(row); }
 }
 
@@ -1114,6 +1149,25 @@ void RigManagerView::slotMenu(int k, const IRECT& card) {
   addItem(m_menu, "Rename...", enabled(full), [=] { edit(2, 16385 + k, IRECT(card.L + 30, card.T, card.R - 30, card.T + kCardHeadH), "", pi); });
   addItem(m_menu, "Copy to Your Rigs", enabled(full), [=] { exportSlot(pi, k); });
   addItem(m_menu, "Clear", enabled(full), [=] { said(m_engine.ClearSlot(pi, k), "slot " + std::to_string(k + 1) + " is empty"); });
+  m_menu.AddSeparator();
+  for (int d = 0; d < 2; ++d) {   // what loading the slot sends (the page MIDI Settings behind PERFORM's key Edit)
+    const int id = 16450 + 32 * k + 4 * d;
+    const std::string now = perfNumber(pi, id);
+    addItem(m_menu, std::string("Program Change to MIDI Device ") + "AB"[d] + (now.empty() ? "..." : ": " + now + "..."), enabled(full), [=] {
+      m_note = "type the program number (1-128) that loading the slot sends, or nothing";
+      edit(2, id, IRECT(card.L + 30, card.T, card.R - 30, card.T + kCardHeadH), "", pi);
+    });
+  }
+  showMenu();
+}
+
+void RigManagerView::chooseKey(int id) {
+  const int pi = shownPerf(), now = PerfBank::MetaValue(m_engine.Performances().at((size_t)pi).meta, id);
+  clearMenu();
+  for (int i = 0; i <= (id == 16432 ? 12 : 2); ++i) {
+    const std::string s = m_engine.Firmware().formatValue(id == 16432 ? "Performance/Key" : "Performance/Mode", i);
+    addItem(m_menu, s.empty() ? "-" : s, i == now ? IPopupMenu::Item::kChecked : 0, [=] { said(m_engine.SetPerformanceValues(pi, {{id, i}}), "saved"); });
+  }
   showMenu();
 }
 
@@ -1192,20 +1246,17 @@ void RigManagerView::setMorphFrom(float x) {
 }
 
 void RigManagerView::chooseMore() {
-  m_moreMenu.Clear();
-  // tags, not AddItem(str, index): that is the insert position, the tag stayed -1 and every entry was Redo (2026-12-23)
-  static const char* const kName[] = {"Copy", "Paste", "Undo", "Redo"};
-  for (int i = 0; i < 4; ++i) m_moreMenu.AddItem(new IPopupMenu::Item(kName[i], IPopupMenu::Item::kNoFlags, i));
-  m_moreMenu.SetFunction([this](IPopupMenu* menu) {
-    const IPopupMenu::Item* it = menu->GetChosenItem();
-    if (!it) return;
-    static const RackButton kB[] = {RackButton::Copy, RackButton::Paste, RackButton::Undo, RackButton::Redo};
-    m_engine.HandleButton(kB[it->GetTag() & 3]);
-    SetDirty(false);
-  });
-  float mx, my;
-  GetUI()->GetMouseDownPoint(mx, my);
-  GetUI()->CreatePopupMenu(*this, m_moreMenu, mx, my);
+  clearMenu();
+  static const std::pair<const char*, RackButton> kItems[] = {{"Copy", RackButton::Copy}, {"Paste", RackButton::Paste}, {"Undo", RackButton::Undo}, {"Redo", RackButton::Redo}};
+  for (const auto& i : kItems) addItem(m_menu, i.first, 0, [=] { m_engine.HandleButton(i.second); });
+  if (m_engine.CanStorePreset()) {
+    m_menu.AddSeparator();
+    addItem(m_menu, "Store as Preset...", 0, [=] {
+      m_note = "type a name for the preset (none: nothing is stored)";
+      edit(3, 0, m_modName);
+    });
+  }
+  showMenu();
 }
 
 // With altKey() a soft knob edits that parameter's Morph value instead of its own; `remove`: it is not morphed any more
@@ -1269,71 +1320,75 @@ void RigManagerView::OnTextEntryCompletion(const char* str, int valIdx) {
     m_scroll = 0;
   } else if (text != e.was && !(text.empty() && (e.id == 1 || (e.id >= 16384 && e.id < 16390)))) {   // written at once; a name is never empty
     if (e.kind == 1) setTag(e.path, e.id, text);
+    else if (e.kind == 3) said(m_engine.StorePreset(text), "preset stored: " + text);
+    else if (e.id == 16417) said(m_engine.SetPerformanceValues(e.perf, {{e.id, std::max(20 * 64, std::min(16383, (int)std::lround(std::atof(text.c_str()) * 64)))}}), "saved");
+    else if (e.id > 16417) {   // a slot's program change
+      const int n = std::max(0, std::min(128, std::atoi(text.c_str()))), device = (e.id - 16450) % 32 / 4;
+      const std::string ab(1, "AB"[device]);
+      said(m_engine.SetPerformanceValues(e.perf, {{e.id - 2, device + 1}, {e.id - 1, n > 0}, {e.id, std::max(0, n - 1)}}),
+           n == 0 ? "sends nothing to device " + ab : "sends program " + std::to_string(n) + " to device " + ab +
+               (m_engine.MidiOutOn(device) ? "" : " -- when \"Send to " + ab + "\" is on (SYSTEM on the front panel, page Perform Mode: MIDI)"));
+    }
     else said(m_engine.SetPerformanceString(e.perf, e.id, text), "saved: " + text);
   }
   refresh();
   SetDirty(false);
 }
 
-// Right-click menu: every effect type of the firmware's list, one sub-menu per category (hover a category to see its effects), the current one ticked.
-void RigManagerView::chooseEffect(RackButton slot) {
-  const auto* types = m_engine.Firmware().listEntries("ClassicTypes");
-  if (!types || types->empty()) return;
-  PanelModel& pm = m_engine.Model();
-  if (pm.OpenModule() != ModuleOfButton(slot)) m_engine.HandleButton(slot);   // open the slot (the type change acts on the open module)
-  SetDirty(false);
-  if (pm.OpenModule() != ModuleOfButton(slot) || pm.StompTypeNrpn() < 0) return;   // Rig, Input, Amp, Cabinet, Output: no effect to choose
-  const int cur = pm.Value(pm.StompTypeNrpn(), 0);
-  m_typeMenu.Clear();
-  // Grouped by category (headings are non-selectable titles): categories in the order the list first reaches them.
-  std::vector<std::string> cats;
-  std::map<std::string, std::vector<const std::pair<int, std::string>*>> byCat;
-  for (const auto& t : *types) {
-    std::string c = m_engine.Firmware().typeFamily(t.first);
-    if (c.empty()) c = "-empty-";
-    if (!byCat.count(c)) cats.push_back(c);
-    byCat[c].push_back(&t);
-  }
-  auto pick = [this](IPopupMenu* menu) {
-    const IPopupMenu::Item* it = menu->GetChosenItem();
-    if (!it) return;
-    m_engine.Model().SetType(it->GetTag());
-    SetDirty(false);
+// What the open module can be instead: right-click on its block, or the list icon of its page. An effect: category > effect > its
+// presets (owner, 2026-12-24), its default settings first; what leaves no choice has no level of its own ("-empty-", an effect
+// without presets). AMP and CABINET: presets, or those of the rigs in the folder -- they replace only that half of the rig.
+void RigManagerView::chooseEffect() {
+  using Item = IPopupMenu::Item;
+  const PanelModel& pm = m_engine.Model();
+  const auto all = std::make_shared<const std::vector<RackEngine::Preset>>(m_engine.Presets());
+  auto add = [&](IPopupMenu& m, size_t i, const std::string& name, bool tick) {
+    addItem(m, name, tick ? Item::kChecked : 0, [=] { said(m_engine.LoadPreset((*all)[i]), ""); });
   };
-  for (const auto& c : cats) {
-    auto* sub = new IPopupMenu();   // owned by the parent item
-    for (const auto* t : byCat[c])
-      sub->AddItem(new IPopupMenu::Item(t->second.empty() ? "(empty)" : t->second.c_str(),
-                                        t->first == cur ? IPopupMenu::Item::kChecked : IPopupMenu::Item::kNoFlags, t->first));
-    sub->SetFunction(pick);
-    m_typeMenu.AddItem(c.c_str(), sub);
+  auto presets = [&](IPopupMenu& m, size_t i) {   // from there to the next effect: the user's own, a line, the firmware's
+    for (const size_t first = i; i < all->size() && !(*all)[i].isDefault(); ++i) {
+      if (i > first && (*all)[i].file.empty() && !(*all)[i - 1].file.empty()) m.AddSeparator();
+      add(m, i, (*all)[i].name, (*all)[i].loaded);
+    }
+  };
+  SetDirty(false);
+  clearMenu();
+  if (pm.StompTypeNrpn() < 0) {
+    const Module open = pm.OpenModule();
+    const auto rigs = open == Module::Amp || open == Module::Cab ? m_engine.ProfileChoices(open == Module::Cab) : std::vector<std::pair<std::string, std::string>>();
+    if (all->empty() && rigs.empty()) return;   // Rig, Input, Output
+    auto *own = new IPopupMenu(), *others = new IPopupMenu();
+    m_menu.AddItem("Presets", own);
+    m_menu.AddItem("From Rigs", others);
+    presets(*own, 0);
+    for (const auto& r : rigs) addItem(*others, r.first, 0, [=] { said(m_engine.SwapProfile(r.second, open == Module::Cab), ""); });
+  } else {
+    const int cur = pm.Value(pm.StompTypeNrpn(), 0);
+    std::vector<std::string> cats;                       // in the order the firmware's list reaches them
+    std::map<std::string, std::vector<size_t>> effects;  // their headings in `all`
+    for (size_t i = 0; i < all->size(); ++i) {
+      if (!(*all)[i].isDefault()) continue;
+      std::string c = m_engine.Firmware().typeFamily((*all)[i].type);
+      if (c.empty()) c = "-empty-";
+      if (!effects.count(c)) cats.push_back(c);
+      effects[c].push_back(i);
+    }
+    for (const auto& c : cats) {
+      IPopupMenu* to = &m_menu;
+      if (effects[c].size() > 1) m_menu.AddItem(c.c_str(), to = new IPopupMenu());   // owned by its item
+      for (size_t i : effects[c]) {
+        const RackEngine::Preset& fx = (*all)[i];
+        const std::string name = fx.type == 0 ? c : fx.name;
+        if (i + 1 == all->size() || (*all)[i + 1].isDefault()) { add(*to, i, name, fx.type == cur); continue; }
+        auto* sub = new IPopupMenu();
+        to->AddItem(name.c_str(), sub)->SetChecked(fx.type == cur);
+        add(*sub, i, "Default", false);
+        sub->AddSeparator();
+        presets(*sub, i + 1);
+      }
+    }
   }
-  m_typeMenu.SetFunction(pick);
-  float mx, my;
-  GetUI()->GetMouseDownPoint(mx, my);
-  GetUI()->CreatePopupMenu(*this, m_typeMenu, mx, my);
-}
-
-// The list icon of the Amplifier / Cabinet page (iPad Rig Manager): the amp or cabinet profiles of the rigs in the folder; the pick
-// replaces only that half of the loaded rig.
-void RigManagerView::chooseProfile(bool cab) {
-  const auto choices = m_engine.ProfileChoices(cab);
-  if (choices.empty()) return;
-  m_profMenu.Clear();
-  m_profPaths.clear();
-  for (const auto& c : choices) {
-    m_profMenu.AddItem(new IPopupMenu::Item(c.first.c_str(), IPopupMenu::Item::kNoFlags, (int)m_profPaths.size()));   // tag, not AddItem(str, index)
-    m_profPaths.push_back(c.second);
-  }
-  m_profMenu.SetFunction([this, cab](IPopupMenu* menu) {
-    const IPopupMenu::Item* it = menu->GetChosenItem();
-    if (!it || it->GetTag() < 0 || (size_t)it->GetTag() >= m_profPaths.size()) return;
-    m_engine.SwapProfile(m_profPaths[(size_t)it->GetTag()], cab);
-    SetDirty(false);
-  });
-  float mx, my;
-  GetUI()->GetMouseDownPoint(mx, my);
-  GetUI()->CreatePopupMenu(*this, m_profMenu, mx, my);
+  showMenu();
 }
 
 }  // namespace kernamp

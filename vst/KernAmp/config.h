@@ -25,7 +25,9 @@
 // MIDI in since 2026-11-19: Program Change selects a rig (panel/MidiAssign.h). In VST3 this adds an event
 // input bus; the audio buses are unchanged.
 #define PLUG_DOES_MIDI_IN 1
-#define PLUG_DOES_MIDI_OUT 0
+// MIDI out since 2026-12-24: the program changes of a performance slot for external devices (off until switched on in
+// SYSTEM > Perform Mode: MIDI), and in a plug-in what came in (KernAmp::ProcessMidiMsg).
+#define PLUG_DOES_MIDI_OUT 1
 #define PLUG_DOES_MPE 0
 // v0: no params/state to serialize -- declaring empty chunks is a known host-incompat source.
 #define PLUG_DOES_STATE_CHUNKS 0

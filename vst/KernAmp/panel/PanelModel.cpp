@@ -82,7 +82,7 @@ void PanelModel::SetRig(const KiprRig* rig, const std::vector<uint8_t>* bootStre
   m_loaded = m_values;
   for (const auto& kv : edits)
     if (LoadedValue(kv.first, kv.first >= kMorphId ? -1 : -2) != kv.second) m_values[kv.first] = m_edited[kv.first] = kv.second;
-  if (m_open != Module::System) {   // SYSTEM's page stays: rigs are given their program changes one after the other
+  if (m_open != Module::System && m_open != Module::Performance) {   // these stay: rigs / slots are given their program changes one after the other
     m_open = Module::Count;
     m_page = 0;
   }
@@ -321,6 +321,7 @@ std::string PanelModel::ViewIdFor(Module m) const {
     case Module::Output: return "Output";
     case Module::Rig: return "Rig";
     case Module::System: return "System";
+    case Module::Performance: return "Perform";
     default: return m_fw->viewForType(TypeOf(m));
   }
 }
@@ -385,6 +386,8 @@ bool PanelModel::ItemVisible(const ViewItem& it, int slot) const {
       }
     }
   }
+  if (e == "Panel/LCD/MainMode is PerformMode") return (m_mode == 3) != neg;
+  if (e == "Performance/PerformanceTempoEnabled") return (m_mode == 3 && m_perform.tempo) != neg;
   if (e == "Patch/Tempo Enabled") e = "Patch/TempoEnable";   // the rig's tempo switch: note values with it, times without
   if (const int n = m_fw->nrpnFor(e); n >= 0) return (Value(n, 0) != 0) != neg;
   // Other conditions are not evaluated yet. Of a "X" / "!X" pair show the "X" branch, so mutually
@@ -738,7 +741,7 @@ void PanelModel::Rebuild() {
     CollectPage(knobs, buttons, pages);
     m_page = std::min(m_page, pages - 1);
     L.subtitle = std::to_string(m_page + 1) + "/" + std::to_string(pages);
-    if (m_open == Module::Input || m_open == Module::Output || m_open == Module::Rig || m_open == Module::System) {
+    if (m_open == Module::Input || m_open == Module::Output || m_open == Module::Rig || m_open == Module::System || m_open == Module::Performance) {
       // as on the device: no signal chain (but on the Morph page), "OUTPUT Section" small over the page's name in the dark box
       std::string sec = ViewIdFor(m_open);
       for (auto& ch : sec) ch = (char)std::toupper((unsigned char)ch);

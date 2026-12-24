@@ -226,6 +226,37 @@ uint8_t* PerfBank::MetaValues(std::vector<uint8_t>& b, int want, size_t n) {
   return nullptr;
 }
 
+namespace {
+int valueEvent(int id, size_t& n) {   // the event that value is in, and how many it has
+  const int event = id < 16416 ? 16384 : id < 16448 ? id & ~15 : id & ~31;
+  n = event == 16384 ? 5 : event < 16448 ? 2 : 16;
+  return event;
+}
+}  // namespace
+
+int PerfBank::MetaValue(const std::vector<uint8_t>& meta, int id) {
+  size_t n;
+  const int event = valueEvent(id, n);
+  const uint8_t* p = MetaValues(const_cast<std::vector<uint8_t>&>(meta), event, n);   // only read
+  int v = 0;
+  for (int k = 0; p && k < 5; ++k) v = v << 7 | p[5 * (id - event) + k];
+  return v;
+}
+
+void PerfBank::SetMetaValue(std::vector<uint8_t>& meta, int id, int value) {
+  size_t n;
+  const int event = valueEvent(id, n);
+  if (!MetaValues(meta, event, n)) {   // a performance from before the firmware had these
+    const uint8_t head[] = {0x00, 0xF0, (uint8_t)(13 + 5 * n), 0x00, 0x20, 0x33, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00,
+                            (uint8_t)(event >> 14), (uint8_t)(event >> 7 & 0x7F), (uint8_t)(event & 0x7F)};
+    meta.insert(meta.end(), std::begin(head), std::end(head));
+    meta.resize(meta.size() + 5 * n, 0);
+    meta.push_back(0xF7);
+  }
+  uint8_t* p = MetaValues(meta, event, n) + 5 * (id - event);
+  for (int k = 4; k >= 0; --k, value >>= 7) p[k] = (uint8_t)(value & 0x7F);
+}
+
 std::string PerfBank::OverlayStamp(const std::string& folder) {
   if (folder.empty()) return std::string();
   std::error_code ec;

@@ -186,6 +186,9 @@ class RackEngine {
   bool InitPerformance(int index);                            // no rigs, name and settings as the device creates one
   bool MovePerformance(int from, int to);                     // the others move up (bank performances: the order is the bank's)
   bool SetPerformanceString(int index, int id, const std::string& text);   // 16384 name, 16385.. slot names, 16407 comment, 16408 author
+  bool SetPerformanceValues(int index, const std::map<int, int>& values);  // its settings, by the numbers of PerfBank::MetaValue
+  bool ToggleSlot(int index, int slot);                       // a slot that is off is not loaded by a pedal; slot 0 is always on
+  bool MidiOutOn(int device) const { return m_own.at(kMidiOut + device) != 0; }   // SYSTEM's "Send to A" / "B"
   // Rig Manager selects a performance / slot (Performance/Index, Performance/SlotIndex): performance mode,
   // that position, that slot (an empty slot is only selected, nothing loads).
   void SelectPerformance(int index, int slot);
@@ -224,6 +227,20 @@ class RackEngine {
   // PASTE here would do. An unsaved change of the rig (STORE, UNDO). 2026-12-19, with the settings since 2026-12-23.
   std::vector<std::pair<std::string, std::string>> ProfileChoices(bool cab) const;   // (name, rig path)
   bool SwapProfile(const std::string& srcPath, bool cab);
+  // Presets of the open module -- an effect slot, AMP or CABINET: the user's own (<rig folder>/Presets), then those of the
+  // firmware (the tables of its F/factory.db), by name. An effect slot has them for one effect type after the other, each under
+  // a heading, the type's default settings. Loading one is one step of UNDO. False: not possible (Error()).
+  struct Preset {
+    int type = 0;                        // effects
+    std::string name, file;              // file: one of the user's own, a rig file
+    std::vector<uint8_t> rig;            // the firmware's: a rig file with that module only
+    bool loaded = false;                 // the one loaded last, if the slot still has that effect
+    bool isDefault() const { return file.empty() && rig.empty(); }
+  };
+  std::vector<Preset> Presets();
+  bool LoadPreset(const Preset& p);
+  bool CanStorePreset() const;           // there is something in the open module that can be a preset
+  bool StorePreset(const std::string& name);   // it becomes a new one of the user's
   const PerformanceLibrary& Performances();
   // PERFORM mode: a MIDI Program Change picks a slot. Every slot has a fixed address: bank 1..5 (Bank Select LSB, CC 32)
   // and program 0..127, counting the slots in order (performance 1 slot 1 = bank 1 / program 0 ... performance 125
@@ -270,7 +287,7 @@ class RackEngine {
   // page; RIG held makes the rig a favourite, TAP held is the beat scanner; LOCK waits for the keys of the modules to lock.
   void KeyDown(RackButton b);
   void KeyUp();
-  void PanelClosed() { KeyUp(); setLockMode(false); }
+  void PanelClosed() { KeyUp(); setLockMode(false); closeList(); if (m_panel.OpenModule() == Module::Performance) m_panel.PressExit(); }
   bool TextWanted(std::string& text);                // see RackHost
   void TextEntered(const std::string& text);
   float ButtonLight(RackButton b) const;            // see RackHost::ButtonLight
@@ -320,7 +337,7 @@ class RackEngine {
   static int Midi7To14(int v) { return v <= 64 ? v * 128 : 8192 + ((v - 64) * 8191 + 31) / 63; }   // 64 -> 8192, 127 -> 16383
   std::string FormatValue(const char* path, int value) const;
   std::string knobText(RackKnob k, int value) const;
-  double TempoBpm() const;                          // the rig's tempo (Patch/Tempo)
+  double TempoBpm() const;                          // the tempo that plays: the performance's or the rig's
 
   // ---- host tempo (DAW sync) ----
   // While following is on and the host reports a tempo, the rig tempo (Patch/Tempo, which the DSP's tempo
@@ -378,6 +395,8 @@ class RackEngine {
   KemperCore* BeginBlock(bool offline, double budgetSec = 0);
   void EndBlock();
   void DrainWrites(KemperCore& core);
+  // A program change for an external MIDI device, sent when a performance slot is loaded; false: none is waiting. Every block.
+  bool TakeMidiOut(int& status, int& number);
   // changes whenever the engine is torn down: a new engine (possibly at the old one's address) follows
   uint32_t EngineGeneration() const { return m_engineGen.load(std::memory_order_acquire); }
   // test hook: every NRPN delivered -- audio thread (ring, host tempo), or the warm-up (re-sends after Release)
@@ -578,10 +597,12 @@ class RackEngine {
   bool m_wahToVolume = false;   // WahToVolumeRouting as last evaluated (Idle), for ResetVolumePedal
   int linkNrpn(int i) const;
   // Device settings the DSP has no part in: Master/Link MainOutput, Headphone, MonitorOutput, DirectOutput, SpdifOutput (which of
-  // the volumes 16256.. MASTER VOLUME moves; all, as the device comes) and Performance/Direct Select Enable ("Perf.Load": what
-  // CC 48 / 49 do in PERFORM; 0 Pending, 1 Keep Slot, 2 Slot 1)
-  static constexpr int kOutLink = 100501, kPerfLoad = 100900;
-  std::map<int, int> m_own = {{kOutLink, 1}, {kOutLink + 1, 1}, {kOutLink + 2, 1}, {kOutLink + 3, 1}, {kOutLink + 4, 1}, {kPerfLoad, 0}};
+  // the volumes 16256.. MASTER VOLUME moves; all, as the device comes), Performance/Direct Select Enable ("Perf.Load": what
+  // CC 48 / 49 do in PERFORM; 0 Pending, 1 Keep Slot, 2 Slot 1) and Global/MidiOutPortA, B (+ 4: their MIDI channels): whether the
+  // two external devices get the program changes of the performance slots
+  static constexpr int kOutLink = 100501, kPerfLoad = 100900, kMidiOut = 102000;
+  std::map<int, int> m_own = {{kOutLink, 1}, {kOutLink + 1, 1}, {kOutLink + 2, 1}, {kOutLink + 3, 1}, {kOutLink + 4, 1}, {kPerfLoad, 0},
+                              {kMidiOut, 0}, {kMidiOut + 1, 0}, {kMidiOut + 4, 0}, {kMidiOut + 5, 0}};
   void syncLinksToModel();           // these, the links and the pedals: the model forgets them with every rig
   bool linkWrite(int nrpn, int v);   // Flush: one of these changed on a page, or a pedal's knob turned; true if it was one
   int activeStompsOfKind(bool wah) const;   // Stomps.xml "PedalWahType Used" / "PedalPitchType Used", counted
@@ -639,6 +660,17 @@ class RackEngine {
   void selectPerf(int perf, int slot, bool debounce);
   int firstRig(int perf) const;       // the first slot of that performance that holds a rig
   bool editPerf(int index, const std::function<void(PerfBank::Perf&)>& change);
+  // Settings of a performance being turned on the pages behind Edit (the selected one): written once the knob rests
+  std::map<int, int> m_perfSet;
+  int m_perfSetIndex = 0;
+  std::chrono::steady_clock::time_point m_perfSetAt;
+  void perfEdit(int id, int v);
+  bool perfWrite(int nrpn, int v);    // Flush: one of these; true if it was one
+  void storePerfSet();
+  int perfTempo() const;
+  int tempoParam() const { return perfTempo() >= 0 && !HostTempoActive() ? 16417 : 512; }   // the tempo that plays: Performance/Tempo, or Patch/Tempo
+  void sendSlotMidi();
+  std::atomic<int> m_midiOut[2] = {{-1}, {-1}};   // UI -> audio thread, per device: status * 256 + number, -1 = nothing to send
   bool followsRig(const std::string& label, std::vector<uint8_t> rig) const;
   struct SlotRig { int slot; std::vector<uint8_t> rig; std::string name; };
   bool putRigs(int index, const std::vector<SlotRig>& rigs);   // into slots of one performance, in one go
@@ -670,14 +702,8 @@ class RackEngine {
   std::string rigTag(int id) const;                  // a string of the loaded rig as it stands
   std::unique_ptr<Performance> m_perfClip;           // Arrange: COPY
   bool putPerformance(int index, const Performance& from);
-  void toggleSlot(int slot);
   const std::vector<uint8_t>* changedRig(int slot) const;   // another rig in that slot of the selected performance, not stored yet
   std::vector<std::string> m_rigs;       // Rigs, Parts from rigs, Snapshots: the files
-  struct Preset {
-    int type = 0;                        // effects
-    std::string name, file;              // file: one of the user's own, a rig file
-    std::vector<uint8_t> rig;            // one that came with the firmware: a rig file with that module only. Neither: the type's default settings
-  };
   std::vector<Preset> m_presets;         // Effects, Parts
   std::map<int, std::vector<Preset>> m_factory;   // the firmware's, by ClipKind
   std::string m_factoryDir;
@@ -698,11 +724,10 @@ class RackEngine {
   bool listAutoload() const;
   bool listButton(RackButton b);
   void loadEntry();
-  bool loadPreset(const Preset& p, Module m);
   std::map<Module, Preset> m_preset;     // the preset loaded into it last (as long as the rig is)
-  void findPresets();
   std::string presetFolder(Module m) const;
-  bool storePreset(Module m, const std::string& path);
+  std::string newPreset(const std::string& name);   // the file of a new one for the open module
+  bool storePreset(const std::string& path);        // the open module into that file
 
   // STORE: what (StoreWhat, with a module open), then Replace / Store As / Rename for the preset, the rig or the performance slot
   enum class Dlg { None, ConfirmDelete, StoreWhat, StorePreset, StoreRig, StoreSlot, PickSlot, Name, Notice };

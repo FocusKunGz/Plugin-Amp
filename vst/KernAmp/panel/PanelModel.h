@@ -30,6 +30,7 @@ enum class Module : int {
   Input, StompA, StompB, StompC, StompD, Amp, Eq, Cab, X, Mod, Delay, Reverb, Output, Rig,
   System,
   Tempo, VolumePedal,   // no pages of their own: what "Lock Tempo" and "Lock Vol.Pedal" on the RIG pages lock
+  Performance,          // behind PERFORM's soft key Edit
   Count
 };
 
@@ -133,6 +134,7 @@ struct PerformView {
   int number = 0, count = 0, active = -1;
   std::array<std::string, 5> slots;
   std::array<bool, 5> empty{}, on{};
+  bool tempo = false;              // the performance's own tempo plays, not the rig's
 };
 
 struct PanelState {
