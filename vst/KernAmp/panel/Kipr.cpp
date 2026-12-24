@@ -10,7 +10,6 @@
 #include "FirmwareUi.h"
 
 #include <algorithm>
-#include <set>
 
 namespace kernamp {
 
@@ -109,13 +108,14 @@ std::vector<int> limitWahManual(std::vector<int> v) {
   return v;
 }
 
+
 int rigTempo(const KiprRig& r) {
   int v = 7680;   // 120 bpm
   r.value(512, v);
   return v;
 }
 
-std::vector<Msg> rigPayload(const KiprRig& r, const FirmwareUi& fw) {
+std::vector<Msg> rigPayload(const KiprRig& r, const FirmwareUi& fw, bool fixedFx) {
   auto get = [&](int n) -> const std::vector<int>* { auto it = r.params.find(n); return it == r.params.end() ? nullptr : &it->second; };
   auto getOr = [&](int n, std::vector<int> def) { const auto* v = get(n); return v ? *v : def; };
   std::vector<Msg> m;
@@ -141,6 +141,12 @@ std::vector<Msg> rigPayload(const KiprRig& r, const FirmwareUi& fw) {
   if (const auto* v = get(1152)) if (!v->empty()) m.push_back(encMulti(1152, padValues(1152, *v, fw)));
   for (int n : {1280, 1408, 1536}) m.push_back(encMulti(n, padValues(n, getOr(n, {}), fw)));
   for (int n : {6400, 6528, 6656, 6784, 7168, 7424, 7680, 7808}) m.push_back(encMulti(n, limitWahManual(padValues(n, getOr(n, {}), fw))));
+  if (fixedFx)
+    for (int n : kFixedFx) {
+      std::vector<int> v = getOr(n, FixedFxUnit(n, r));
+      if (v.size() > 1 && v[1]) v[0] = 1;   // the firmware's rule (Patch.xml): what sounds is armed
+      m.push_back(encMulti(n, v));
+    }
   m.push_back(encSingle(512, tempo));   // until 2026-12-23 always 7680, as in the captured streams (rigs at 120 bpm): every rig played at 120
   return m;
 }
@@ -194,6 +200,23 @@ std::vector<Msg> postRigSettings(bool slim, int tempo) {
 }
 
 }  // namespace
+
+std::vector<int> FixedFxUnit(int base, const KiprRig& r) {   // tools/kipr2stream.py: FIXED_FX
+  switch (base) {
+    case 640: {
+      int pitch = 64;
+      r.value(kTranspose, pitch);
+      return {pitch != 64, pitch != 64, 64};
+    }
+    case 645: return {0, 0, 0, 8192};
+    case 655: return {0, 0, 8192};
+    case 660: return {0, 0, 3};
+    case 665: return {0, 0, 8192, 8192, 16383};
+    case 675: return {0, 0, 8192, 0, 16383};
+    case 680: return {0, 0, 8192, 0, 12288};
+    default: return {0, 0, 0};
+  }
+}
 
 bool LooksLikeKipr(const std::vector<uint8_t>& b) {
   return b.size() >= 8 && b[0] == 'K' && b[1] == 'T' && b[2] == 'h' && b[3] == 'd';
@@ -287,8 +310,8 @@ bool WriteKipr(const std::vector<uint8_t>& b, const std::map<int, int>& values,
     const int v = values.at(id), k = id - 0x5200;
     return (uint32_t)(v && k >= 0 && k < 128 && k % 32 == 0 ? 0x5100 + k / 32 : v);
   };
+  std::vector<std::pair<uint32_t, std::vector<uint8_t>>> events;   // delta, payload
   std::vector<uint8_t> track, tail;
-  std::set<int> carried;              // parameter ids the file has blocks for
   size_t i = start;
   while (i < end) {
     const size_t evStart = i;
@@ -303,9 +326,43 @@ bool WriteKipr(const std::vector<uint8_t>& b, const std::map<int, int>& values,
     const size_t lenAt = i;
     i = varlen(b, i, n);
     if (n > end - i) { err = "truncated event"; return false; }
-    std::vector<uint8_t> p(b.begin() + (long)i, b.begin() + (long)(i + n));
+    events.emplace_back(delta, std::vector<uint8_t>(b.begin() + (long)i, b.begin() + (long)(i + n)));
     i += n;
     (void)lenAt;
+  }
+  // Units an older file does not have, as the device's files have them; the edits go in below.
+  KiprRig has;
+  std::string none;
+  ParseKipr(b, has, none);
+  auto touched = [&](int base, int n) {
+    for (int id : {base, kMorphId + base}) {
+      const auto it = values.lower_bound(id);
+      if (it != values.end() && it->first < id + n) return true;
+    }
+    return false;
+  };
+  // The effect-button slots (ModMatrix "Remote I..IIII", 0x5200 + 32 k, 13 values: Source, 4 x Type / Modifier / NRPN): product
+  // 2, func 6, the firmware's defaults (Source 0, Type 1, Modifier 1, NRPN 0).
+  for (int base = 0x5200; base < 0x5280; base += 32) {
+    if (has.params.count(base) || !touched(base, 13)) continue;
+    std::vector<uint8_t> p = {0x00, 0x20, 0x33, 0x02, 0x00, 0x06, 0x00};
+    p.resize(12 + 5 * 13);
+    put35(&p[7], (uint32_t)base);
+    for (int j = 0; j < 13; ++j) put35(&p[12 + 5 * (size_t)j], j % 3 ? 1 : 0);
+    p.push_back(0xF7);
+    events.emplace_back(0, p);
+  }
+  for (int base : kFixedFx) {
+    const std::vector<int> unit = FixedFxUnit(base, has);
+    // the pitch too: without the unit a new pitch would switch the Transpose on when the rig is loaded again
+    if (has.params.count(base) || (!touched(base, (int)unit.size()) && !(base == kFixedFx[0] && touched(kTranspose, 1)))) continue;
+    std::vector<uint8_t> p = {0x00, 0x20, 0x33, 0x00, 0x00, 0x02, 0x00, (uint8_t)(base >> 7), (uint8_t)(base & 0x7F)};
+    for (int v : unit) { p.push_back((uint8_t)(v >> 7)); p.push_back((uint8_t)(v & 0x7F)); }
+    p.push_back(0xF7);
+    events.emplace_back(0, p);
+  }
+  for (auto& ev : events) {
+    std::vector<uint8_t>& p = ev.second;
     if (p.size() >= 9 && p[0] == 0x00 && p[1] == 0x20 && p[2] == 0x33) {
       const int func = p[5];
       const bool f7 = p.back() == 0xF7;
@@ -320,13 +377,13 @@ bool WriteKipr(const std::vector<uint8_t>& b, const std::map<int, int>& values,
         bool changed = false;
         for (size_t k = 0; k < (half ? half : nVals); ++k) {
           const int id = base + (int)k, a = old(k), b = old(half + k);
-          carried.insert(id);
           own.push_back(std::max(0, edited(id, a)));
           const int m = edited(kMorphId + id, a == b ? -1 : b);
           morph.push_back(m < 0 ? own[k] : m);
           changed |= own[k] != a || morph[k] != b;
         }
         if (changed) {
+          if (own.size() > 1 && own[1] && std::find(std::begin(kFixedFx), std::end(kFixedFx), base) != std::end(kFixedFx)) own[0] = morph[0] = 1;   // see rigPayload
           p[5] = own == morph ? 2 : 8;
           if (own != morph) own.insert(own.end(), morph.begin(), morph.end());
           std::vector<uint8_t> v;
@@ -336,10 +393,8 @@ bool WriteKipr(const std::vector<uint8_t>& b, const std::map<int, int>& values,
         }
       } else if (func == 6 && restEnd >= 12 && get35(&p[7]) >= 16384) {   // <slot> <id: 5 x 7 bit> (<value: 5 x 7 bit>)*
         int id = (int)get35(&p[7]);
-        for (size_t k = 12; k + 5 <= restEnd; k += 5, ++id) {
-          carried.insert(id);
+        for (size_t k = 12; k + 5 <= restEnd; k += 5, ++id)
           if (values.count(id)) put35(&p[k], armValue(id));
-        }
       } else if (func == 4 && p.size() >= 13) {   // <slot> 00 <bank> 00 00 <len_hi> <len_lo> <data>
         auto it = blobs.find(p[8]);
         if (it != blobs.end()) {
@@ -365,25 +420,7 @@ bool WriteKipr(const std::vector<uint8_t>& b, const std::map<int, int>& values,
         }
       }
     }
-    putVarlen(track, delta);
-    track.push_back(0xF0);
-    putVarlen(track, (uint32_t)p.size());
-    track.insert(track.end(), p.begin(), p.end());
-  }
-  // The effect-button slots (ModMatrix "Remote I..IIII", 0x5200 + 32 k, 13 values: Source, 4 x Type / Modifier / NRPN): a
-  // file without them gets the whole unit, as the device's files have it (product 2, func 6), values not edited at the
-  // firmware's defaults (Source 0, Type 1, Modifier 1, NRPN 0).
-  for (int k = 0; k < 4; ++k) {
-    const int base = 0x5200 + 32 * k;
-    bool edited = false;
-    for (int j = 0; j < 13; ++j) if (values.count(base + j) && !carried.count(base + j)) edited = true;
-    if (!edited) continue;
-    std::vector<uint8_t> p = {0x00, 0x20, 0x33, 0x02, 0x00, 0x06, 0x00};
-    p.resize(12 + 5 * 13);
-    put35(&p[7], (uint32_t)base);
-    for (int j = 0; j < 13; ++j) put35(&p[12 + 5 * (size_t)j], values.count(base + j) ? armValue(base + j) : j % 3 ? 1 : 0);
-    p.push_back(0xF7);
-    putVarlen(track, 0);
+    putVarlen(track, ev.first);
     track.push_back(0xF0);
     putVarlen(track, (uint32_t)p.size());
     track.insert(track.end(), p.begin(), p.end());
@@ -398,7 +435,7 @@ bool WriteKipr(const std::vector<uint8_t>& b, const std::map<int, int>& values,
 }
 
 std::vector<uint8_t> BuildRigStream(const KiprRig& rig, const FirmwareUi& fw, bool slim, int hwModel) {
-  const auto payload = rigPayload(rig, fw);
+  const auto payload = rigPayload(rig, fw, hwModel == 4);
   std::vector<Msg> m;
   m.push_back(encSingle(16135, hwModel));   // Global/DSPHardwareModel
   m.push_back(encSingle(16003, 1));

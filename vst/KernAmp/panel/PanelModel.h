@@ -31,12 +31,14 @@ enum class Module : int {
   System,
   Tempo, VolumePedal,   // no pages of their own: what "Lock Tempo" and "Lock Vol.Pedal" on the RIG pages lock
   Performance,          // behind PERFORM's soft key Edit
-  Count
+  FixedFx,              // the first of the MK 2's eight fixed effects (kFixedFx): pages of RIG, each locked on its own
+  Count = FixedFx + 8
 };
 
 struct LedState {
   uint32_t rgb = 0;     // display colour (0xRRGGBB); meaningful when on
   bool on = false;
+  bool dim = false;     // on, but its section (STOMPS / EFFECTS) is off
 };
 
 // A list over the page: what BROWSE, TYPE and the rig page's first two soft keys go through (RackEngine fills it)
@@ -66,6 +68,8 @@ struct LcdState {
   std::array<bool, 9> chainOn{};
   std::array<bool, 9> chainEmpty{};      // no effect in that slot
   std::array<bool, 9> chainLocked{};     // module locked (kept across rig changes)
+  bool fixedFx = false;                  // an MK 2: fixed effects before A and between MOD and DLY; the names of those that are on
+  std::array<std::vector<std::string>, 2> fixedOn;
   std::string cabName;                   // Rig Manager's chain strip: the cabinet's tag (the chain arrays above only cover the amp)
   bool cabOn = true;
   int chainSel = -1;                     // edit page: the chain slot (0..8) of the open module, -1 = none (INPUT, OUTPUT ...)
@@ -170,6 +174,12 @@ class PanelModel {
   // The open stomp slot gets this effect type, with the firmware's default settings or (keep) the slot's own as they are -- an
   // empty slot has none, and gets switched on with its first effect. One step of UNDO; false: nothing changed.
   bool SetType(int type, bool keep = false);
+  // The fixed effect whose RIG page is open, Module::Count if none; the parts RIG falls into in the Rig Manager: 0 its settings,
+  // 1 the fixed effects before A, 2 those after MOD
+  bool HasFixedFx() const { return Value(16135) == 4; }   // Global/DSPHardwareModel: an MK 2
+  Module FixedFxPage() const { return fixedFxPage(m_page); }
+  int RigPart() const { return rigPart(m_page); }
+  int FirstPage(int rigPart) const;
   int Page() const { return m_page; }
   void SetPage(int p) { m_page = std::max(0, p); Rebuild(); }
   // Every knob and switch of the open module, whatever the LCD page (the Rig Manager shows them all at once). It is soft knob /
@@ -311,6 +321,8 @@ class PanelModel {
   int OnOffNrpn(Module m) const;            // a module's on/off NRPN, -1 if none (or an empty slot)
   std::string ViewIdFor(Module m) const;
   std::string SlotPath(const std::string& viewParam, int slot) const;
+  Module fixedFxPage(int page) const;
+  int rigPart(int page) const { const Module m = fixedFxPage(page); return m == Module::Count ? 0 : (int)m - (int)Module::FixedFx < 6 ? 1 : 2; }
   bool ItemVisible(const ViewItem& it, int slot) const;
   const ViewItem* SyncToggle(const View* v) const;
   void CollectPage(std::vector<const ViewItem*>& knobs, std::vector<const ViewItem*>& buttons, int& pages) const;

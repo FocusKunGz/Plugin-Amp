@@ -26,6 +26,16 @@ class FirmwareUi;
 // Among a rig's values (PanelModel, WriteKipr), this + a parameter's number is that parameter's Morph value. -1 = not morphed.
 constexpr int kMorphId = 1 << 20;
 
+// The fixed effects of the MK 2, a RIG page each, and where their units begin: Arm (it is in the DSP's graph), Mute (1 = it sounds,
+// despite the name), then its settings; the pitch of the Transpose is Patch/Transpose. The DSP starts with the Transpose on, the
+// others off, and keeps them over a rig change, so BuildRigStream sends them with every rig (MK 2): what the file has, or off --
+// but the Transpose on when an older file has a pitch. Until 2026-12-24 they were not sent, and rigs whose Transpose is switched
+// off played a semitone flat (ten of the owner's).
+constexpr int kFixedFx[] = {640, 645, 650, 655, 660, 665, 675, 680};   // Transpose, Noise Gate, Compressor, Pure Booster, Wah Wah, Vintage Chorus, Air Chorus, Double Tracker
+constexpr int kTranspose = 516;
+struct KiprRig;
+std::vector<int> FixedFxUnit(int base, const KiprRig& rig);   // the unit of a rig whose file has none, as the device writes it
+
 struct KiprRig {
   std::map<int, std::vector<int>> params;      // nrpn (block start) -> values
   // func 8 blocks: the morph targets of the block's parameters (same start, same length as its `params` entry). The
@@ -70,7 +80,8 @@ std::vector<uint8_t> RigChangeStream(const std::vector<uint8_t>& bootStream, int
 bool LooksLikeKipr(const std::vector<uint8_t>& bytes);
 
 // Writes a rig file: `original` (a .kipr/.krig) with the given parameter values (nrpn -> 14-bit value,
-// only parameters the file already carries are changed) and string tags (ProfMIDI string id -> text,
+// only parameters the file already carries are changed; units an older file lacks are added whole for the
+// effect buttons and the fixed effects) and string tags (ProfMIDI string id -> text,
 // e.g. the rig name) replaced. Every other byte -- header, event order, blobs, unknown events -- is
 // kept as it was, so the result is the original rig with exactly those edits. `blobs` (bank -> payload, as
 // the DSP sends them after profiling) replace the payload of blob events the file already carries.

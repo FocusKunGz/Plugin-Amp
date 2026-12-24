@@ -77,6 +77,7 @@ class RigManagerView : public iplug::igraphics::IControl {
   void setMorphFrom(float x);
   void chooseMore();
   void onPage(int idx, const std::function<void(int)>& f);   // act on knob / switch idx of the open module (all of it is one page here)
+  void openCell(int value);                                  // the module of that block of the chain: its key + 100 x the part of RIG
   void chooseEffect();                                       // menu: what the open module can be instead
   void refresh();                 // rebuild both lists from the engine (filter, sort, search)
   void load(int row);             // play that row of the list
@@ -157,7 +158,7 @@ class RigManagerView : public iplug::igraphics::IControl {
   std::string perfNumber(int perf, int id) const;   // a number of a performance as it is typed: its tempo, a slot's program change
   int gapAt(float y) const;                   // performance rows: the place between two rows a dragged one goes to
   int m_modScroll = 0;                        // first visible row of the open module's knobs
-  Module m_modScrollMod = Module::Count;
+  int m_modScrollMod = -1;
   iplug::igraphics::IRECT m_morphBar;
   bool m_dragMorph = false;
   int m_dragKnob = -1;                        // the soft knob being dragged (0..3)

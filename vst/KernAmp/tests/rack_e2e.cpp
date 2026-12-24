@@ -1152,16 +1152,30 @@ int main(int argc, char** argv) {
     check(L.popup && L.popupLabel == "Redo", "REDO shows what it redid", L.popupValue);
     e.HandleButton(RackButton::Undo);
     e.HandleButton(RackButton::Exit);
-    e.HandleButton(RackButton::Stack);
-    check(L.popup && L.popupLabel == "STACK" && L.popupValue == "Bypassed", "STACK shows its state", L.popupValue);
-    e.HandleButton(RackButton::Stack);
-    check(L.popupValue == "On", "...and On again", L.popupValue);
+    {   // STACK, a module's key, ON/OFF: the lights show the state, no message on the display (as on the device)
+      const std::string before = L.popupLabel + L.popupValue;
+      e.HandleButton(RackButton::Stack);
+      const bool off = !lit(RackButton::Stack) && L.popupLabel + L.popupValue == before;
+      e.HandleButton(RackButton::Cab);
+      const std::string says = L.popupLabel + " " + L.popupValue;   // a page of the section that is off
+      e.HandleButton(RackButton::Cab);
+      e.HandleButton(RackButton::Stack);
+      check(off && says == "STACK section is off" && lit(RackButton::Stack), "STACK off and on: its light, no message; a page opened meanwhile says so", says);
+    }
     e.HandleButton(RackButton::Tap);
     check(L.popup && L.popupLabel.compare(0, 5, "Tempo") == 0 && !L.popupValue.empty(), "TAP shows the tempo", L.popupLabel + " = " + L.popupValue);
-    e.HandleButton(RackButton::Delay);
+    e.HandleButton(RackButton::Reverb);
     if (e.Model().CanToggleOnOff()) {
+      const bool on = e.Model().OpenModuleOn();
+      const std::string before = L.popupLabel + L.popupValue;
+      float lo = 1, hi = 0;   // the open module's key: pulses while the module is on, blinks while it is off
+      auto watch = [&] { lo = 1; hi = 0; for (int i = 0; i < 60; ++i, std::this_thread::sleep_for(std::chrono::milliseconds(10))) { lo = std::min(lo, e.ButtonLight(RackButton::Reverb)); hi = std::max(hi, e.ButtonLight(RackButton::Reverb)); } return (int)(lo * 100) * 1000 + (int)(hi * 100); };
+      const int first = watch();
       e.HandleButton(RackButton::OnOff);
-      check(L.popup && (L.popupValue == "On" || L.popupValue == "Off"), "ON/OFF shows the module's state", L.popupLabel + " " + L.popupValue);
+      const bool other = e.Model().OpenModuleOn() == !on;
+      const int second = watch();
+      check(other && L.popupLabel + L.popupValue == before && first == (on ? 75100 : 75) && second == (on ? 75 : 75100),
+            "ON/OFF switches the open module, no message; its key pulses while it is on and blinks while it is off", std::to_string(first) + " -> " + std::to_string(second));
       e.HandleButton(RackButton::OnOff);
     }
     e.HandleButton(RackButton::Exit);
@@ -1453,24 +1467,18 @@ int main(int argc, char** argv) {
     // morph button (CC 80) and the rig's Momentary option (Patch/MorphSwitchMode); CC 50-54 on the rig already loaded
     {
       const int nMode = fw.nrpnFor("Patch/MorphSwitchMode");
-      e.Model().Receive(nMode, 1, false);   // momentary: held = morph sound
-      e.HandleMidiCC(80, 1);
-      const std::string a = L.popupValue;
-      e.HandleMidiCC(80, 0);
-      const std::string b = L.popupValue;
-      e.Model().Receive(nMode, 0, false);   // latching: each press toggles, the release does nothing
-      e.HandleMidiCC(80, 1);
-      const std::string c = L.popupValue;
-      e.ShowKnobValue("x", "x");
-      e.HandleMidiCC(80, 0);
-      const std::string d = L.popupValue;
-      e.HandleMidiCC(80, 1);
-      const std::string f = L.popupValue;
-      check(a == "On" && b == "Off" && c == "On" && d == "x" && f == "Off", "CC 80: momentary follows press / release, latching toggles per press",
-            a + " " + b + " / " + c + " " + d + " " + f);
+      const int nTimes[2] = {fw.nrpnFor("Patch/MorphRampRise"), fw.nrpnFor("Patch/MorphRampFall")}, times[2] = {e.Model().Value(nTimes[0]), e.Model().Value(nTimes[1])};
+      for (int n : nTimes) e.Model().Receive(n, 0, false);   // at once
       std::string seq;
+      auto cc = [&](int n, std::initializer_list<int> values) { for (int v : values) { e.HandleMidiCC(n, v); e.Idle(0); seq += e.MorphPosition() > 8192 ? "On " : "Off "; } };
+      e.Model().Receive(nMode, 1, false);   // momentary: held = morph sound
+      cc(80, {1, 0});
+      e.Model().Receive(nMode, 0, false);   // latching: each press toggles, the release does nothing
+      cc(80, {1, 0, 1});
+      check(seq == "On Off On On Off ", "CC 80: momentary follows press / release, latching toggles per press", seq);
+      seq.clear();
       e.SetLatchPedal(true);   // a latching pedal sends 127 and 0 on alternate presses: the value is the state, whatever came before
-      for (int v : {0, 127, 127, 0, 0, 127, 0}) { e.HandleMidiCC(80, v); seq += L.popupValue + " "; }
+      cc(80, {0, 127, 127, 0, 0, 127, 0});
       e.SetLatchPedal(false);
       check(seq == "Off On On Off Off On Off ", "CC 80 from a latching pedal: 127 = morph on, 0 = off", seq);
       {   // a Morph value given in the Rig Manager (Option + a knob, 2026-12-23)
@@ -1523,15 +1531,12 @@ int main(int argc, char** argv) {
         const int k = (int)(it - list.begin()) % 5;
         const std::string rig = e.Settings().rigPath;
         e.Model().Receive(nMode, 1, false);
-        e.HandleMidiCC(50 + k, 1);
-        e.Idle(0);
-        const std::string on = L.popupLabel + " " + L.popupValue;
-        e.HandleMidiCC(50 + k, 0);
-        e.Idle(0);
-        check(on == "Morph On" && L.popupValue == "Off" && e.Settings().rigPath == rig, "CC 5x on the rig already loaded: the morph button",
-              "CC " + std::to_string(50 + k) + ": " + on + ", then " + L.popupValue);
+        seq.clear();
+        cc(50 + k, {1, 0});
+        check(seq == "On Off " && e.Settings().rigPath == rig, "CC 5x on the rig already loaded: the morph button", "CC " + std::to_string(50 + k) + ": " + seq);
       }
       e.Model().Receive(nMode, 0, false);
+      for (int i : {0, 1}) e.Model().Receive(nTimes[i], times[i], false);
       for (int i = 0; i < 4; ++i) e.Idle(0);
     }
     // the assignment a rig file brings along (func 6, id and values 5 x 7 bit), written out here byte by byte: II = X on / off
@@ -1564,8 +1569,8 @@ int main(int argc, char** argv) {
       e.HandleMidiCC(75, 0);
       e.Flush(nullptr);
       R.render(1);
-      check(e.Model().Value(enA) == !before && sent(enA) == !before && L.popupLabel == "Effect Button I",
-            "CC 75 with nothing assigned: module A on / off (the original Remote's I)", L.popupLabel + " = " + L.popupValue);
+      check(e.Model().Value(enA) == !before && sent(enA) == !before,
+            "CC 75 with nothing assigned: module A on / off (the original Remote's I)", std::to_string(before) + " -> " + std::to_string(sent(enA)));
       {
         const auto led = e.EffectButtonLed(0);
         const auto& m = e.Model().State().moduleLed[(size_t)Module::StompA];
@@ -1580,7 +1585,7 @@ int main(int argc, char** argv) {
         const int held = e.Model().Value(enA);
         std::this_thread::sleep_for(std::chrono::milliseconds(1050));
         e.HandleMidiCC(75, 0);
-        check(held == !before && e.Model().Value(enA) == before, "CC 75 held for a second: module A goes back at the release", L.popupValue);
+        check(held == !before && e.Model().Value(enA) == before, "CC 75 held for a second: module A goes back at the release");
         e.Flush(nullptr);
       }
       {   // a latching pedal sends 127 and 0 on alternate presses: its value is the state (on / off), so every press counts;
@@ -1610,12 +1615,11 @@ int main(int argc, char** argv) {
       e.Flush(nullptr);
       R.renderFrames(4410);
       const bool pressOk = e.Model().Value(enD) == !d0 && sent(enD) == !d0 && sent(frD) == 1;
-      const std::string shown = L.popupLabel + " = " + L.popupValue;
       e.HandleMidiCC(76, 0);
       e.Flush(nullptr);
       R.renderFrames(4410);
       check(pressOk && sent(frD) == 0 && e.Model().Value(enD) == !d0 && !e.Model().Edits().count(frD),
-            "CC 76 on an assigned button: Toggle flips DLY, Thru holds freeze while pressed", shown);
+            "CC 76 on an assigned button: Toggle flips DLY, Thru holds freeze while pressed");
       e.HandleMidiCC(76, 1);
       e.HandleMidiCC(76, 0);
       e.Flush(nullptr);
@@ -2358,7 +2362,7 @@ int main(int argc, char** argv) {
       {
         const int nRev = stomp(8, "[EnableParam]"), rev0 = e.Model().Value(nRev);
         click(RackButton::Reverb);
-        const bool off = e.Model().Value(nRev) == !rev0 && L2.home && L2.popupLabel == "Reverb";
+        const bool off = e.Model().Value(nRev) == !rev0 && L2.home && L2.popupLabel != "Reverb";
         click(RackButton::Reverb);
         const bool back = e.Model().Value(nRev) == rev0 && L2.home;
         hold(RackButton::Reverb, 600);
@@ -2620,6 +2624,35 @@ int main(int argc, char** argv) {
         click(RackButton::Amp);
         click(RackButton::Lock);
         load(rigA);
+      }
+      {   // the MK 2's fixed effects: a rig may have a pitch and its fixed Transpose off, an effect button switches it (10 of the owner's rigs)
+        const int nOn = fw2.nrpnFor("Patch/FixedTransposeMute"), nPitch = fw2.nrpnFor("Patch/Transpose");
+        auto press = [&] { e.EffectButton(3, true); e.EffectButton(3, false); };
+        push();
+        R.render(2);
+        const auto waits = act(R, [&] { e.Model().SetValue(nPitch, 52); });
+        const std::vector<float> plain = R.lastWindow;
+        e.AssignEffectButton(3, nOn, false);
+        const auto down = act(R, press);
+        std::string what, err;
+        const bool stored = e.StoreRig(false, &what);
+        KiprRig file;
+        std::ifstream in(rigA, std::ios::binary);
+        ParseKipr(std::vector<uint8_t>(std::istreambuf_iterator<char>(in), {}), file, err);
+        const auto unit = file.params.count(640) ? file.params.at(640) : std::vector<int>();
+        load(rigB);
+        push();
+        const int other = e.Model().Value(nOn);
+        load(rigA);
+        push();
+        R.render(2);
+        const bool again = e.Model().Value(nOn) == 1 && e.Model().Value(nPitch) == 52 && !L2.edited;
+        const auto up = act(R, press);
+        R.prevWindow = plain;
+        check(waits.second < -15 && down.second > -6, "a rig's pitch waits for its fixed Transpose, effect button IIII switches it on",
+              fmtd(waits.second) + " dB, then " + fmtd(down.second) + " dB");
+        check(stored && unit.size() >= 2 && unit[0] == 1 && unit[1] == 1 && other == 0 && again && up.second > -6 && R.residual() < -15,
+              "...stored with the rig, off in the next one, on again with this one", fmtd(up.second) + " dB when it is switched off, then " + fmtd(R.residual()) + " dB from the plain sound");
       }
       {   // PROFILER, listening to the profile: ON/OFF mutes the reference amp, any other key brings it back (manual p. 381)
         const int nMute = 16069;

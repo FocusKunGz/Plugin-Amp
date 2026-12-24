@@ -206,13 +206,22 @@ void LcdRaster::renderPage(const LcdState& L) {
     return lines;
   };
   auto drawChain = [&]() {
-  // row 1: the signal chain A B C D | amp | X MOD DLY REV, boxes joined by short dashes
-  const int wSlot = 30, gap = 7, wAmp = kW - 8 * wSlot - 10 * gap, y = 17, h = 13;
-  int x = 0;
+  // row 1: the signal chain A B C D | amp | X MOD DLY REV, boxes joined by short dashes; on an MK 2 closer together, with two
+  // small ones for the fixed effects before A and after MOD (positions from its page builder)
+  const int wSlot = L.fixedFx ? 32 : 30, gap = L.fixedFx ? 1 : 7, wAmp = L.fixedFx ? 107 : kW - 8 * wSlot - 10 * gap, y = 17, h = 13;
+  int x = L.fixedFx ? 21 : 0;
+  for (int i = 0; L.fixedFx && i < 2; ++i) {
+    const int fx = i ? 329 : 4;
+    const bool on = !L.fixedOn[(size_t)i].empty() && !L.morphPage;
+    if (on) fill(fx, y, 17, h, ink);
+    else frame(fx, y, 17, h, faint);
+    if (on) fitText("Fx", fx + 1, y + 10, 15, Centre, off);
+  }
   for (int i = 0; i <= 9; ++i) {
-    hline(x + 2, y + h / 2, 3, grey);   // dash before each box and after the last
+    if (!L.fixedFx) hline(x + 2, y + h / 2, 3, grey);   // dash before each box and after the last
     x += gap;
     if (i == 9) break;
+    if (L.fixedFx && i == 7) x = 347;
     const int w = i == 4 ? wAmp : wSlot;
     const std::string& tag = L.chainTag[(size_t)i];
     if (L.morphPage) {   // RIG's Morph page: filled = has Morph values

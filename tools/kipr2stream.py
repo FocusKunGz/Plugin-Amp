@@ -180,8 +180,22 @@ def parse_kipr_events(path):
     return params, blobs
 
 
-def build_rig_payload(params, blobs, unit_sizes, unit_params):
-    """Build the 27-message rig payload matching the captured format.
+# The MK 2's fixed effects (kFixedFx in Kipr.h; keep the two in sync): first parameter of each unit -> the unit of a rig file
+# that has none. Arm, Mute (1 = it sounds), settings.
+FIXED_FX = {
+    640: [0, 0, 64],                    # Transpose: on if the rig has a pitch (516)
+    645: [0, 0, 0, 8192],               # Noise Gate
+    650: [0, 0, 0],                     # Compressor
+    655: [0, 0, 8192],                  # Pure Booster
+    660: [0, 0, 3],                     # Wah Wah
+    665: [0, 0, 8192, 8192, 16383],     # Vintage Chorus
+    675: [0, 0, 8192, 0, 16383],        # Air Chorus
+    680: [0, 0, 8192, 0, 12288],        # Double Tracker
+}
+
+
+def build_rig_payload(params, blobs, unit_sizes, unit_params, fixed_fx=False):
+    """Build the 27-message rig payload matching the captured format (fixed_fx, for the MK 2: 35).
 
     Order (from captured streams, matches ProfMIDI.xml <group id="rig">):
       1. multi  583 (patch_parallelpath)
@@ -199,6 +213,7 @@ def build_rig_payload(params, blobs, unit_sizes, unit_params):
       17. multi 1408 (tonestack) -- padded to 14
       18. multi 1536 (cabinet) -- padded to 15
       19-26. multi 6400..7808 (stomp1-8)
+      (MK 2: multi 640..680, the fixed effects)
       27. single 512=val again. Until 2026-12-23 always 7680, as in the captured streams (rigs at 120 bpm), so that
           every rig played at 120
     """
@@ -253,6 +268,15 @@ def build_rig_payload(params, blobs, unit_sizes, unit_params):
             vals = list(vals); vals[8] = (vals[8] * 3 + 5) // 10
             if len(vals) > 10: vals[10] = (vals[10] * 10000 + 8191) // 16383   # Pedal Range: see WahRangeToDsp
         msgs.append(kwire.enc_multi(nrpn, vals))
+
+    if fixed_fx:
+        for nrpn, unit in FIXED_FX.items():
+            vals = list(params.get(nrpn, unit))
+            if nrpn == 640 and nrpn not in params and params.get(515, [8192, 64])[1:2] not in ([], [64]):
+                vals[1] = 1
+            if len(vals) > 1 and vals[1]:   # what sounds is armed
+                vals[0] = 1
+            msgs.append(kwire.enc_multi(nrpn, vals))
 
     # 27. closing single 512
     msgs.append(kwire.enc_single(512, params.get(512, [7680])[0]))
@@ -341,7 +365,7 @@ def build_stream(kipr_path, profmidi_xml, slim=False, model='MK1'):
     slim=True produces a smaller stream with only DSP-essential globals
     (no LED/LCD/DAC/looper/tuner) and Main Volume at 90%.
 
-    Stream structure (130 messages in full mode, matching the captured 14.2.1 format):
+    Stream structure (130 messages in full mode, matching the captured 14.2.1 format; MK2: 8 more in each rig payload):
       [0]       single 16135=2 (MK1) / 4 (MK2): Global/DSPHardwareModel
       [1]       single 16003=1          (load-start)
       [2]       single 16097=129        (generation)
@@ -366,7 +390,7 @@ def build_stream(kipr_path, profmidi_xml, slim=False, model='MK1'):
     unit_sizes = load_unit_sizes(profmidi_xml)
     unit_params_map = load_unit_params(profmidi_xml)
     params, blobs = parse_kipr_events(kipr_path)
-    rig_payload = build_rig_payload(params, blobs, unit_sizes, unit_params_map)
+    rig_payload = build_rig_payload(params, blobs, unit_sizes, unit_params_map, fixed_fx=model == 'MK2')
     post_rig = _build_post_rig_settings(slim=slim, tempo=params.get(512, [7680])[0])
 
     msgs = []

@@ -169,7 +169,7 @@ Kemper Profiler 自己的 DSP 固件来出声，并封装为 VST3 插件。不�
   `Setup::ModMatrixAssign(slot, source, …, target)`）把 Source 写成 0x5100 + n−1（`UI/KeystateFLB_STOMP_n`，Remote / Stage 的效果键），目标从
   `ModMatrixTargetNRPNs`（模块开关、Rotary Speed、Freeze、Infinity、固定效果）里选。Type：0 Off / 1 Simple；Modifier：0 Thru / 1 Toggle（固件默认
   1 / 1）。插件（`RackEngine::effectButton`）：Source ≠ 0 时，Toggle = 每次按下把目标取反，Thru = 目标跟着键（按下 1、松开 0）；模块和固定效果开关
-  算音色修改，Freeze / Infinity / Rotary 是演奏操作（`SetGlobal`）；LCD 弹出 "Effect Button II = Delay On, …"。**这两种模式的含义是按名字推断的**
+  算音色修改，Freeze / Infinity / Rotary 是演奏操作（`SetGlobal`）；LCD 弹出 "Effect Button II = Delay On, …"（2026-12-24 起不弹了，见文末）。**这两种模式的含义是按名字推断的**
   （真正的按键处理在 ARM 原生代码 `Pedals::PedalMatrix` 里，没追完；**手册 14.2 的说法见文末“效果键 I–IIII 可以指定成 A–D 以外的”一节**：快按 = 锁定，按住 1 s 以上 = 松开就还原）。（锁存式踏板见文末 2026-12-22 “效果键 I–IIII 也按 Latching”。）**没有分配时切换模块 A–D**（原始 Remote 的 I–IIII，推断）：手头 477 个音色
   （出厂 363 + PROFILING 2-0 Pack + 其他）没有一个存了 ModMatrix，所以实际几乎总走这条（**错的，已被文末“效果键 I–IIII 可以指定成 A–D 以外的”一节取代**：存在 func 6 事件里，以前没读）。验证：`rack_e2e`（CC 75 → A 开关；模拟分配
   II = DLY Toggle + DLY Freeze Thru：按下 DLY 翻转且 Freeze 1、松开 Freeze 0、再按 DLY 回来、之后静音输入无残留 −87.6 dBFS）；App 的 `cc 75`。
@@ -326,7 +326,7 @@ cmake --build vst/KernAmp/build --config Release --target KernAmp-vst3
   另一个也要改，并用 `panel_probe <unpack-dir> <rig.kipr> --stream out` 和 Python 的输出 `cmp`。
 - 线程：面板只在 UI 线程运行；写入通过 SPSC 环交给音频线程（主机参数镜像的 NRPN 走主机参数）。`ReleaseEngine` 先清 `mReady`、
   让 `WarmCore` 中止、等 `ProcessBlock` 计数归零再销毁引擎；`RequestRewarm` 期间不允许新的 claim。
-- 按键背光（`RackHost::ButtonLight`，规则在 `RackEngine::ButtonLight`）：真机上当前状态下能用的键才亮。模块键 / RIG 键总亮；
+- 按键背光（`RackHost::ButtonLight`，规则在 `RackEngine::ButtonLight`）：真机上当前状态下能用的键才亮。模块键 / RIG 键总亮（2026-12-24 起打开着的那个模块的键会闪，见文末）；
   软键有标签才亮；EXIT 在编辑页亮；ON/OFF 在打开的模块有开关参数时亮（空效果槽不亮）；PAGE 键按页码亮；还没接功能的键
   （SYSTEM、STORE、UNDO……）不亮（2026-12-24 起都接上了；TAP 只在音色的 Tempo 开着或跟随宿主时闪，见文末）。TAP 按音色速度（`Patch/Tempo`，NRPN 512，单位 1/64 bpm）每拍闪一次，敲击 TAP（2026-11-21 起由 DSP 测量，见上文"TAP / Beat Scanner"）按最近几次
   间隔设置速度。`rack_e2e` 有对应检查。
@@ -376,12 +376,12 @@ cmake --build vst/KernAmp/build --config Release --target KernAmp-vst3
 - **SYSTEM / QUICK 键**（2026-11-19；**页面已被文末 2026-12-24 一节取代**：SYSTEM 按设备排，QUICK 是一个功能键）：设备上这两个页面编在 ARM 程序里（ProfilerGUI*.xml 不在更新包），所以由 `FirmwareUi::addPanelViews`
   用固件已有的参数拼出两个页面（标签是我们写的，范围 / 显示规则 / 值列表仍取固件，只列出当前 ProfMIDI 里有的参数）：
   SYSTEM = 影响声音的全局设置（Master Tune、Space、Pure Cabinet、各输出音量、Tuner Mute……，3 页），QUICK = 跨模块的常用音色参数
-  （Rig Volume、Definition、Clarity、Power Sagging、Pick……，3 页）。按键时 LCD 反馈：STOMPS / STACK / EFFECTS 显示 On / Bypassed，
+  （Rig Volume、Definition、Clarity、Power Sagging、Pick……，3 页）。按键时 LCD 反馈（**开 / 关的提示 2026-12-24 起去掉了，见文末**）：STOMPS / STACK / EFFECTS 显示 On / Bypassed，
   UNDO / REDO 显示改回的参数和数值，ON/OFF 显示模块开关，TAP 显示速度。值太宽放不下时用单倍字号。
 - **音色文件里的 func 8 参数块**（2026-11-19 修复）：带 Morph 的音色会把 DLY / REV（7680 / 7808）存成 func 8：和 func 2 一样的
   参数块，但带 220 个值（前 110 个是参数，后 110 个是 Morph 目标值）。以前 `Kipr.cpp` 和 `tools/kipr*.py` 只认 func 2，这种音色
   加载后整个延迟 / 混响槽丢失（类型为空）。现在取前一半；~~`WriteKipr` 只改前一半，Morph 部分原样保留~~（两半都写，已被文末“Morph 值能保存”一节取代）。PROFILING 2-0 Pack 里
-  D'Lux 65 两个音色是这种格式，修复后尾音比 EFFECTS 旁路时高 20 dB。仍未发送：640–680 的 fixed effects 块（Python 版同样不发，
+  D'Lux 65 两个音色是这种格式，修复后尾音比 EFFECTS 旁路时高 20 dB。仍未发送（**2026-12-24 起 MK 2 的流里有，见文末**）：640–680 的 fixed effects 块（Python 版同样不发，
   研究记录里追加它们输出变化 ≤ 0.2 dB）、func 6 事件（~~含义未知~~：ARM 端参数，2026-12-22 起读写，见文末“效果键 I–IIII 可以指定成 A–D 以外的”一节；仍不发给 DSP）。
 - **速度上限**：Patch/Tempo 是一个 14 位值，单位 1/64 BPM，固件范围 1280–16383 = 20–256 BPM。宿主速度 > 256 时只能夹到 256。
 - **VST3 里的界面缩放**：`PLUG_HOST_RESIZE 1`，`OnParentWindowResize` 把宿主给的窗口尺寸换算成固定布局的缩放比例，
@@ -1434,7 +1434,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - **原因**：和 Morph 同一个。锁存式踏板每踩一次只发一条消息，127 和 0 交替；CC 75–78 把 0 当作“松开”，模块 A–D / Toggle 目标不动，所以隔一次没反应。上次加的 Settings... > Latching 只管 CC 80 和 50–54。
   所有者的踏板（MeloAudio）是锁存式现在有旁证：所有者说 Neural DSP 里也一样，把映射改成 “CC absolute” 就好了；网上用户也说 MIDI Commander 第一踩发 127、第二踩发 0（有的固件是 64 / 0，代码只看是否为 0）。所有者踏板实际发的消息仍没看过。
 - **改动**（`RackEngine::effectButton` 新参数 `latch`，只有 CC 路径传 `m_latchPedal`；底栏的 I–IIII 键仍是按下 / 松开）：Latching 时消息的值 = 键的状态（所有者要的 absolute：127 开、0 关），不是翻转：
-  没分配 = 模块 A–D 设成该值；已分配 = Thru 目标设成该值，Toggle 目标里第一个设成该值、其余只在第一个改变时跟着取反（一个键交换两个效果的分配仍然能用）。值和当前状态相同时什么都不改（不算修改、不进 UNDO），LCD 仍弹出当前状态：
+  没分配 = 模块 A–D 设成该值；已分配 = Thru 目标设成该值，Toggle 目标里第一个设成该值、其余只在第一个改变时跟着取反（一个键交换两个效果的分配仍然能用）。值和当前状态相同时什么都不改（不算修改、不进 UNDO），LCD 仍弹出当前状态（2026-12-24 起不弹了）：
   换音色后模块本来就开着、踏板又发 127 时，那一踩看起来没反应，这是 absolute 本来的含义。Morph（CC 80）和槽 / 音色键（CC 50–54）不变，Latching 时仍是每条消息算一次按下（**CC 80 已被文末“效果键 I–IIII 可以指定成 A–D 以外的”一节取代**）。菜单标题改成 "MIDI pedal: Morph / slots / buttons I-IIII"。默认 Momentary，行为不变。
 - **没改、锁存式踏板同样会碰到的**（小 harness 实测，两种设置都一样）：TAP（CC 30，独立 App 的软件 TAP）隔一次才算，按 240 bpm 踩量出 119.9；演出模式的 CC 48 / 49 踩一次就一直滚动到下一踩（2 s 走了 8 个演出）。Looper（CC 81 / 82）的 0 会被当作长按后的松开（只读代码得出，没测）。所有者没提到这几个，已告知。
   **补充（同日，所有者说自己的踏板 TAP 每次都发 CC 30 = 127，没有 0）**：这种发法 TAP 是正常的，没改。实测：独立 App（软件 TAP）240 → 239.6 bpm；插件走 DSP 的 TAP（没有宿主速度时）120 → 119.9、100 → 99.9、80 → 80.0、60 → 60.3，
@@ -1477,7 +1477,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   统计（`ParseKipr`）：所有者的 403 个音色里 168 个有作者自己的分配（158 个至少有一个键不是对应的 A–D；10 个把固定效果放在键上，多数是 IIII = Fixed Transpose），出厂 363 个里 142 个。有目标的都是 Type 1 / Modifier 1（Toggle）。
 - **所以现在 I–IIII 跟着每个音色自己的分配**，没有分配的仍切换 A–D（手册说设备上没分配的键灯不亮；保留 A–D 是插件一直以来的做法）。底栏每个键下面写着它切换什么（`EffectButtonLed().what`：DLY、Freeze、X+……，+ = 不止一个）。
 - **怎么分配**：右键（或 Ctrl / Cmd + 单击）底栏的键 → 菜单（`RackEngine::EffectButtonChoices`：8 个模块的开关、已装效果有的 Freeze / Infinity / Rotary Speed、已经分配的）：选一项 = 只切换它；"Also switch" 子菜单 = 再加一个 / 去掉（最多 4 个）；
-  "Not assigned" = 回到 A–D。一步 UNDO，算音色修改，STORE / Save 写进音色或演出槽。固定效果（640–684）不列，因为在插件里没有作用，音色里已经分配的除外：实测（220 Hz 正弦，14.2.2）把 Fixed Transpose 的 640 / 641 / 642（Arm、开、−5 半音）实时写给 DSP，或者把这些块加进音色流，都不移调
+  "Not assigned" = 回到 A–D。一步 UNDO，算音色修改，STORE / Save 写进音色或演出槽。（**以下关于固定效果的说法是错的，见文末 2026-12-24“Fixed FX”**）固定效果（640–684）不列，因为在插件里没有作用，音色里已经分配的除外：实测（220 Hz 正弦，14.2.2）把 Fixed Transpose 的 640 / 641 / 642（Arm、开、−5 半音）实时写给 DSP，或者把这些块加进音色流，都不移调
   （同一个测试里普通的 Transpose 效果 −5 → 164.8 Hz），ARM 还做了别的，没再查。Alt + 单击仍是 LCD 上的分配页（只在 BROWSER 模式；能选 Thru）。
 - **CC 80 在 Latching 时按值**：127 = Morph 声音、0 = 基础声音，不管之前是什么（以前每条消息翻转一次，错开一拍就变成 0 = 开）。CC 50–54 仍是每条消息算一次按下。
 - **按手册 14.2 改的**：(1) "Latched / Momentary"：效果键快按 = 锁定；按住 1 s 以上 = 松开时把这一按改过的都还原（`m_fxBtnAt` / `m_fxBtnWas`，换音色时清掉；底栏按住鼠标也一样）。顺带的好处：锁存式踏板没选 Latching 时，隔 1 s 以上踩第二下（0）就是关。
@@ -1695,3 +1695,13 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   - MIDI：加载**另一个**槽时发它的 Program Change（只有模式 1 = PrgChg；每个设备一条），要在 SYSTEM 里打开 Send to A / B（默认关）。为此 `PLUG_DOES_MIDI_OUT` = 1（VST3 多一条事件输出总线，音频总线没变）；插件（不是 App）另外把收到的 MIDI 原样送出：REAPER 把一个有 MIDI 输出的插件的输出交给下一个插件，不转发的话后面的插件就收不到了。
     补丁 `vst/patches/iplug2-midi-out.patch`：App 和 AU 把 Program Change 发成 3 个字节（多出来的 0 会被当成第二个 Program Change），VST3 宿主不给输出列表时队列一直变长。
     没做：给设备 A / B 起名、Pedals to MIDI、MIDI THRU、PrgChg 以外的消息。
+- **Fixed FX**（MK 2 的 8 个固定效果；手册 p. 80、313–315、336；640–684）：每个一组参数，第一个是 Arm，第二个叫 "Mute" 但 **1 = 出声、0 = 旁路**，后面是设置（`kFixedFx`，`Kipr.h`）：
+  640 Transpose（音高用 `Patch/Transpose` 516，642 没用）、645 Noise Gate（647 Threshold、648 Decay）、650 Compressor（652）、655 Pure Booster（657）、660 Wah Wah（662 Pedal Mode）、665 Vintage Chorus（667–669）、675 Air Chorus（677、679）、680 Double Tracker（682、684）。
+  Arm = 0 时不出声（以前“写了 640–642 也不移调”的结论就是因为没写 Arm），所以开的时候先发 Arm = 1（`queueDsp`）。这些值换音色后留在 DSP 里，所以 MK 2 的每个音色流都带全部 8 组（`FixedFxUnit`：音色里没有的那组取默认；Transpose 在没有这组、音高又不是 0 时算开着，和以前一样响）。MK 1 没有这个功能，流不变。
+  - **修好的声音错误**：音色里有这 8 组时，`Patch/Transpose` 只在 Fixed Transpose 开着时才算数。所有者有 10 个音色存着 −1 半音、开关是关的（VOKS Basscab 2 / 3、GB - Mars CM 800 808 3 / 5、Dual Recti Red 2 / 3 的几份）：以前一直低半音，现在 220.5 Hz 进、220.5 Hz 出，按效果键 IIII 才是 208.1 Hz。
+    另有 2 个音色（4 - GB - Mars CM 800 808、5 - Crunch）的 Fixed Compressor 是开的，以前没有响。没有这 8 组的音色（出厂的全部）逐位不变（真实 DSP 对比过）；403 + 出厂共 759 个音色：不改任何值时 `WriteKipr` 逐字节还原，C++ / Python 的流相同。
+  - 面板：RIG 后面多了 8 页（每页 On/Off + 旋钮；MK 2 的 Details 页没有 Transpose 旋钮，MK 1 才有），`Module::FixedFx … + 7`（加在枚举末尾，session 里锁是按号存的）；主页效果链多了两个小格 Fx（A 前面、MOD 后面），有开着的就填满；LOCK 在它的页上只锁这一个；效果键的菜单里有它们；开着的 Fixed Wah 也算“踏板哇音”。
+    Rig Manager：效果链多两格 FX（IN 后面 = 前六个，MOD 后面 = Air Chorus + Double Tracker，`PanelModel::RigPart`），点开 = 每个效果一行（开关 + 旋钮），右键 = 打勾的列表，锁图标 = 整组。
+- **屏幕上的开 / 关提示去掉了，正在编辑的键会闪**（所有者问：“ตอนขึ้นon off kemperจริงมันขึ้นเต็มจอแบบนั้นไหม หรือว่าแค่ตัวplugin”）：从 `profiler.bin` 和 X/*.xml 看，设备在按模块键、ON/OFF、STOMPS / STACK / EFFECTS、效果键、Morph 时**不**弹任何文字，只有灯和上面的小格变；整屏的提示是插件自己加的。
+  设备有的整屏提示：GAIN / VOLUME 等旋钮的值、Undo / Redo、空模块（"Module is empty!"）、区段关着时打开它的模块（"... section is disabled"）、Pure Cabinet、Favorite、存储。现在照这样：空模块 = "<模块> / empty"，区段关着 = "STACK / section is off"（文字是我们的）。
+  灯：打开着的模块的键在开着时 100 % / 75 % 交替、关着时 75 % / 0 % 交替（比例是固件的；**快慢没查到，250 ms 一步是猜的**）；模块开着但区段关着时，LED 暗（30 %）而不是灭。

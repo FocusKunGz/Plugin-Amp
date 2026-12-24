@@ -177,8 +177,9 @@ bool FirmwareUi::load(const std::string& dirIn, std::string& err) {
 // setting is on which page, at which key or knob, was read from the page builders of the ARM program (CPUV2/profiler.bin, OS
 // 14.2.2, 2026-12-23: each loads the item's rectangle, its label and the parameter's name). The labels are ours; ranges, display
 // rules and value lists are the firmware's, and only parameters its ProfMIDI knows are listed. Left out is what a plug-in has no
-// part for (power amp, USB, network, screen, pedal sockets) and the fixed effects (they do nothing here).
+// part for (power amp, USB, network, screen, pedal sockets).
 // The last SYSTEM page is our own: settings the DSP has that the device shows nowhere.
+// RIG ends with a page for each fixed effect of the MK 2 (in the order of kFixedFx, Kipr.h); the MK 1 has a Transpose knob instead.
 // "Perform" (2026-12-24) is behind PERFORM's key Edit: the page "Edit Performance", and for each slot the page of its Slot
 // Settings with what goes to two MIDI devices when it is loaded.
 void FirmwareUi::addPanelViews() {
@@ -217,9 +218,11 @@ void FirmwareUi::addPanelViews() {
     if (at.second) m_views.push_back(v);
     else m_views[at.first->second] = v;
   };
+  static const char* const mk2 = "Profiler/Software/Feature/FeatureFixEffectsEnabled";
+  static const char* const mk1 = "!Profiler/Software/Feature/FeatureFixEffectsEnabled";
   add("Rig", {
     {"Details", {{0, "@RigTags", "Rig Tags"}, {1, "@Favorite", "Favorite"}, {2, "Patch/SpilloverMute", "Spillover Off"},
-                 {3, "@Snapshots", "Snapshots"}, {4, "Patch/Panorama", "Panorama"}, {5, "Patch/Transpose", "Transpose"},
+                 {3, "@Snapshots", "Snapshots"}, {4, "Patch/Panorama", "Panorama"}, {5, "Patch/Transpose", "Transpose", mk1},
                  {6, "Patch/DelRev Balance", "DLY+REV R."}, {7, "Patch/Volume", "Rig Volume"}}},
     {"Tempo", {{0, "Patch/TempoEnable", "Tempo Enable"},
                {1, "Performance/PerformanceTempoEnable", "Use Perf.Tempo", "Panel/LCD/MainMode is PerformMode"},
@@ -234,6 +237,18 @@ void FirmwareUi::addPanelViews() {
                {5, "Patch/MorphRampFall_AsTime", "Fall Time", "!Patch/TempoEnable"}, {5, "Patch/MorphRampFall_AsNote", "Fall Time", "Patch/TempoEnable"},
                {7, "System/MIDI/Controller011", "Morph Pedal"}}},
     {"Effect Buttons", {{0, "@Fx1", "I"}, {1, "@Fx2", "II"}, {2, "@Fx3", "III"}, {3, "@Fx4", "IIII"}}},
+    {"Transpose", {{1, "Patch/FixedTransposeMute", "On/Off", mk2}, {5, "Patch/Transpose", "Pitch", mk2}}},
+    {"Noise Gate", {{1, "Patch/FixedNoiseGateMute", "On/Off", mk2}, {5, "Patch/FixedNoiseGateThreshold", "Threshold", mk2},
+                    {6, "Patch/FixedNoiseGateRatio", "Decay", mk2}}},
+    {"Compressor", {{1, "Patch/FixedCompressorMute", "On/Off", mk2}, {5, "Patch/FixedCompressorThreshold", "Threshold", mk2}}},
+    {"Pure Booster", {{1, "Patch/FixedPureBoosterMute", "On/Off", mk2}, {5, "Patch/FixedPureBoosterVolume", "Volume", mk2}}},
+    {"Wah Wah", {{1, "Patch/FixedWahMute", "On/Off", mk2}, {5, "Patch/FixedWahMode", "Pedal Mode", mk2}}},
+    {"Vintage Chorus", {{1, "Patch/FixedVintageChorusMute", "On/Off", mk2}, {5, "Patch/FixedVintageChorusRate", "Rate", mk2},
+                        {6, "Patch/FixedVintageChorusDepth", "Depth", mk2}, {7, "Patch/FixedVintageChorusMix", "Mix", mk2}}},
+    {"Air Chorus", {{1, "Patch/FixedAirChorusMute", "On/Off", mk2}, {5, "Patch/FixedAirChorusDepth", "Depth", mk2},
+                    {6, "Patch/FixedAirChorusMix", "Mix", mk2}}},
+    {"Double Tracker", {{1, "Patch/FixedDoubleTrackerMute", "On/Off", mk2}, {5, "Patch/FixedDoubleTrackerLooseness", "Looseness", mk2},
+                        {6, "Patch/FixedDoubleTrackerStereo", "Stereo", mk2}}},
   });
   add("Input", {
     {"Input", {{4, "Input/NoiseGate Intensity", "Noise Gate"}, {5, "Input/InputCleanSense", "Clean Sens"},

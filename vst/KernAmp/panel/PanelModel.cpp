@@ -388,6 +388,7 @@ bool PanelModel::ItemVisible(const ViewItem& it, int slot) const {
   }
   if (e == "Panel/LCD/MainMode is PerformMode") return (m_mode == 3) != neg;
   if (e == "Performance/PerformanceTempoEnabled") return (m_mode == 3 && m_perform.tempo) != neg;
+  if (e == "Profiler/Software/Feature/FeatureFixEffectsEnabled") return HasFixedFx() != neg;
   if (e == "Patch/Tempo Enabled") e = "Patch/TempoEnable";   // the rig's tempo switch: note values with it, times without
   if (const int n = m_fw->nrpnFor(e); n >= 0) return (Value(n, 0) != 0) != neg;
   // Other conditions are not evaluated yet. Of a "X" / "!X" pair show the "X" branch, so mutually
@@ -407,6 +408,11 @@ void PanelModel::CollectPage(std::vector<const ViewItem*>& knobs, std::vector<co
     buttons = knobs;
     for (const auto& it : v->items)
       if (ItemVisible(it, 0)) (it.place % 8 < 4 ? buttons : knobs)[(size_t)(it.place / 8 * 4 + it.place % 4)] = &it;
+    auto blank = [](const std::vector<const ViewItem*>& i) { return std::all_of(i.end() - 4, i.end(), [](const ViewItem* p) { return !p; }); };
+    while (pages > 1 && blank(knobs) && blank(buttons)) {   // the MK 1 has no fixed effects
+      knobs.resize((size_t)--pages * 4);
+      buttons.resize(knobs.size());
+    }
     return;
   }
   const int slot = StompSlot(m_open);
@@ -427,6 +433,18 @@ void PanelModel::CollectPage(std::vector<const ViewItem*>& knobs, std::vector<co
   pages = std::max<int>(1, (int)std::max((knobs.size() + 3) / 4, (buttons.size() + 3) / 4));
 }
 
+Module PanelModel::fixedFxPage(int page) const {
+  const View* v = m_open == Module::Rig && HasFixedFx() ? m_fw->view("Rig") : nullptr;
+  const int k = v ? page - ((int)v->pages.size() - 8) : -1;   // the last eight, in the order of kFixedFx
+  return k >= 0 && k < 8 ? (Module)((int)Module::FixedFx + k) : Module::Count;
+}
+
+int PanelModel::FirstPage(int part) const {
+  int p = 0;
+  while (p < 99 && rigPart(p) != part) ++p;
+  return p < 99 ? p : 0;
+}
+
 double PanelModel::SoftKnobValue01(int i) const {
   if (m_custom.open) return i >= 0 && i < 4 ? m_custom.knob01[(size_t)i] : 0.0;
   return Knob01(SoftKnobNrpn(i));
@@ -444,7 +462,7 @@ void PanelModel::ModuleControls(std::vector<ModuleControl>& knobs, std::vector<M
   const View* v = slot ? nullptr : m_fw->view(ViewIdFor(m_open));
   for (size_t i = 0; i < k.size(); ++i) {
     const ViewItem* it = k[i];
-    if (!it) continue;
+    if (!it || rigPart((int)i / 4) != RigPart()) continue;
     const std::string path = SlotPath(it->param, slot);
     const int n = m_fw->nrpnFor(path);
     if (n < 0 || !have.insert(n).second) continue;
@@ -453,6 +471,7 @@ void PanelModel::ModuleControls(std::vector<ModuleControl>& knobs, std::vector<M
     c.index = (int)i;
     c.label = it->text.empty() ? path.substr(path.rfind('/') + 1) : it->text;
     if (v && i / 4 < v->pages.size() && v->pages[i / 4].find(" EQ") != std::string::npos) c.label = v->pages[i / 4].substr(0, v->pages[i / 4].find(' ') + 1) + c.label;
+
     c.value = m_fw->formatValue(path, ShownValue(n), &exact);
     if (!exact) c.value = "~" + c.value;
     c.v01 = Knob01(n);
@@ -461,13 +480,13 @@ void PanelModel::ModuleControls(std::vector<ModuleControl>& knobs, std::vector<M
   }
   for (size_t i = 0; i < b.size(); ++i) {
     const ViewItem* it = b[i];
-    if (!it || it->kind == "action") continue;
+    if (!it || it->kind == "action" || rigPart((int)i / 4) != RigPart()) continue;
     const std::string path = SlotPath(it->param, slot);
     const int n = m_fw->nrpnFor(path);
     if (n < 0 || !have.insert(n).second) continue;
     ModuleControl c;
     c.index = (int)i;
-    c.label = it->text.empty() ? path.substr(path.rfind('/') + 1) : it->text;
+    c.label = fixedFxPage((int)i / 4) != Module::Count ? v->pages[i / 4] : it->text.empty() ? path.substr(path.rfind('/') + 1) : it->text;
     c.on = ShownValue(n) != 0;
     if (it->kind == "modeselection") {   // a choice, not a switch: value = the entry chosen
       bool exact = true;
@@ -521,6 +540,11 @@ std::vector<int> PanelModel::ModuleUnit(Module m) const {
   else if (m == Module::Input) unit("Input/[EnableParam]");
   else if (m == Module::Tempo) out = {m_fw->nrpnFor("Patch/Tempo"), m_fw->nrpnFor("Patch/TempoEnable")};
   else if (m == Module::VolumePedal) out = {m_fw->nrpnFor("Patch/VolumePedalLocation"), m_fw->nrpnFor("Patch/VolumePedalRange")};
+  else if (m >= Module::FixedFx && m < Module::Count) {
+    const int base = kFixedFx[(int)m - (int)Module::FixedFx];
+    for (int k = 0; k < m_fw->unitSize(base); ++k) out.push_back(base + k);
+    if (m == Module::FixedFx) out.push_back(kTranspose);
+  }
   if (m == Module::Amp || m == Module::Eq) unit("Stack/Tonestack/[EnableParam]");   // the tone stack belongs to the amplifier
   return out;
 }
@@ -654,15 +678,15 @@ void PanelModel::Rebuild() {
     if (!slot) continue;
     const int type = TypeOf(m);
     const bool muted = slot <= 4 ? stompsMuted : effectsMuted;
-    const bool on = !muted && type != 0 && Value(m_fw->nrpnFor(stompPath(slot, "[EnableParam]")), 0) != 0;
     const uint32_t rgb = m_fw->typeScreenColor(type);
-    s.moduleLed[(size_t)mi] = {rgb, on && rgb > 1};
+    const bool on = type != 0 && rgb > 1 && Value(m_fw->nrpnFor(stompPath(slot, "[EnableParam]")), 0) != 0;
+    s.moduleLed[(size_t)mi] = {rgb, on && !muted, on && muted};
   }
   s.moduleLed[(size_t)Module::Input] = m_inputLed;
   s.moduleLed[(size_t)Module::Output] = m_outputLed;
   if (m_lockView)   // OUTPUT is the same for every rig anyway
     for (size_t m = 0; m < s.moduleLed.size(); ++m) s.moduleLed[m] = {0xFFFFFF, m_locked[m] || m == (size_t)Module::Output};
-  if (m_mode == 0) for (auto& l : s.moduleLed) l.on = false;   // the device is off
+  if (m_mode == 0) for (auto& l : s.moduleLed) l.on = l.dim = false;   // the device is off
   s.tunerLed = m_state.tunerLed;
   s.gain = ShownValue(m_fw->nrpnFor("Stack/Amp/Gain")) / 16383.0;
 
@@ -684,6 +708,9 @@ void PanelModel::Rebuild() {
     L.chainOn[(size_t)k] = s.moduleLed[(size_t)order[k]].on;
     L.chainEmpty[(size_t)k] = type == 0;
   }
+  L.fixedFx = HasFixedFx();
+  if (const View* v = m_fw->view("Rig"); v && L.fixedFx)
+    for (size_t k = 0; k < 8; ++k) if (Value(kFixedFx[k] + 1) != 0) L.fixedOn[k > 5].push_back(v->pages[v->pages.size() - 8 + k]);
   L.cabName = str("Stack/Cabinet/NameTag");
   L.cabOn = Value(m_fw->nrpnFor("Stack/Cabinet/[EnableParam]"), 1) != 0;
   if (m_open == Module::Count) {
@@ -745,14 +772,14 @@ void PanelModel::Rebuild() {
       // as on the device: no signal chain (but on the Morph page), "OUTPUT Section" small over the page's name in the dark box
       std::string sec = ViewIdFor(m_open);
       for (auto& ch : sec) ch = (char)std::toupper((unsigned char)ch);
-      L.slotName = sec + " Section";
+      L.slotName = FixedFxPage() == Module::Count ? sec + " Section" : "Fixed FX";
       const View* v = m_fw->view(ViewIdFor(m_open));
       if (v && m_page < (int)v->pages.size()) L.title = v->pages[(size_t)m_page];
       L.morphPage = L.title == "Morph";
       L.plain = !L.morphPage;
       for (int k = 0; k < 9; ++k)
         for (int n : ModuleUnit(order[k])) L.chainMorph[(size_t)k] |= Value(kMorphId + n, -1) >= 0;
-      if (keyLook) L.note = keyLook(L.title).text;
+      if (keyLook) L.note = keyLook(FixedFxPage() == Module::Count ? L.title : L.slotName).text;
     }
     L.page = m_page;
     L.pages = pages;
@@ -858,7 +885,7 @@ void PanelModel::Rebuild() {
       if (m_perform.valid) L.softButton = {{"Edit", "Arrange", {}, "Slot Enabled"}};
     }
   }
-  L.locked = m_open != Module::Count && m_locked[(size_t)m_open];
+  L.locked = m_open != Module::Count && m_locked[(size_t)(FixedFxPage() == Module::Count ? m_open : FixedFxPage())];
   if (m_custom.open && (m_mode == 2 || m_mode == 3)) {   // the engine's own page (effect-button assignment)
     L.home = false;
     L.locked = false;

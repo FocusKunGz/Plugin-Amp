@@ -661,6 +661,15 @@ bool RackEngine::putInto(RigState& s, Module m, const Part& p) {
   return true;
 }
 
+void RackEngine::ToggleLock() {
+  std::vector<Module> modules;
+  const int part = m_panel.RigPart();
+  for (int k = part == 1 ? 0 : 6; part && k < (part == 1 ? 6 : 8); ++k) modules.push_back((Module)((int)Module::FixedFx + k));
+  if (!part) modules.push_back(m_panel.OpenModule());
+  const bool lock = !allLocked(modules);
+  for (Module m : modules) if (IsLocked(m) != lock) ToggleLock(m);
+}
+
 void RackEngine::ToggleLock(Module m) {
   if (m == Module::Eq) m = Module::Amp;   // one lock for both (the firmware's ProfMIDI: the EQ's own is gone since 7.3)
   if (m_panel.ModuleUnit(m).empty() || !m_haveRig) return;
@@ -758,6 +767,7 @@ void RackEngine::prepareRig(bool keepFirmware) {
         m_ownBytes = bytes;
         applyLocks(bytes, edits);
         ParseKipr(bytes, m_rig, err);
+        for (int base : kFixedFx) if (!m_rig.params.count(base)) m_rig.params[base] = FixedFxUnit(base, m_rig);
         // the changes go with the rig, in its stream: sent one by one after it, the GAIN, tone stack and cabinet switch of a
         // locked module never arrived (they are host parameters, which are set to the new rig's values at the same time)
         KiprRig plays = m_rig;
@@ -999,6 +1009,7 @@ void RackEngine::queueDsp(int n, int v) {
         if (m_panel.Value(base + k, -1) >= 0) queueDsp(base + k, m_panel.Value(base + k));
   }
   if (n == 512 && tempoParam() != 512) v = perfTempo();
+  if (v && std::find(std::begin(kFixedFx), std::end(kFixedFx), n - 1) != std::end(kFixedFx)) queueDsp(n - 1, 1);   // a fixed effect: switched on, it has to be armed
   m_unsent[n] = v;
   // Profiling/StopStart and Profiling/PostProfiling are commands (start / abort a measurement, refine), not
   // settings: a new engine must not be told to start measuring again. Everything else is a state.
@@ -2834,13 +2845,13 @@ int RackEngine::ccSlotBase(int slot) const { return nrpn(ccStomp(slot, "Type").c
 void RackEngine::ccSetModule(int slot, bool on, bool cutTail) {
   const int base = ccSlotBase(slot);
   const int en = nrpn(ccStomp(slot, "[EnableParam]").c_str());
-  if (base < 0 || en < 0 || m_panel.Value(base, 0) == 0) return;   // an empty slot has nothing to switch
+  if (base < 0 || en < 0) return;
+  if (m_panel.Value(base, 0) == 0) { ShowKnobValue(kCcModuleName[slot], "empty"); return; }   // nothing to switch; the device says so too
   if (!on && cutTail) {
     const int mute = nrpn(ccStomp(slot, "StompMuteTail").c_str());
     if (mute >= 0) sendNrpn(mute, 1);
   }
   m_panel.SetValue(en, on ? 1 : 0);
-  ShowKnobValue(kCcModuleName[slot], on ? "On" : "Off");
 }
 
 int RackEngine::linkNrpn(int i) const {
@@ -2914,7 +2925,7 @@ int RackEngine::activeStompsOfKind(bool wah) const {
     const bool used = wah ? ((type >= 1 && type <= 10) || (type == 12 && mode > 1) || type == 116) : (type == 11 || type == 13);
     count += used;
   }
-  return count;
+  return count + (wah && m_panel.HasFixedFx() && m_panel.Value(661) != 0 && m_panel.Value(662) > 1);   // and the fixed Wah Wah (Patch.xml)
 }
 
 bool RackEngine::wahToVolumeRouting() const {
@@ -3034,11 +3045,10 @@ bool RackEngine::HandleMidiCC(int cc, int v) {
         m_ccAllOn = on;
       } else {
         std::vector<int> back = m_ccAllOn;
-        if (back.empty()) for (int slot = 1; slot <= 8; ++slot) back.push_back(slot);
+        if (back.empty()) for (int slot = 1; slot <= 8; ++slot) if (m_panel.Value(ccSlotBase(slot), 0) != 0) back.push_back(slot);
         for (int slot : back) ccSetModule(slot, true, false);
         m_ccAllOn.clear();
       }
-      ShowKnobValue("All Modules", on.empty() ? "On" : "Off");
       return true;
     }
     case 30: {   // TAP: 1 on press, 0 on release (one tap per press), or a lone 0 from a floorboard that sends one event
@@ -3064,7 +3074,6 @@ bool RackEngine::HandleMidiCC(int cc, int v) {
         // playing controls, not edits of the rig (as the device's footswitch macros)
         if (n >= 0) m_panel.SetGlobal(n, v != 0 ? m_panel.OnValue(n) : 0);
       }
-      ShowKnobValue(cc == 33 ? "Rotary Speed" : cc == 34 ? "Delay Infinity" : "Freeze", v != 0 ? (cc == 33 ? "Fast" : "On") : (cc == 33 ? "Slow" : "Off"));
       return true;
     }
     case 47:   // performance mode: the performance a following slot selection (50-54) loads
@@ -3341,7 +3350,6 @@ void RackEngine::HandleButton(RackButton b) {
       const int n = nrpn(path);
       if (n < 0) break;
       m_panel.SetValue(n, m_panel.Value(n) ? 0 : 1);
-      ShowKnobValue(b == B::Stomps ? "STOMPS" : b == B::Stack ? "STACK" : "EFFECTS", m_panel.Value(n) ? "On" : "Bypassed");
       break;
     }
     case B::Undo: case B::Redo: {   // what was undone / redone, with its value now
@@ -3357,15 +3365,12 @@ void RackEngine::HandleButton(RackButton b) {
       const bool morph = n >= kMorphId;
       const int v = m_panel.Value(n, morph ? -1 : 0);
       const std::string path = m_fw.pathFor(morph ? n - kMorphId : n);
-      const std::string name = path.substr(path.rfind('/') + 1) + (morph ? " Morph" : "");
+      const std::string name = fxTargetName(morph ? n - kMorphId : n) + (morph ? " Morph" : "");
       ShowKnobValue(b == B::Undo ? "Undo" : "Redo", name + ": " + (v < 0 ? "Off" : FormatValue(path.c_str(), v)));
       break;
     }
     case B::Exit: m_panel.PressExit(); break;
-    case B::OnOff:
-      m_panel.PressOnOff();
-      if (m_panel.CanToggleOnOff()) ShowKnobValue(m_panel.State().lcd.title, m_panel.OpenModuleOn() ? "On" : "Off");
-      break;
+    case B::OnOff: m_panel.PressOnOff(); break;
     case B::PageLeft: case B::PageRight: {   // on PERFORM's home page the slots (manual 14.2 p. 327)
       const int dir = b == B::PageLeft ? -1 : 1;
       if (home && Mode() == 3) StepSlot(dir); else m_panel.PressPage(dir);
@@ -3386,7 +3391,15 @@ void RackEngine::HandleButton(RackButton b) {
       ShowKnobValue(HostTempoActive() ? "Tempo (host)" : "Tempo", FormatValue("Patch/Tempo", m_panel.Value(tempoParam(), 120 * 64)));
       break;
     default:
-      if (ModuleOfButton(b) != M::Count) m_panel.PressModule(ModuleOfButton(b));
+      if (const M m = ModuleOfButton(b); m != M::Count) {
+        m_panel.PressModule(m);
+        // the page of a module that cannot be heard because its section is off: the device says so
+        const auto in = [&](B section) { const auto ms = lockModules(section); return m_panel.OpenModule() == m && std::find(ms.begin(), ms.end(), m == M::Eq ? M::Amp : m) != ms.end(); };
+        const auto& off = m_panel.State().sectionMuted;
+        if (in(B::Stomps) && off[0]) ShowKnobValue("STOMPS", "section is off");
+        if (in(B::Stack) && off[1]) ShowKnobValue("STACK", "section is off");
+        if (in(B::Effects) && off[2]) ShowKnobValue("EFFECTS", "section is off");
+      }
   }
 }
 
@@ -3456,9 +3469,9 @@ void RackEngine::KeyUp() {
   if (b == B::Tap) m_tapRelease = true;
   if (m_morphHeld) { m_morphHeld = false; morphButton(false); }
   if (!waits || b == B::Tap) return;
-  const Module m = ModuleOfButton(b);
-  if (b != B::Rig && m_panel.ToggleModule(m)) ShowKnobValue(moduleName(m), m_panel.ModuleOn(m) ? "On" : "Off");
-  else if (!deadKey(B::Input)) HandleButton(b);   // RIG; an empty slot has nothing to switch: its page, to choose an effect
+  // a click switches the module: its light and its box on the display show it, no message (as on the device). RIG and an empty
+  // slot have nothing to switch: the page, there to choose an effect
+  if ((b == B::Rig || !m_panel.ToggleModule(ModuleOfButton(b))) && !deadKey(B::Input)) HandleButton(b);
 }
 
 std::vector<Module> RackEngine::lockModules(RackButton b) {
@@ -3485,6 +3498,11 @@ bool RackEngine::lockKey(RackButton b) {
   if (!m_lockMode && (b != B::Lock || !m_haveRig)) return false;
   if (m_dlg != Dlg::None) handleDialog(B::Exit);
   closeList();
+  if (const Module m = m_panel.FixedFxPage(); !m_lockMode && m != Module::Count) {   // it has no key of its own: LOCK is for the one on the screen
+    ToggleLock(m);
+    ShowKnobValue(m_panel.State().lcd.title, IsLocked(m) ? "Locked" : "Unlocked");
+    return true;
+  }
   const auto modules = lockModules(b);
   if (!m_lockMode || b == B::Lock || b == B::Exit) setLockMode(!m_lockMode);
   else if (b == B::Output) ShowKnobValue("Output", "the same for every rig");
@@ -3526,6 +3544,12 @@ PanelModel::KeyLook RackEngine::keyLook(const std::string& what) const {
   } else if (what == "Volume Pedal") {
     k.text = "Wah " + FormatValue("System/MIDI/Controller001", Pedal(1) < 0 ? 0 : Pedal(1)) + "   Volume " + FormatValue("System/MIDI/Controller007", Pedal(7) < 0 ? 16383 : Pedal(7));
   } else if (what == "Effect Buttons") k.text = fxUnused() ? "press STORE to assign four effects" : "";
+  else if (what == "Fixed FX") {   // the page of one of them: which effect buttons switch it
+    const Module m = m_panel.FixedFxPage();
+    const int on = m == Module::Count ? -1 : kFixedFx[(int)m - (int)Module::FixedFx] + 1;
+    for (int i = 0; i < 4; ++i)
+      if (const auto t = fxTargets(i); std::find(t.begin(), t.end(), on) != t.end()) k.text += (k.text.empty() ? "Effect Button: " : ", ") + std::string(kRoman[i]);
+  }
   else if (what == "Edit Performance") {
     if ((size_t)m_perfIndex < m_perfLib.size()) k.text = m_perfLib.at((size_t)m_perfIndex).author + "   " + m_perfLib.at((size_t)m_perfIndex).date;
   } else if (what.size() == 11 && what.compare(6, 5, " MIDI") == 0) {   // "Slot 1 MIDI"
@@ -3662,7 +3686,6 @@ void RackEngine::startMorphRamp(int to) {
   m_morphRamp.to = to;
   m_morphRamp.seconds = morphRampSeconds(to > m_morphPos) * std::abs(to - m_morphPos) / 16383.0;
   m_morphRamp.start = std::chrono::steady_clock::now();
-  ShowKnobValue("Morph", to != 0 ? "On" : "Off");
 }
 
 void RackEngine::morphButton(bool press) {
@@ -3701,20 +3724,6 @@ void RackEngine::effectButton(int i, bool press, bool latch) {
   const auto now = std::chrono::steady_clock::now();
   if (press) { m_fxBtnAt[i] = now; was.clear(); }
   if (!press && now - m_fxBtnAt[i] < std::chrono::seconds(1)) was.clear();
-  std::string what;
-  // a target's name for the LCD: module on/off, the module's freeze / infinity / rotary speed, else the path's tail
-  auto targetName = [&](int n) -> std::string {
-    for (int st = 1; st <= 8; ++st) {
-      const int base = ccSlotBase(st);
-      if (base < 0) continue;
-      if (n == nrpn(ccStomp(st, "[EnableParam]").c_str())) return kCcModuleName[st];
-      if (n == base + kCcRotarySpeed) return std::string(kCcModuleName[st]) + " Rotary Fast";
-      if (n == base + kCcInfinity) return std::string(kCcModuleName[st]) + " Infinity";
-      if (n == nrpn(ccStomp(st, "Freeze").c_str())) return std::string(kCcModuleName[st]) + " Freeze";
-    }
-    const std::string p = m_fw.pathFor(n);
-    return p.empty() ? std::to_string(n) : p.substr(p.rfind('/') + 1);
-  };
   // freeze / infinity / rotary speed are playing controls (not rig edits), as with CC 33-35; the rest (module and
   // fixed-effect switches) are edits, as the module keys
   auto isControl = [&](int n) {
@@ -3741,20 +3750,17 @@ void RackEngine::effectButton(int i, bool press, bool latch) {
       else continue;
       if (isControl(n)) m_panel.SetGlobal(n, val ? m_panel.OnValue(n) : 0);
       else m_panel.SetValue(n, val);
-      what += (what.empty() ? "" : ", ") + targetName(n) + (val ? " On" : " Off");
     }
   } else if (const int st = i + 1, base = ccSlotBase(st), en = nrpn(ccStomp(st, "[EnableParam]").c_str());
              press || latch || was.count(en)) {   // nothing assigned: module A..D on / off
-    if (base < 0 || en < 0 || m_panel.Value(base, 0) == 0) what = std::string(kCcModuleName[st]) + " empty";
+    if (base < 0 || en < 0 || m_panel.Value(base, 0) == 0) ShowKnobValue(kCcModuleName[st], "empty");
     else {
       const int cur = m_panel.Value(en, 0) ? 1 : 0;
       const bool on = latch ? press : press ? !cur : was[en] != 0;
       if (press && !latch) was[en] = cur;
       m_panel.SetValue(en, on ? 1 : 0);
-      what = std::string(kCcModuleName[st]) + (on ? " On" : " Off");
     }
   }
-  if (!what.empty()) ShowKnobValue(std::string("Effect Button ") + kRoman[i], what);
   if (m_fxPage >= 0) updateFxPage();
 }
 
@@ -3859,7 +3865,7 @@ std::vector<RackEngine::FxChoice> RackEngine::EffectButtonChoices(int i) const {
   for (const auto& t : m_fw.matrixTargets()) {
     const int n = t.first;
     FxChoice c{n, t.second, std::find(have.begin(), have.end(), n) != have.end()};
-    bool fits = c.on;
+    bool fits = c.on || (m_panel.HasFixedFx() && std::find(std::begin(kFixedFx), std::end(kFixedFx), n - 1) != std::end(kFixedFx));
     for (int st = 1; st <= 8 && n > 0; ++st) {
       const int base = ccSlotBase(st), type = m_panel.Value(base, 0);
       if (base < 0) continue;
@@ -4331,6 +4337,13 @@ float RackEngine::ButtonLight(RackButton b) const {
     const auto modules = lockModules(b);
     if (!modules.empty()) return allLocked(modules) ? 1.f : 0.f;
     if (b == B::Lock || b == B::Exit) return 1.f;
+  }
+  // the key of the open module: its light pulses while the module is on and blinks while it is off, as the device's
+  // (PanelLogic.xml: 75 / 100 % and 0 / 75 %; how fast is a guess)
+  const Module m = ModuleOfButton(b) == Module::Eq ? Module::Amp : ModuleOfButton(b);
+  if (fw && m != Module::Count && m == (m_panel.OpenModule() == Module::Eq ? Module::Amp : m_panel.OpenModule())) {
+    const bool beat = std::chrono::steady_clock::now().time_since_epoch() / std::chrono::milliseconds(250) % 2;
+    return m_panel.ModuleOn(m) ? (beat ? 1.f : 0.75f) : beat ? 0.75f : 0.f;
   }
   switch (b) {
     case B::Input: case B::StompA: case B::StompB: case B::StompC: case B::StompD: case B::Eq: case B::X: case B::Mod:

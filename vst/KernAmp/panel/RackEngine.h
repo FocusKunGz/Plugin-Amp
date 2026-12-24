@@ -258,7 +258,7 @@ class RackEngine {
   bool Paste();
   bool CanPaste() const;
   bool MoveEffect(Module from, Module to, bool copy);   // two effect slots trade their effects, or `to` gets a copy (one undo step)
-  void ToggleLock() { ToggleLock(m_panel.OpenModule()); }
+  void ToggleLock();   // the open module (in the Rig Manager the fixed effects before A are one, and those after MOD)
   void ToggleLock(Module m);
   bool IsLocked(Module m) const { return m_lock[lockSet(m_settings.rigPath)].count(m == Module::Eq ? Module::Amp : m) != 0; }
   // Mode knob: 0 off, 1 tuner, 2 browser, 3 performance, 4 profiling. Tuner selects the DSP's tuner

@@ -420,7 +420,7 @@ void RackPanel::DrawPanel(IGraphics& g) {
   const PanelState& st = mHost->Panel();
   for (const auto& l : kLeds) {
     const LedState& ls = st.moduleLed[(size_t)l.m];
-    led(vg, X(l.cx), Y(l.cy), L(4.8f), ls.on, ls.rgb, pwm(0, (int)(&l - kLeds)));
+    led(vg, X(l.cx), Y(l.cy), L(4.8f), ls.on || ls.dim, ls.rgb, (ls.dim ? 0.3f : 1.f) * pwm(0, (int)(&l - kLeds)));
   }
   // mode selector: printed scale arc with a mark per position (TUNER: three dots), then the knob
   const int mode = mHost->Mode();
