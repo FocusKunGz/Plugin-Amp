@@ -1793,6 +1793,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
     204 种来自外面的变化（CC、NRPN、宿主参数、TAP、调音器、Program Change、演出槽、Looper）之后，屏幕和强制全部重画的结果逐像素相同；上一版 35 处不同。
   - Clarity / 两个 Cut 在 16、64、128、512、2048 帧的块、紧跟在换音色后面、拖动、Morph：125 种情况都对。
   - Rig Manager 的旧测试 1155 项、面板的 296 项、UNDO / REDO 随机 480 轮、整个插件（没有窗口：工程、旧版本、396 个音色挨个换没有静音块、四次随机操作）、ThreadSanitizer（只剩测试程序自己的两处）都通过。
+  - macOS 构建通过（run 51677251505，`59df98d`，全部代码；之后只改了文档）：引擎单元测试（arm64 和 Rosetta）、`rm_net_test`（Linux 上失败的 4 项在 Mac 上都通过）、`exchange_test`（6 项）和 auval 也都通过。
 - **测电平时注意**：稳定的 220 Hz 正弦在 Gain 0 的 6505 #2（锁着 Crunch 的 amp）里偶尔停在低 0.5–1.2 dB 的另一个状态（约 20–30 次打开工程出现 1 次，换音色后也见过；重写一次 580 也换过边）。什么都不写、静音 2.5 s 就回到原来的电平，所以不是参数或启动的问题；
   上一版（`72a50f8`）也一样，和这一轮的改动无关。是固件自己的行为还是模拟造成的，没有查。
 - **没验证**：真实的 Mac 窗口、DAW、真实踏板。
