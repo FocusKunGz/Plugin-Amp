@@ -2827,6 +2827,26 @@ int main(int argc, char** argv) {
         load(rigA);
         push();
       }
+      {   // Main, Monitor and Headphones of a new engine play at the volume their knobs show
+        RackEngine n;
+        Rig N(n);
+        N.input = R.input;
+        n.Configure(e.Settings());
+        N.render(1);
+        std::string off;
+        for (const auto& o : {std::pair<int, int>{0, 16256}, {1, 16258}, {3, 16257}}) {
+          n.SetPlugOutput(o.first);
+          N.render(2);
+          N.render(1);
+          const double was = N.rms();
+          n.Model().SetGlobal(o.second, n.Model().Value(o.second) - 1);   // as good as the same
+          n.Flush(nullptr);
+          N.render(1);
+          N.render(1);
+          if (std::fabs(N.rms() - was) > 1) off += std::to_string(o.second) + ": " + fmtd(N.rms() - was) + " dB ";
+        }
+        check(off.empty(), "the outputs start at the volumes their knobs show", off);
+      }
       {   // what the plug-in's output carries, and INPUT's Source: the second input as the Return (Reamp)
         R.render(2);
         R.render(1);

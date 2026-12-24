@@ -1595,7 +1595,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   1. 主页软键 3 = Delete，确认框的 "Yes" 也在软键 3 上：双击就把正在用的音色移进 `Trash`（点击试过，文件数 4 → 3）。设备主页的软键 3 是空的，Delete 在 BROWSE 的列表窗口里（p. 23）。模式旋钮在 OFF 时屏幕是黑的，但所有键和灯照常，这个双击也一样有效。
   2. COPY / PASTE / LOCK 对 AMP、CAB、整个音色只带参数：blob（0x11 + 0x21 = amp，0x31 + 0x41 = cab）和名字标签仍是目标音色的，锁的标记却亮着。效果槽正确。能带 blob 的现成路径：`SwapProfile` → `PreviewRig`。
      锁定之后再拧的值也留不住：换音色后回到按 LOCK 那一刻的值（NOISE GATE 8192 → 拧到 9830 → 8192；`m_lock` 只在 `ToggleLock` 里写）；设备上锁定的模块等于全局设置（p. 38）。
-  3. MASTER VOLUME 第一次一碰，声音掉 8.7 dB：面板显示 −12.0 dB（8192），DSP 开始时的实际增益却是 −3.3 dB（以 16383 为 0 dB；3 个音色、3 个频率、左右声道都一样，后台预热也一样）。启动流里的 `encMulti(16256, {8192, …})` 没有生效，预热之后再发同一条就有效，原因没查。
+  3. MASTER VOLUME 第一次一碰，声音掉 8.7 dB：面板显示 −12.0 dB（8192），DSP 开始时的实际增益却是 −3.3 dB（以 16383 为 0 dB；3 个音色、3 个频率、左右声道都一样，后台预热也一样）。启动流里的 `encMulti(16256, {8192, …})` 没有生效，预热之后再发同一条就有效，原因没查（**查到了，见文末“MASTER VOLUME 为什么从 8.6 开始”一节**）。
      改的时候让面板从 −3.3 dB 开始；直接补发 8192 会让所有人的声音小 8.7 dB。其他 44 个主页 / 放大器 / 输出的值重写一遍，声音都不变。
   4. PERFORM：在一个槽里改的值，换到别的槽再回来就没了（Gain 8028 → 1234 → 8028）；设备保留到换演出为止（p. 328）。另外软键 1–2 亮着但没有标签，按了会改浏览器的筛选 / 排序；COPY 弹出的名字是 "0"；演出名压在框的上边线上，左边 "MIDI Pr.." 被截断。
   5. TAP：插件跟随宿主速度时，按一次面板 TAP 就把 Tempo Sync 关掉（`KernAmp::ButtonPressed` 开头那段，2026-12-15 就该删掉；这一半只读了代码）。TAP 灯一直闪；设备只在音色的 Tempo 开着时闪（p. 82）。
@@ -1641,7 +1641,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - **页面**（`FirmwareUi::addPanelViews`，`ViewItem::place` = 第几页第几个键 / 旋钮，`@名字` = 不是参数的键，由 `softAction / keyLook` 处理）：RIG 6 页（Details、Tempo、Volume Pedal、Parallel Path、Morph、Effect Buttons；软键打开 Rig Tags 和 Snapshots），INPUT 1 页，
   OUTPUT 8 页，SYSTEM 5 页 + 我们自己的 More（Cabinet Blend、Delay Mix、Reverb Mix，设备上没有）。Browser PrgChg 页写 `MIDI Assignments.txt`。Lock Tempo / Lock Volume Pedal 有效了。
   Rig Manager 的模块页仍是一页全部显示：`ModuleControl::index`（不是列表里的位置）/ 4 = 页，% 4 = 第几个旋钮。
-- **MASTER VOLUME**：0–10，不是 dB（p. 35）；动所有连着的输出音量（p. 131，OUTPUT 第 2、6 页的 Link 键，100501–100505，默认全连）。DSP 开机时的值是 14100，面板从那里开始，第一次一碰不再掉 8.7 dB。**不要单独发 8192。**
+- **MASTER VOLUME**：0–10，不是 dB（p. 35）；动所有连着的输出音量（p. 131，OUTPUT 第 2、6 页的 Link 键，100501–100505，默认全连）。引擎启动后实际停在 14100（8.6，原因见文末“MASTER VOLUME 为什么从 8.6 开始”一节），面板从那里开始，第一次一碰不再掉 8.7 dB。**不要单独发 8192。**
 - **灯和调音器用 DSP 自己的报告**（`updateLights`）：15950–15952 调音器三个灯、15953 偏差、16084 音名、15954 / 15955 INPUT 绿 / 红、15956 / 15957 OUTPUT；输入超过满刻度时 INPUT 红 200 ms。自己做的 YIN 检测和自己定的阈值都删了。调音器默认降号，软键 3 = 升号（p. 74）。
   CC 7 = 0 打开调音器、离开 0 关掉（“Tuner@Volume 0”，默认开，p. 75）。
 - **UNDO / REDO 是一条历史**（手册 p. 40：any modifications）：单个值、一组值（换效果、粘贴效果）和整个音色的改动（AMP / CAB 的预设、From Rigs、粘贴 amp / cab / 整个音色、PERFORM 里用 BROWSE 放进槽的音色）按顺序排在 `PanelModel::m_undo / m_redo` 里，
@@ -1761,3 +1761,12 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   - AddressSanitizer / UBSan：整个插件（没有窗口，包括三次随机操作）、Rig Manager 的 6 个测试和面板的 7 个测试都没有错误。上一版存的工程（换了 amp、锁、两个改过的演出槽）在这一版里打开，值和声音相同。
   - macOS 构建通过（run 51641743364，`e118943`，全部代码；第二次才等到 Mac）：引擎单元测试（arm64 和 Rosetta）、`exchange_test`（6 项）和 auval 也都通过。
 - **这一轮没验证的**：真实的 Mac 窗口（菜单、保存对话框、LCD 上的输入框）、DAW、发给真实设备的 MIDI、真实踏板、真机对照、Windows。
+
+## 2026-12-24 MASTER VOLUME 为什么从 8.6 开始 / Monitor 和 Headphones 的起始音量（所有者：“ทำไม main volume default 8.6 ไม่ 5”）
+
+- **原因**（真实 DSP，14.2.2，读 X:$769F = 主输出增益）：固件自己的默认值是 5.0（8192），启动流也发了它（`encMulti(16256, {8192, …})`）。DSP 收到后每 64 帧走一步、11 步渐变到 5.0；启动流里后面那条 16268（17 个值：输出 EQ、输出源）一到，渐变就停在半路。
+  按插件的发送节奏每次都停在第 3 步 = 14100 = 8.6（−3.35 dB；14 个音色、MK1 / MK2 都一样）；条与条之间空 256 帧以上就能走到 5.0（−12.04 dB）。所以 8.6 不是谁选的，但确实是它在放的音量，一直都是；以前面板写 5.0 才是错的。
+- **修好的：Monitor 和 Headphones 也停在半路，而旋钮写着 5.0**（同一条消息里的 16257 / 16258；2026-12-24 起能在 Settings... > Plug-in output 选这两个输出）：Monitor 比 5.0 小 7.4 dB，Headphones 大 8.7 dB。`RackEngine::warm` 现在在音色流之后、ready 之前 1000 帧再发一次这两个 8192。
+  Direct Out 本来就对。Main 没动：改成 5.0 会让所有工程小 8.7 dB，或者要在插件自己的输出级补上同样多（已经存着 MASTER VOLUME 的工程要按版本换算），等所有者决定。
+- **检查**：四个输出改后都等于旋钮的值（再写一次同样的值，电平不变）；主输出和改前**逐字节相同**（3 个音色，各 6 s 拨弦信号，L / R）。`rack_e2e` 加了 1 条（不带这个修复时失败：Monitor 7.5 dB、Headphones −8.4 dB）：318 通过 / 7 失败，失败的 7 项和改前一样。clang + libc++ `-fsyntax-only` 通过。
+- **没验证**：没在 Mac 上构建（提交带 `[skip ci]`，等所有者决定 5.0 之后一起构建）；真机开机时的音量没对比过。

@@ -865,7 +865,16 @@ void RackEngine::warm() {
   m_core->loadRig(m_stream.data(), m_stream.size());
   waitLoaded();
   // Let the load transient die out before going "ready" (otherwise the first seconds are a drone).
-  run(18000);                         // the JIT activates during this window
+  run(17000);                         // the JIT activates during this window
+  // The DSP fades to the volumes in the boot stream in steps of 64 frames, and the output settings right behind them stop that half
+  // way. MAIN stays there, at 14100 instead of the 8192 sent: that is the level everybody is used to, and the panel shows it
+  // (PanelModel::SetRig). The headphone and monitor volume get what their knobs show (2026-12-24).
+  for (int n : {16257, 16258}) {
+    uint8_t msg[8];
+    encSingle(msg, n, 8192);
+    m_core->sendSysEx(msg, 8);
+  }
+  run(1000);
   // A re-warm of the same rig (Release): what the previous engine had been sent on top of the rig stream --
   // panel edits, device settings (tuner, PROFILER armed), locks -- in the same single-value messages the ring
   // carries, before the engine is handed out. Not through the ring: it has 64 slots and its overflow waits for

@@ -64,8 +64,8 @@ void PanelModel::SetRig(const KiprRig* rig, const std::vector<uint8_t>* bootStre
       }
       i = e + 1;
     }
-    // The boot stream's Main Volume (8192) does nothing: the DSP starts at its own 14100 (measured 2026-12-23: 3.35 dB below
-    // the top of the knob). With 8192 here the first touch of MASTER VOLUME dropped the sound by 8.7 dB.
+    // The DSP does not get to the boot stream's Main Volume (8192): its fade stops at 14100 (RackEngine::warm; measured 2026-12-23:
+    // 3.35 dB below the top of the knob). With 8192 here the first touch of MASTER VOLUME dropped the sound by 8.7 dB.
     if (m_values.count(kMainVolume)) m_values[kMainVolume] = 14100;
   }
   if (rig)
