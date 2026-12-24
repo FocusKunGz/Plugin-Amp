@@ -12,7 +12,8 @@ Script steps (coordinates in the 1400 x 392 panel design space; `#` starts a com
 
 | step | effect |
 |---|---|
-| `click x y` | press + release |
+| `click x y` | press + release (a module's key: on / off) |
+| `down x y`, `up x y` | press / release alone: a module's key held down for 0.5 s opens its page |
 | `drag x y dy [shift]` | press, move vertically by `dy` (knobs: up = more), release |
 | `wheel x y d` | mouse wheel |
 | `import <path>` | import an update file (kaos.bin), as the "Import kaos.bin..." button |

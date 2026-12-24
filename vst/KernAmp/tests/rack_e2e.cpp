@@ -91,11 +91,6 @@ struct Rig {
         if (muteFrames) --muteFrames;
         if (++pos >= input.size()) pos = 0;
       }
-      {   // the tuner sees the input like the plugin passes it
-        float f[512];
-        for (size_t k = 0; k < n; ++k) f[k] = in[k] / 8388608.f;
-        e.FeedInput(f, (int)n, 44100.0);
-      }
       KemperCore* core = e.BeginBlock(true);
       if (!core) { e.EndBlock(); return false; }
       core->setOutputLookahead(e.LiveMode() ? RackEngine::kLiveLookahead : 0);   // as the plugin does
@@ -359,7 +354,7 @@ static void rewarmChecks(const RackSettings& s, const std::vector<int32_t>& inpu
     if (!target) { printf("  [info] no Spring / Ionosphere Reverb in this firmware's type list\n"); return; }
     e.HandleButton(RackButton::Exit);
     e.HandleButton(p->key);
-    for (int k = 0; k < 200 && e.Model().Value(nType) != target; ++k) e.HandleKnob(RackKnob::Type, 1);
+    for (int k = 0; k < 200 && e.Model().Value(nType) != target; ++k) { e.HandleKnob(RackKnob::Type, 1); e.Idle(0); }   // the window's entry is loaded when the knob rests
     if (!e.Model().Value(nOn)) e.HandleButton(RackButton::OnOff);
     check(e.Model().Value(nType) == target && ledMatchesPage(true), fw.typeName(target) + " in " + p->name + ": LED lit while on",
           "LED rgb " + std::to_string(st.moduleLed[(size_t)p->m].rgb));
@@ -445,6 +440,7 @@ int main(int argc, char** argv) {
   const LcdState& L = e.Model().State().lcd;
   auto sent = [&](int n) { std::lock_guard<std::mutex> g(R.m); auto it = R.delivered.find(n); return it == R.delivered.end() ? -1 : it->second; };
   const FirmwareUi& fw = e.Firmware();
+  auto click = [&](RackButton b) { e.KeyDown(b); e.KeyUp(); };   // a key of the panel as the mouse presses it (HandleButton: what it does at once)
 
   // EQ page: Bass to minimum and maximum
   e.HandleButton(RackButton::Eq);
@@ -549,9 +545,9 @@ int main(int argc, char** argv) {
     for (const char* path : {"Patch/Volume", "Patch/Tempo", "Patch/MorphRampRise", "Patch/MorphRampFall"})
       for (size_t j = 0; j < knobs.size(); ++j) {
         if (knobs[j].nrpn != fw.nrpnFor(path)) continue;
-        q.Model().SetPage((int)j / 4);
+        q.Model().SetPage(knobs[j].index / 4);
         for (double d : {-2.0, 2.0}) {
-          q.HandleKnob((RackKnob)((int)RackKnob::Soft1 + (int)j % 4), d);
+          q.HandleKnob((RackKnob)((int)RackKnob::Soft1 + knobs[j].index % 4), d);
           got += std::to_string(q.Model().Value(knobs[j].nrpn)) + " ";
         }
       }
@@ -561,14 +557,20 @@ int main(int argc, char** argv) {
     check(!q.Model().MorphTargets().count(nRise), "...and Rise Time gets no morph value (the DSP has no such parameter)");
   }
 
-  // TYPE knob: put Green Scream (type 33) into empty slot B, then back to empty
+  // TYPE knob: put Green Scream (type 33) into empty slot B, then back to empty. It goes through a window with the types; the one
+  // under the cursor is loaded when the knob rests (Idle(0): at once), and all that is tried in one window is one step of UNDO.
   e.HandleButton(RackButton::Exit);
   e.HandleButton(RackButton::StompB);
   {
     const int nType = fw.nrpnFor("Effects/StompEffects/Stomp 2/Type");
     const int t0 = e.Model().Value(nType);
     if (t0 != 0) printf("  [info] slot B is not empty in this rig (type %d); TYPE test uses it anyway\n", t0);
-    auto r = act(R, [&] { for (int k = 0; k < 120 && e.Model().Value(nType) != 33; ++k) e.HandleKnob(RackKnob::Type, 1); });
+    const bool wasOff = t0 != 0 && !e.Model().OpenModuleOn();   // TYPE changes the type and nothing else
+    if (wasOff) e.HandleButton(RackButton::OnOff);
+    auto typeTo = [&](int type, int dir) {
+      for (int k = 0; k < 120 && e.Model().Value(nType) != type; ++k) { e.HandleKnob(RackKnob::Type, dir); e.Idle(0); }
+    };
+    auto r = act(R, [&] { typeTo(33, 1); });
     const bool led = e.Model().State().moduleLed[(size_t)Module::StompB].on;
     check(e.Model().Value(nType) == 33 && led && L.title == fw.typeName(33) && sent(nType) == 33,
           "TYPE knob sets slot B to " + fw.typeName(33) + ", LED on, page shown", L.title);
@@ -585,11 +587,12 @@ int main(int argc, char** argv) {
       e.HandleButton(RackButton::Undo);
       const int afterUndo = e.Model().Value(nType);
       e.HandleButton(RackButton::Redo);
-      check(afterUndo != 33 && e.Model().Value(nType) == 33, "UNDO / REDO a type change as one step", std::to_string(afterUndo) + " <-> 33");
+      check(afterUndo == t0 && e.Model().Value(nType) == 33, "UNDO / REDO a type change as one step", std::to_string(afterUndo) + " <-> 33");
     }
-    r = act(R, [&] { for (int k = 0; k < 120 && e.Model().Value(nType) != t0; ++k) e.HandleKnob(RackKnob::Type, -1); });
+    r = act(R, [&] { typeTo(t0, -1); });
     check(e.Model().Value(nType) == t0 && e.Model().State().moduleLed[(size_t)Module::StompB].on == (t0 != 0),
           "TYPE back to the original type", std::to_string(t0));
+    if (wasOff) e.HandleButton(RackButton::OnOff);
   }
   e.HandleButton(RackButton::Exit);
   // OUTPUT section (2026-12-17): a page without a signal chain, titled by the firmware's block name
@@ -604,17 +607,18 @@ int main(int argc, char** argv) {
     const std::vector<int32_t> loop = R.input;
     for (size_t i = 0; i < R.input.size(); ++i)   // A2 = 110 Hz, -12 dBFS
       R.input[i] = (int32_t)(0.25 * 8388607.0 * std::sin(2 * M_PI * 110.0 * (double)i / 44100.0));
+    R.dspReports = true;   // the pitch is the DSP's own report
+    e.Idle(100000);        // what the renders before left there
     auto r = act(R, [&] { e.SetMode(1); });
-    std::string seen;
-    for (int k = 0; k < 10 && !L.tunerValid; ++k) { R.render(1); std::this_thread::sleep_for(std::chrono::milliseconds(60)); e.Idle(100000); }
+    for (int k = 0; k < 10 && !L.tunerValid; ++k) { R.render(1); e.Idle(100000); }
     check(sent(nSel) == 1 && r.first < -30, "TUNER mode: DSP tuner selected, output muted by the DSP", "rms " + fmtd(r.first) + " dB");
     check(L.mode == 1 && L.tunerValid && L.tunerNote == "A" && L.tunerOctave == 2 && std::fabs(L.tunerCents) < 3,
-          "tuner reads a 110 Hz sine as A2", L.tunerNote + std::to_string(L.tunerOctave) + " " + fmtd(L.tunerCents) + " ct, " + fmtd(L.tunerHz) + " Hz");
+          "tuner reads a 110 Hz sine as A2", L.tunerNote + std::to_string(L.tunerOctave) + " " + fmtd(L.tunerCents) + " ct");
     // Reference Pitch (2026-12-17): the firmware text is "A= 440.0 Hz"; a plain atof() read it as 0 and the value never moved
-    const float hz0 = e.Model().TunerReferenceHz();
+    const std::string ref0 = L.tunerRef;
     e.HandleKnob(RackKnob::Soft1, +1.0);
-    check(e.Model().TunerReferenceHz() != hz0 && L.tunerRef != "440.0", "tuner: soft knob 1 changes the reference pitch",
-          fmtd(hz0) + " -> " + fmtd(e.Model().TunerReferenceHz()) + " Hz, shown " + L.tunerRef);
+    check(L.tunerRef != ref0 && L.tunerRef != "440.0", "tuner: soft knob 1 changes the reference pitch", ref0 + " -> " + L.tunerRef);
+    R.dspReports = false;
     R.input = loop;
     r = act(R, [&] { e.SetMode(2); });
     check(sent(nSel) == 0 && r.first > 30 && L.mode == 2, "BROWSER mode: tuner off, sound back", "rms " + fmtd(r.first) + " dB");
@@ -888,21 +892,32 @@ int main(int argc, char** argv) {
   e.HandleButton(RackButton::Exit);
   check(!lit(RackButton::Exit) && !lit(RackButton::OnOff) && !lit(RackButton::PageLeft) && !lit(RackButton::PageRight),
         "rig page: EXIT, ON/OFF, PAGE keys dark");
-  check(lit(RackButton::Amp) && lit(RackButton::StompA) && lit(RackButton::RigRight) && !lit(RackButton::Lock),
-        "rig page: module and RIG keys lit, unwired LOCK dark");
+  check(lit(RackButton::Amp) && lit(RackButton::StompA) && lit(RackButton::RigRight) && lit(RackButton::Lock),
+        "rig page: module, RIG and LOCK keys lit");
 
-  // TAP: flashes at the rig tempo; four taps 400 ms apart set 150 bpm (the rig is at 120) (Patch/Tempo, 1/64 bpm)
+  // TAP: flashes at the rig tempo, dark while the rig's Tempo is switched off (most rigs: synced effects then run at 120 bpm);
+  // four taps 400 ms apart switch it on and set 150 bpm (Patch/Tempo, 1/64 bpm)
   {
+    const int nOn = fw.nrpnFor("Patch/TempoEnable");
     int on = 0, n = 0, edges = 0;
-    bool prev = lit(RackButton::Tap);
-    for (auto t0 = std::chrono::steady_clock::now(); std::chrono::steady_clock::now() - t0 < std::chrono::seconds(2); ++n) {
-      const bool l = lit(RackButton::Tap);
-      on += l; edges += l && !prev; prev = l;
-      std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    }
+    auto watch = [&](int seconds) {
+      on = n = edges = 0;
+      bool prev = lit(RackButton::Tap);
+      for (auto t0 = std::chrono::steady_clock::now(); std::chrono::steady_clock::now() - t0 < std::chrono::seconds(seconds); ++n) {
+        const bool l = lit(RackButton::Tap);
+        on += l; edges += l && !prev; prev = l;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      }
+    };
+    e.Model().Receive(nOn, 0, false);
+    watch(1);
+    const int off = on;
+    e.Model().Receive(nOn, 1, false);
+    watch(2);
+    e.Model().Receive(nOn, 0, false);
     const double bpm0 = e.TempoBpm();
-    check(edges >= (int)(bpm0 / 30) - 1 && edges <= (int)(bpm0 / 30) + 1 && on > n / 10 && on < n / 3,
-          "TAP flashes on the beat", fmtd(bpm0) + " bpm, " + std::to_string(edges) + " flashes in 2 s, lit " + std::to_string(on * 100 / n) + "%");
+    check(off == 0 && edges >= (int)(bpm0 / 30) - 1 && edges <= (int)(bpm0 / 30) + 1 && on > n / 10 && on < n / 3,
+          "TAP flashes on the beat, with the rig's Tempo switched on", fmtd(bpm0) + " bpm, " + std::to_string(edges) + " flashes in 2 s, lit " + std::to_string(on * 100 / n) + "%");
     // 2026-11-21: TAP goes into the DSP (Global/Tap), which measures the taps in audio time and reports the tempo
     R.dspReports = true;
     e.Idle(100000);   // the DSP's report ring, filled by the renders above, drained
@@ -915,8 +930,10 @@ int main(int argc, char** argv) {
     R.render(1);
     e.Idle(100000);
     const int tempo = fw.nrpnFor("Patch/Tempo");
-    check(e.Model().Value(tempo) >= 149 * 64 && e.Model().Value(tempo) <= 151 * 64 && e.Model().Edits().count(tempo) &&
-          L.popupLabel == "Tempo", "TAP x4 at 400 ms: the DSP measures 150 bpm (a rig edit, shown on the LCD)",
+    // (the DSP nears it from the tempo before: after three intervals 148.1 bpm from a rig at 75, 149.4 from 120)
+    check(e.Model().Value(tempo) >= 148 * 64 && e.Model().Value(tempo) <= 151 * 64 && e.Model().Edits().count(tempo) &&
+          L.popupLabel == "Tempo" && e.Model().Value(nOn) == 1 && sent(nOn) == 1,
+          "TAP x4 at 400 ms: the DSP measures 150 bpm (a rig edit, shown on the LCD), the rig's Tempo is on",
           std::to_string(e.Model().Value(tempo)) + " (" + fmtd(e.TempoBpm()) + " bpm), " + L.popupLabel + " = " + L.popupValue);
   }
 
@@ -925,6 +942,12 @@ int main(int argc, char** argv) {
   // set the rig's own; following off leaves the rig tempo alone
   {
     const int tempo = fw.nrpnFor("Patch/Tempo");
+    // with the rig's Tempo off the DSP runs synced effects at 120 bpm whatever the tempo is: the host's comes with the switch
+    const int nOn = fw.nrpnFor("Patch/TempoEnable");
+    e.Model().SetValue(nOn, 0);
+    e.Flush(nullptr);
+    R.render(1);
+    const int rigOff = sent(nOn);
     check(!e.HostTempoActive(), "host tempo: inactive while the host gives none");
     e.SetHostTime(97.5, 0.0, false);
     check(e.HostTempoActive() && e.FollowHostTempo(), "host tempo: the model follows the host");
@@ -932,6 +955,7 @@ int main(int argc, char** argv) {
     R.render(1);
     check(sent(tempo) == 97 * 64 + 32 && std::fabs(e.TempoBpm() - 97.5) < 0.01, "host tempo 97.5 bpm reaches the DSP",
           std::to_string(sent(tempo)) + " (" + fmtd(e.TempoBpm()) + " bpm)");
+    check(rigOff == 0 && sent(nOn) == 1 && e.Model().Value(nOn) == 0, "...and is followed in a rig with its Tempo off", std::to_string(rigOff) + " " + std::to_string(sent(nOn)));
     {   // the TAP test above left its own tempo edit (150 bpm): the host's must not replace it
       const auto& ed = e.Model().Edits();
       check(!ed.count(tempo) || ed.at(tempo) != 97 * 64 + 32, "host tempo is not a rig edit");
@@ -970,7 +994,7 @@ int main(int argc, char** argv) {
     e.SetFollowHostTempo(true);
   }
 
-  // rig browser tabs: soft button 1 = filter, 2 = sort order (labels from the firmware's lists)
+  // rig browser tabs: soft button 1 = filter, 2 = sort order (labels from the firmware's lists); a window with them opens first
   {
     auto label = [&](const char* list, int v) -> std::string {
       if (const auto* l = fw.listEntries(list)) for (const auto& x : *l) if (x.first == v) return x.second;
@@ -981,9 +1005,11 @@ int main(int argc, char** argv) {
     check(lit(RackButton::Soft1) && lit(RackButton::Soft2), "filter / sort soft keys lit");
     const auto byName = e.BrowseList();
     bool namesOk = byName.size() > 1;
+    e.HandleButton(RackButton::Soft2);
+    const bool opened = L.list.kind == ListView::Box && e.RigSort() == 1;
     e.HandleButton(RackButton::Soft2);   // next sort order in the firmware's list
     const auto next = e.BrowseList();
-    check(e.RigSort() != 1 && L.softButton[1] == label("SortList", e.RigSort()) && next.size() == byName.size(),
+    check(opened && e.RigSort() != 1 && L.softButton[1] == label("SortList", e.RigSort()) && next.size() == byName.size(),
           "SORT key steps the sort order", L.softButton[1] + " (code " + std::to_string(e.RigSort()) + ")");
     int guard = 0;
     while (e.RigSort() != 0 && guard++ < 12) e.HandleButton(RackButton::Soft2);
@@ -1001,15 +1027,23 @@ int main(int argc, char** argv) {
     guard = 0;
     while (e.RigFilter() != 0 && guard++ < 10) e.HandleButton(RackButton::Soft1);
     check(e.RigFilter() == 0 && e.BrowseList().size() == byName.size(), "filter cycles back to all rigs");
+    e.HandleButton(RackButton::Exit);
+    check(L.list.kind == ListView::None && L.home, "EXIT closes the window");
   }
 
-  // LOCK the amplifier, then change rigs: the amp keeps its settings
+  // LOCK, the amplifier's key, LOCK again; then change rigs: the amp keeps its settings, its profile and its name
   e.HandleButton(RackButton::Amp);
-  e.HandleButton(RackButton::Lock);
+  click(RackButton::Lock);
+  const bool lockDark = !lit(RackButton::Amp);
+  click(RackButton::Amp);
+  const bool lockLit = lit(RackButton::Amp);
+  click(RackButton::Lock);
   const auto ampUnit = e.Model().ModuleUnit(Module::Amp);
   std::vector<int> ampLocked;
   for (int n : ampUnit) ampLocked.push_back(e.Model().Value(n));
-  check(e.IsLocked(Module::Amp) && L.locked && !ampUnit.empty(), "LOCK locks the open module", std::to_string(ampUnit.size()) + " parameters");
+  auto ampProfile = [&] { const auto& k = e.Rig(); return std::make_tuple(k.blobs.count(0x11) ? k.blobs.at(0x11) : std::vector<uint8_t>(), k.blobs.count(0x21) ? k.blobs.at(0x21) : std::vector<uint8_t>(), k.strings.count(16) ? k.strings.at(16) : std::string()); };
+  const auto profileLocked = ampProfile();
+  check(lockDark && lockLit && e.IsLocked(Module::Amp) && L.locked && !ampUnit.empty(), "LOCK, then AMPLIFIER locks it (its key lights up)", std::to_string(ampUnit.size()) + " parameters");
   e.HandleButton(RackButton::Exit);
   check(L.chainLocked[4], "rig page marks the locked amp");
 
@@ -1029,10 +1063,11 @@ int main(int argc, char** argv) {
     for (size_t k = 0; k < ampUnit.size(); ++k) deliveredOk += sent(ampUnit[k]) == ampLocked[k] || e.Model().Value(ampUnit[k]) == ampLocked[k];
     check(same == (int)ampUnit.size() && L.chainLocked[4], "locked amp kept across the rig change",
           std::to_string(same) + " of " + std::to_string(ampUnit.size()) + " parameters");
-    e.HandleButton(RackButton::Amp);
-    e.HandleButton(RackButton::Lock);
-    check(!e.IsLocked(Module::Amp), "LOCK again unlocks");
-    e.HandleButton(RackButton::Exit);
+    check(ampProfile() == profileLocked && !std::get<0>(profileLocked).empty(), "...with its profile and its name", std::get<2>(ampProfile()));
+    click(RackButton::Lock);
+    click(RackButton::Amp);
+    click(RackButton::Lock);
+    check(!e.IsLocked(Module::Amp), "LOCK and its key again unlock it");
   }
 
   // a front knob's value on the LCD while it turns (popup), gone 1.5 s after the last turn; soft keys work
@@ -1065,17 +1100,17 @@ int main(int argc, char** argv) {
     R.render(1);
   }
 
-  // SYSTEM / QUICK pages (put together from firmware parameters), and the keys that show what they did
+  // SYSTEM pages (put together from firmware parameters), QUICK, and the keys that show what they did
   {
     e.HandleButton(RackButton::System);
-    check(!L.home && L.title == "System" && L.knobLabel[0] == "Master Tune" && !L.knobValue[0].empty() && lit(RackButton::System),
-          "SYSTEM opens the system page", L.title + ": " + L.knobLabel[0] + " = " + L.knobValue[0] + ", " + L.knobLabel[1] + " = " + L.knobValue[1]);
+    check(!L.home && L.title == "User Interface" && L.knobLabel[0] == "Quick Funct." && !L.knobValue[0].empty() && lit(RackButton::System),
+          "SYSTEM opens the system page", L.title + ": " + L.knobLabel[0] + " = " + L.knobValue[0]);
     check(L.pages >= 2, "system page has more than one page", std::to_string(L.pages));
-    {   // the pedal links are soft buttons there; MorphPed > Wah pressed: off, pressed again: on (the defaults)
+    {   // the pedal links are soft buttons there; MorphPedal > Wah pressed: off, pressed again: on (the defaults)
       e.SetPedalLinks("");
       int page = -1, btn = -1;
       for (int pg = 0; pg < L.pages && btn < 0; ++pg) {
-        for (int i = 0; i < 4; ++i) if (L.softButton[(size_t)i] == "MorphPed > Wah") { page = pg; btn = i; }
+        for (int i = 0; i < 4; ++i) if (L.softButton[(size_t)i] == "MorphPedal >Wah") { page = pg; btn = i; }
         if (btn < 0) e.HandleButton(RackButton::PageRight);
       }
       const RackButton soft[4] = {RackButton::Soft1, RackButton::Soft2, RackButton::Soft3, RackButton::Soft4};
@@ -1085,17 +1120,30 @@ int main(int argc, char** argv) {
       const bool shownOff = btn >= 0 && !L.softButtonOn[(size_t)btn];
       if (btn >= 0) { e.HandleButton(soft[btn]); e.Flush(nullptr); }
       check(btn >= 0 && shownOn && shownOff && after == "0001" && e.PedalLinks() == "0011" && !e.Model().Edits().count(fw.nrpnFor("System/MIDI/Morph_to_Wah")),
-            "SYSTEM page: MorphPed > Wah soft button toggles the link", "page " + std::to_string(page + 1) + " button " + std::to_string(btn + 1) + ", " + after);
+            "SYSTEM page: MorphPedal > Wah soft button toggles the link", "page " + std::to_string(page + 1) + " button " + std::to_string(btn + 1) + ", " + after);
       e.TakePedalLinksChanged();
       while (L.page > 0) e.HandleButton(RackButton::PageLeft);
     }
-    e.HandleButton(RackButton::Quick);
+    e.HandleButton(RackButton::Exit);
+    {   // QUICK: Pure Cabinet on / off, as the device comes (System > User Interface > Quick Funct.)
+      const int nPure = fw.nrpnFor("Global/PureCabinetEnable"), was = e.Model().Value(nPure);
+      std::string got;
+      for (int k = 0; k < 2; ++k) {
+        click(RackButton::Quick);
+        e.Flush(nullptr);
+        R.render(1);
+        got += std::to_string(sent(nPure)) + (lit(RackButton::Quick) ? "* " : " ") + L.popupLabel + " " + L.popupValue + ", ";
+      }
+      check(got == (was ? "0 Pure Cabinet Off, 1* Pure Cabinet On, " : "1* Pure Cabinet On, 0 Pure Cabinet Off, ") && L.home && !e.Model().Edits().count(nPure),
+            "QUICK switches Pure Cabinet, its light shows it, not an edit of the rig", got);
+    }
+    e.HandleButton(RackButton::Amp);
     const int nDef = fw.nrpnFor("Stack/Amp/Definition");
-    check(!L.home && L.title == "Quick" && L.knobLabel[1] == "Definition", "QUICK opens the quick page",
-          L.knobLabel[0] + " / " + L.knobLabel[1] + " / " + L.knobLabel[2] + " / " + L.knobLabel[3]);
+    int kDef = 0;
+    while (kDef < 3 && L.knobLabel[(size_t)kDef] != "Definition") ++kDef;
     const int d0 = e.Model().Value(nDef);
-    auto r2 = act(R, [&] { e.HandleKnob(RackKnob::Soft2, d0 > 8192 ? -0.4 : 0.4); });
-    check(sent(nDef) == e.Model().Value(nDef) && sent(nDef) != d0, "QUICK: Definition reaches the DSP", std::to_string(d0) + " -> " + std::to_string(sent(nDef)));
+    auto r2 = act(R, [&] { e.HandleKnob((RackKnob)((int)RackKnob::Soft1 + kDef), d0 > 8192 ? -0.4 : 0.4); });
+    check(sent(nDef) == e.Model().Value(nDef) && sent(nDef) != d0, "Definition reaches the DSP", std::to_string(d0) + " -> " + std::to_string(sent(nDef)));
     e.Idle();
     e.HandleButton(RackButton::Undo);
     check(L.popup && L.popupLabel == "Undo" && L.popupValue.find("Definition") != std::string::npos && e.Model().Value(nDef) == d0,
@@ -1450,8 +1498,10 @@ int main(int argc, char** argv) {
         for (int on : {0, 1}) {
           for (auto kv : std::vector<std::pair<int, int>>{{nRise, 43}, {nT, 60 * 64}, {nOn, on}}) e.Model().Receive(kv.first, kv.second, false);
           e.Model().PressModule(Module::Rig);
-          e.Model().SetPage(1);
-          for (int k = 0; k < 4; ++k) if (L.knobLabel[(size_t)k] == "Rise Time") shown[on] = L.knobValue[(size_t)k];
+          for (int pg = 0; pg < L.pages; ++pg) {
+            e.Model().SetPage(pg);
+            for (int k = 0; k < 4; ++k) if (L.knobLabel[(size_t)k] == "Rise Time") shown[on] = L.knobValue[(size_t)k];
+          }
           e.Model().PressModule(Module::Rig);
           e.SetMorphPosition(0);
           const auto start = std::chrono::steady_clock::now();
@@ -1740,8 +1790,8 @@ int main(int argc, char** argv) {
   }
 
   // project state: the plugin saves the panel edits with the project and, on reopening, applies them to a
-  // freshly loaded rig (ApplyValues, not undoable, through the ring once the engine is ready). A second
-  // engine given this one's edits that way must sound like this one.
+  // freshly loaded rig (ApplyValues, not undoable, through the ring once the engine is ready), and the device's own settings
+  // (Session). A second engine given this one's that way must sound like this one.
   {
     e.HandleButton(RackButton::Eq);
     e.HandleKnob(RackKnob::Soft1, -0.3);   // Bass down
@@ -1752,12 +1802,13 @@ int main(int argc, char** argv) {
     const auto saved = e.Model().Edits();
     const std::vector<float> ref = R.lastWindow;
     const double refRms = R.rms();
+    const std::string session = e.Session();
 
     RackEngine e2;
     Rig R2(e2);
     R2.input = R.input;
     R2.pos = R.pos;   // the same place in the looped input (whole seconds: the loop is 1 s)
-    e2.Configure(e.Settings());
+    e2.Configure(e.Settings(), &session);
     e2.Model().ApplyValues(std::vector<std::pair<int, int>>(saved.begin(), saved.end()), false);
     e2.Flush(nullptr);
     const bool ok2 = R2.render(2);
@@ -1769,13 +1820,13 @@ int main(int argc, char** argv) {
     for (const auto& kv : saved) same += e2.Model().Value(kv.first, -1) == kv.second;
     check(ok2 && same == (int)saved.size() && !e2.Model().CanUndo(), "restored edits: the saved values, no undo steps",
           std::to_string(same) + " of " + std::to_string(saved.size()) + " values");
-    check(R2.residual() < -25 && std::fabs(R2.rms() - refRms) < 0.5, "restored edits sound like the original",
+    check(R2.residual() < -25 && std::fabs(R2.rms() - refRms) < 0.5 && e2.Session() == session, "restored edits and settings sound like the original",
           "residual " + fmtd(R2.residual()) + " dB, rms " + fmtd(R2.rms()) + " vs " + fmtd(refRms) + " dBFS");
     RackEngine e3;   // the same rig without the edits: must differ (or the check above proves nothing)
     Rig R3(e3);
     R3.input = R.input;
     R3.pos = R.pos;
-    e3.Configure(RackSettings{e.Settings().segDir, e.Settings().fwDir, e.Settings().rigPath});
+    e3.Configure(RackSettings{e.Settings().segDir, e.Settings().fwDir, e.Settings().rigPath}, &session);
     R3.render(2);
     R3.render(1);
     R3.render(1);
@@ -2013,12 +2064,15 @@ int main(int argc, char** argv) {
       e.HandleButton(RackButton::Store);
       const bool noReplace = L2.softButton[0].empty();
       e.HandleButton(RackButton::Soft1);   // Replace: none for a preview
+      e.HandleButton(RackButton::Soft2);   // Store As: asks for the name
       const int files1 = countFiles(tmp);
-      e.HandleButton(RackButton::Soft2);   // Store New Rig
+      std::string name;
+      const bool asked = e.TextWanted(name) && name == L2.title && !e.TextWanted(name);
+      e.TextEntered("E2E Preview");
+      e.HandleButton(RackButton::Soft1);   // Store
       const std::string stored = e.Settings().rigPath;
-      check(noReplace && files1 == files0 && countFiles(tmp) == files0 + 1 && RackEngine::IsFilePath(stored) &&
-            stored.compare(0, tmp.size(), tmp) == 0 && exists(stored),
-            "STORE: a preview is stored as a new rig in the browser's folder (no Replace)", stored.substr(stored.find_last_of('/') + 1));
+      check(noReplace && asked && files1 == files0 && countFiles(tmp) == files0 + 1 && stored == tmp + "/E2E Preview.kipr" && exists(stored) && e.RigName() == "E2E Preview",
+            "STORE: a preview is stored as a new rig in the browser's folder, under the name typed (no Replace)", stored.substr(stored.find_last_of('/') + 1));
       std::remove(stored.c_str());
       e.Configure(s2);
       R.render(1);
@@ -2028,9 +2082,9 @@ int main(int argc, char** argv) {
     int b0 = -1;
     readRig(s2.rigPath, orig);
     orig.value(bass, b0);
-    check(e.CanStore() && lit2(RackButton::Store) && !lit2(RackButton::Undo) && L2.softButton[2] == fw2.uiText(ArmDisplay::UiText::Delete)
+    check(e.CanStore() && lit2(RackButton::Store) && !lit2(RackButton::Undo) && L2.softButton[2].empty()
           && L2.softButton[3] == fw2.uiText(ArmDisplay::UiText::StoreSnapshot) && !L2.softButton[3].empty(),
-          "rig page: DELETE / STORE SNAPSHOT tabs, STORE lit, UNDO dark", L2.softButton[2] + " | " + L2.softButton[3]);
+          "rig page: STORE SNAPSHOT tab (DELETE is in the window of BROWSE), STORE lit, UNDO dark", L2.softButton[2] + " | " + L2.softButton[3]);
     e.HandleKnob(RackKnob::Soft1, 0.25);   // home soft knob 1 = Bass
     const int b1 = e.Model().Value(bass);
     check(b1 != b0 && L2.edited && lit2(RackButton::Undo) && !lit2(RackButton::Redo), "edit marks the rig edited, UNDO lit",
@@ -2040,9 +2094,12 @@ int main(int argc, char** argv) {
     e.HandleButton(RackButton::Redo);
     check(e.Model().Value(bass) == b1 && !lit2(RackButton::Redo), "REDO re-applies it");
     e.HandleButton(RackButton::Store);
-    check(L2.dialog && L2.softButton[0] == fw2.uiText(ArmDisplay::UiText::Replace) && L2.softButton[1] == fw2.uiText(ArmDisplay::UiText::StoreNewRig)
-          && lit2(RackButton::Exit), "STORE opens the store dialog", L2.dialogTitle + ": " + L2.softButton[0] + " / " + L2.softButton[1] + " / " + L2.softButton[3]);
+    check(L2.dialog && L2.softButton[0] == fw2.uiText(ArmDisplay::UiText::Replace) && L2.softButton[1] == fw2.uiText(ArmDisplay::UiText::StoreAs)
+          && L2.softButton[2] == fw2.uiText(ArmDisplay::UiText::Rename) && lit2(RackButton::Exit),
+          "STORE opens the store dialog", L2.dialogTitle + ": " + L2.softButton[0] + " / " + L2.softButton[1] + " / " + L2.softButton[2] + " / " + L2.softButton[3]);
     e.HandleButton(RackButton::Soft2);   // store as a new rig
+    e.TextEntered("E2E Copy");
+    e.HandleButton(RackButton::Soft1);
     const std::string newPath = e.Settings().rigPath;
     KiprRig r1, r0;
     int v1 = -1, v0 = -1;
@@ -2090,12 +2147,16 @@ int main(int argc, char** argv) {
     std::this_thread::sleep_for(std::chrono::milliseconds(1600));
     e.Idle(100000);
     check(!L2.dialog, "notice closes by itself");
+    e.HandleKnob(RackKnob::Browse, 1);   // the first turn opens the window with the rigs, on the loaded one
+    check(L2.list.kind == ListView::Names && L2.list.sel >= 0 && L2.list.rows[0][(size_t)L2.list.sel].text == e.RigName() && L2.softButton[2] == fw2.uiText(ArmDisplay::UiText::Delete),
+          "BROWSE opens the list of rigs, the loaded one marked", L2.list.title + " " + L2.list.count);
     e.HandleButton(RackButton::Soft3);   // delete?
-    check(L2.dialog && L2.softButton[2] == fw2.uiText(ArmDisplay::UiText::Yes), "DELETE asks first", L2.dialogTitle + " " + L2.dialogText);
+    e.HandleButton(RackButton::Soft3);   // the same key again (a double click) does not answer
+    check(L2.dialog && L2.softButton[0] == fw2.uiText(ArmDisplay::UiText::Yes) && exists(newPath), "DELETE asks first", L2.dialogTitle + " " + L2.dialogText);
     e.HandleButton(RackButton::Soft4);   // no
     check(!L2.dialog && exists(newPath), "answering No keeps the rig");
     e.HandleButton(RackButton::Soft3);
-    e.HandleButton(RackButton::Soft3);   // yes
+    e.HandleButton(RackButton::Soft1);   // yes
     check(!exists(newPath) && countFiles(tmp + "/Trash") == 3, "DELETE moves the rig to Trash");
     check(e.Idle(0) && e.Settings().rigPath != newPath && e.HaveRig(), "the next rig is selected",
           e.Settings().rigPath.substr(e.Settings().rigPath.find_last_of('/') + 1));
@@ -2277,6 +2338,205 @@ int main(int argc, char** argv) {
         check(unison == 64 && second == 65 && fast == 16383 && e.Model().Value(speed) == 0,
               "a new harmony effect starts in unison (64), its switch goes on to the 2nd (65); CC 33: Rotary Fast is 16383",
               std::to_string(unison) + " " + std::to_string(second) + " " + std::to_string(fast));
+      }
+    }
+    // The front panel as on the device (Main Manual 14.2; 2026-12-23): clicks and held keys, the INPUT lock, presets, a performance's
+    // slots, what stays when the device is switched off
+    {
+      printf("== the front panel as on the device\n");
+      auto hold = [&](RackButton b, int ms) { e.KeyDown(b); std::this_thread::sleep_for(std::chrono::milliseconds(ms)); e.Idle(100000); e.KeyUp(); };
+      auto load = [&](const std::string& p) { e.SelectRig(p); e.Idle(0); };
+      auto push = [&] { e.Flush(nullptr); R.render(1); e.Idle(100000); };
+      auto stomp = [&](int slot, const char* p) { return fw2.nrpnFor("Effects/StompEffects/Stomp " + std::to_string(slot) + "/" + p); };
+      e.SetMode(2);
+      e.Configure(s2);
+      R.render(1);
+      const std::string rigA = s2.rigPath;
+      std::string rigB;
+      for (const auto& p : e.BrowseList()) if (p != rigA && rigB.empty()) rigB = p;
+      const int nGain = fw2.nrpnFor("Stack/Amp/Gain");
+      {
+        const int nRev = stomp(8, "[EnableParam]"), rev0 = e.Model().Value(nRev);
+        click(RackButton::Reverb);
+        const bool off = e.Model().Value(nRev) == !rev0 && L2.home && L2.popupLabel == "Reverb";
+        click(RackButton::Reverb);
+        const bool back = e.Model().Value(nRev) == rev0 && L2.home;
+        hold(RackButton::Reverb, 600);
+        check(off && back && !L2.home && e.Model().OpenModule() == Module::Reverb && e.Model().Value(nRev) == rev0,
+              "a module's key: a click switches the module, held down it opens the page", L2.slotName + ": " + L2.title);
+        click(RackButton::Exit);
+      }
+      {   // a device out of the box: INPUT is "global" in the browser (manual p. 38), not in PERFORM
+        const int nGate = fw2.nrpnFor("Input/NoiseGate Intensity");
+        const std::string none;
+        RackEngine d;
+        d.Configure(s2, &none);
+        const bool locked = d.IsLocked(Module::Input);
+        d.Model().SetValue(nGate, 5000);
+        d.SelectRig(rigB);
+        d.Idle(0);
+        const int gate = d.Model().Value(nGate);
+        d.SetMode(3);
+        d.Idle(0);
+        check(locked && gate == 5000 && d.HaveRig() && !d.IsLocked(Module::Input), "a new device: INPUT is locked in the browser, its noise gate the same in the next rig; not in PERFORM", std::to_string(gate));
+      }
+      {   // BROWSE in an effect's page: the firmware's presets. The effect reaches the DSP as one change: it sounds as after storing and
+          // loading the rig (sent value by value this one stayed 14 dB down)
+        load(rigA);
+        const int nType = stomp(5, "Type"), t0 = e.Model().Value(nType);
+        if (t0) hold(RackButton::X, 600); else click(RackButton::X);
+        for (int k = 0; k < 700 && !(L2.list.kind == ListView::Columns && L2.list.rows[2][1].factory && L2.list.rows[1][1].text == fw2.typeName(49)); ++k) e.HandleKnob(RackKnob::Browse, 1);
+        const std::string preset = L2.list.rows[1].empty() ? "no window" : L2.list.rows[1][1].text + ": " + L2.list.rows[2][1].text;
+        e.Idle(0);
+        const int t1 = e.Model().Value(nType);
+        e.Flush(nullptr);
+        R.render(3);
+        R.render(1);
+        const double live = R.rms();
+        std::string snap;
+        e.StoreSnapshot(&snap);
+        click(RackButton::Exit);
+        e.HandleButton(RackButton::Undo);
+        const bool undone = e.Model().Value(nType) == t0;
+        load(snap);
+        R.render(3);
+        R.render(1);
+        check(t1 == 49 && undone && std::fabs(live - R.rms()) < 0.5, "a preset chosen on the panel (Compressor) plays as loud as the rig stored with it, one UNDO takes it back",
+              preset + ", " + fmtd(live) + " / " + fmtd(R.rms()) + " dBFS");
+        load(rigA);
+      }
+      {   // the Rate of a new modulation effect (ProfMIDI stores 128 times its 0..127): the default is the middle, the knob goes in its steps
+        const int nRate = stomp(5, "ModulationRate"), nSync = stomp(5, "ToTempo");
+        e.HandleButton(RackButton::X);
+        e.Model().SetType(70);
+        const int r0 = e.Model().Value(nRate);
+        e.HandleKnob(RackKnob::Soft1, 0.02);
+        const int r1 = e.Model().Value(nRate);
+        e.Model().SetValue(nRate, 25 * 128);
+        std::string shown[2];
+        for (int on : {0, 1}) { e.Model().SetValue(nSync, on); shown[on] = L2.knobValue[0]; }
+        check(r0 == 64 * 128 && r1 > r0 && r1 % 128 == 0 && shown[0].find(" Hz") != std::string::npos && shown[1].find("(1/4)") != std::string::npos,
+              "a new Tremolo starts with the firmware's Rate; it is a frequency, with To Tempo on a note value", std::to_string(r0) + " " + std::to_string(r1) + ", " + shown[0] + " / " + shown[1]);
+        e.HandleButton(RackButton::Exit);
+      }
+      {   // MASTER VOLUME moves the outputs that are linked to it (OUTPUT > Output Volumes; all, as the device comes)
+        const int nMain = fw2.nrpnFor("Global/Main Volume"), nMon = fw2.nrpnFor("Global/Monitor Volume"), nLink = fw2.nrpnFor("Master/Link MonitorOutput");
+        const int main0 = e.Model().Value(nMain), mon0 = e.Model().Value(nMon);
+        e.HandleKnob(RackKnob::MasterVolume, -0.1);
+        const int main1 = e.Model().Value(nMain), mon1 = e.Model().Value(nMon);
+        e.Model().SetValue(nLink, 0);
+        push();
+        e.HandleKnob(RackKnob::MasterVolume, -0.1);
+        check(main1 < main0 && mon1 < mon0 && e.Model().Value(nMain) < main1 && e.Model().Value(nMon) == mon1 && !e.Model().Edits().count(nMain),
+              "MASTER VOLUME moves the linked outputs", "Monitor " + std::to_string(mon0) + " " + std::to_string(mon1) + " " + std::to_string(e.Model().Value(nMon)));
+        e.HandleKnob(RackKnob::MasterVolume, +0.2);
+        push();
+      }
+      {   // RIG held for 2 s: a favourite, written into the rig's file; SYSTEM's page gives it a program number; the snapshot in RIG's list
+        load(rigA);
+        hold(RackButton::Rig, 2100);
+        const bool fav = e.Info(rigA).favourite && L2.symbols.find('*') != std::string::npos;
+        hold(RackButton::Rig, 2100);
+        check(fav && !e.Info(rigA).favourite && L2.home, "RIG held down: a favourite, held again: no more");
+        click(RackButton::System);
+        for (int k = 0; k < 9 && L2.title != "Browser PrgChg"; ++k) click(RackButton::PageRight);
+        click(RackButton::Soft1);   // Assign
+        std::ifstream f(tmp + "/MIDI Assignments.txt");
+        const std::string line((std::istreambuf_iterator<char>(f)), {});
+        click(RackButton::Soft2);   // Unassign
+        check(line.find("1\t" + rigA.substr(rigA.find_last_of('/') + 1)) != std::string::npos && !exists(tmp + "/MIDI Assignments.txt"), "SYSTEM > Browser PrgChg assigns the rig to a program number", line);
+        click(RackButton::Exit);
+        click(RackButton::Rig);
+        click(RackButton::Soft4);   // Snapshots
+        const std::string listed = L2.list.title + " " + L2.list.count;
+        e.HandleKnob(RackKnob::Browse, 1);
+        e.Idle(0);
+        e.Idle(0);
+        check(L2.list.kind == ListView::Names && RackEngine::IsPreviewPath(e.Settings().rigPath) && e.HaveRig(), "RIG > Snapshots plays a snapshot", listed + ": " + e.Settings().rigPath);
+        click(RackButton::Exit);
+        while (!L2.home) click(RackButton::Exit);
+        load(rigA);
+      }
+      if (e.Performances().size() > 2) {
+        e.SelectPerformance(0, 0);
+        e.Idle(0);
+        std::string rigFile;
+        for (int k = 0; k < 3; ++k) e.StoreRigToSlot(0, k, &rigFile, k % 2 ? rigB : rigA);   // three slots to change between
+        e.PerformancesChanged();
+        e.Idle(0);
+        const int gain0 = e.Model().Value(nGain);
+        e.Model().SetValue(nGain, 1111);
+        click(RackButton::PageRight);
+        e.Idle(0);
+        const bool other = e.SlotIndex() == 1 && e.Model().Value(nGain) != 1111;
+        click(RackButton::PageLeft);
+        e.Idle(0);
+        const int kept = e.Model().Value(nGain);
+        e.SelectPerformance(1, 0);
+        e.Idle(0);
+        e.SelectPerformance(0, 0);
+        e.Idle(0);
+        check(other && kept == 1111 && e.Model().Value(nGain) == gain0, "PERFORM: a slot stays as it was changed while its performance is selected, <PAGE> goes through the slots",
+              std::to_string(gain0) + " " + std::to_string(kept) + " " + std::to_string(e.Model().Value(nGain)));
+        click(RackButton::PageRight);
+        e.Idle(0);
+        click(RackButton::Soft4);   // Slot Enabled: off
+        const bool off = !e.Performances().at(0).slotOn[1];
+        click(RackButton::PageLeft);
+        e.Idle(0);
+        e.SelectPerformanceProgram(1, false);
+        e.HandleMidiCC(51, 1);
+        e.HandleMidiCC(51, 0);
+        e.Idle(0);
+        check(off && e.SlotIndex() == 0, "a slot that is switched off is not loaded from a foot controller");
+        const int nLoad = fw2.nrpnFor("Performance/Direct Select Enable");
+        std::string got;
+        for (int v : {0, 1, 2}) {   // Pending, Keep Slot, Slot 1
+          e.SelectPerformance(0, 2);
+          e.Idle(0);
+          e.Model().SetValue(nLoad, v);
+          e.Flush(nullptr);
+          e.HandleMidiCC(48, 0);
+          e.Idle(0);
+          got += std::to_string(e.PerformanceIndex()) + "/" + std::to_string(e.SlotIndex()) + " ";
+          e.HandleMidiCC(47, 0);
+        }
+        e.Model().SetValue(nLoad, 0);
+        e.Flush(nullptr);
+        check(got == "0/2 1/2 1/0 ", "Perf.Load: CC 48 only preselects the next performance, loads its same slot, loads its slot 1", got);
+      }
+      {   // the locks (with the amp's profile), the settings and the performance slot: a new device given the text of Session()
+        e.SetMode(2);
+        load(rigA);
+        e.Model().SetValue(nGain, 2222);
+        click(RackButton::Lock);
+        click(RackButton::Amp);
+        click(RackButton::Lock);
+        const auto amp = e.Rig().blobs;
+        const std::string text = e.Session();
+        RackSettings sb = s2;
+        sb.rigPath = rigB;
+        RackEngine d;
+        d.Configure(sb, &text);
+        const bool same = d.HaveRig() && amp.count(0x11) && d.Rig().blobs.count(0x11) && d.Rig().blobs.at(0x11) == amp.at(0x11) && d.Rig().blobs.at(0x31) != amp.at(0x31);
+        check(d.IsLocked(Module::Amp) && same && d.Model().Value(nGain) == 2222 && d.Session() == text, "switched off and on: the locked amp plays in the next rig, with its profile", std::to_string(text.size()) + " bytes");
+        click(RackButton::Lock);
+        click(RackButton::Amp);
+        click(RackButton::Lock);
+        load(rigA);
+      }
+      {   // PROFILER, listening to the profile: ON/OFF mutes the reference amp, any other key brings it back (manual p. 381)
+        const int nMute = 16069;
+        e.SetMode(4);
+        push();
+        click(RackButton::OnOff);
+        push();
+        const int muted = sent(nMute);
+        click(RackButton::Soft2);
+        push();
+        check(muted == 0 && sent(nMute) == 1, "PROFILER: ON/OFF mutes the reference amp until the next key", std::to_string(muted) + " " + std::to_string(sent(nMute)));
+        e.SetMode(2);
+        push();
       }
     }
     e.SetMode(2);
