@@ -2751,6 +2751,7 @@ int main(int argc, char** argv) {
         check(in && unit(Module::Output) == set && stored && undone && e.Model().Value(nGate) == 4321, "OUTPUT: the firmware's presets; INPUT: one of our own, stored and loaded", list.back().name);
         e.HandleButton(RackButton::Undo);
         click(RackButton::Exit);
+        push();   // the UNDO of the output preset too, before the next rig
       }
       {   // the user scales belong to the rig; the harmony effects open them, EXIT goes back there
         load(rigA);
@@ -2825,6 +2826,65 @@ int main(int argc, char** argv) {
         const double open = treble(-1), once = treble(1000), twice = treble(999);
         check(once < open - 3 && std::fabs(twice - once) < 1, "Cabinet High Cut: heard at the first turn", fmtd(open) + ", then " + fmtd(once) + " and " + fmtd(twice) + " dB");
         load(rigA);
+        push();
+      }
+      {   // the Rig Manager: a dragged knob has moved several times when its changes are looked at, every 20 ms; the sound goes on
+        load(rigB);
+        push();
+        const int nBass = fw2.nrpnFor("Stack/Tonestack/Bass"), nCut = fw2.nrpnFor("Stack/Cabinet/CabLowCut");
+        std::vector<double> was(50);
+        R.render(2);
+        for (double& w : was) { R.renderFrames(882); w = R.rms(); }
+        double hole = 0;
+        for (double w : was) {   // over the same notes: the input repeats every second
+          for (int k = 0; k < 3; ++k)
+            for (int n : {nBass, nCut}) e.Model().SetValue(n, e.Model().Value(n) + 10);
+          e.Flush(nullptr);
+          R.renderFrames(882);
+          hole = std::min(hole, R.rms() - w);
+        }
+        check(hole > -6, "knobs dragged in the Rig Manager leave no hole in the sound", fmtd(hole) + " dB");
+        load(rigA);
+        push();
+      }
+      {   // the volumes are the device's, not the rig's
+        const int nVol = 16256;
+        e.Model().SetValue(nVol, 9000);   // OUTPUT's page
+        push();
+        e.LoadPreset(e.Presets(Module::Amp)[0], Module::Amp);
+        push();
+        e.Model().SetGlobal(nVol, 3000);   // MASTER VOLUME
+        push();
+        e.HandleButton(RackButton::Undo);
+        e.Idle(0);
+        push();
+        R.render(1);
+        check(e.Model().Value(nVol) == 3000 && R.delivered[nVol] == 3000 && !e.Model().Edits().count(nVol), "UNDO of a preset leaves the volume where it is now",
+              std::to_string(e.Model().Value(nVol)) + ", in the DSP " + std::to_string(R.delivered[nVol]));
+        // set before 2026-12-24, when the plug-in did not add kMakeupDb: as loud as it was, and only once
+        const std::string old = "keys 1 0 1 1 0 0 0\nset 16256 12000\nset 16258 3000\n";
+        RackEngine d, d2;
+        d.Configure(s2, &old);
+        const std::string text = d.Session();
+        d2.Configure(s2, &text);
+        std::string diff;
+        bool same = true;
+        for (const auto& v : {std::pair<int, int>{12000, d.Model().Value(nVol)}, {3000, d.Model().Value(16258)}}) {
+          double level[2];
+          for (int now : {0, 1}) {
+            e.Model().SetGlobal(nVol, now ? v.second : v.first);
+            e.Flush(nullptr);
+            R.render(1);
+            R.render(1);
+            level[now] = R.rms();
+          }
+          const double off = level[0] - level[1] - RackEngine::kMakeupDb;
+          same &= std::fabs(off) < 1;
+          diff += fmtd(off) + " ";
+        }
+        check(same && d2.Session() == text && d2.Model().Value(nVol) == d.Model().Value(nVol),
+              "the volumes of an older session: as loud as they were", "12000 -> " + std::to_string(d.Model().Value(nVol)) + ", 3000 -> " + std::to_string(d.Model().Value(16258)) + ", off by " + diff + "dB");
+        e.Model().SetGlobal(nVol, 8192);
         push();
       }
       {   // Main, Monitor and Headphones of a new engine play at the volume their knobs show

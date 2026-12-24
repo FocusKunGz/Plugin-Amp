@@ -1641,7 +1641,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - **页面**（`FirmwareUi::addPanelViews`，`ViewItem::place` = 第几页第几个键 / 旋钮，`@名字` = 不是参数的键，由 `softAction / keyLook` 处理）：RIG 6 页（Details、Tempo、Volume Pedal、Parallel Path、Morph、Effect Buttons；软键打开 Rig Tags 和 Snapshots），INPUT 1 页，
   OUTPUT 8 页，SYSTEM 5 页 + 我们自己的 More（Cabinet Blend、Delay Mix、Reverb Mix，设备上没有）。Browser PrgChg 页写 `MIDI Assignments.txt`。Lock Tempo / Lock Volume Pedal 有效了。
   Rig Manager 的模块页仍是一页全部显示：`ModuleControl::index`（不是列表里的位置）/ 4 = 页，% 4 = 第几个旋钮。
-- **MASTER VOLUME**：0–10，不是 dB（p. 35）；动所有连着的输出音量（p. 131，OUTPUT 第 2、6 页的 Link 键，100501–100505，默认全连）。引擎启动后实际停在 14100（8.6，原因见文末“MASTER VOLUME 为什么从 8.6 开始”一节），面板从那里开始，第一次一碰不再掉 8.7 dB。**不要单独发 8192。**
+- **MASTER VOLUME**：0–10，不是 dB（p. 35）；动所有连着的输出音量（p. 131，OUTPUT 第 2、6 页的 Link 键，100501–100505，默认全连）。引擎启动后实际停在 14100（8.6，原因见文末“MASTER VOLUME 为什么从 8.6 开始”一节），面板从那里开始，第一次一碰不再掉 8.7 dB。~~不要单独发 8192。~~（**已被文末“音量从 5.0 开始”一节取代**：现在从 8192 = 5.0 开始，插件在 DSP 之后加 8.69 dB，声音一样大。）
 - **灯和调音器用 DSP 自己的报告**（`updateLights`）：15950–15952 调音器三个灯、15953 偏差、16084 音名、15954 / 15955 INPUT 绿 / 红、15956 / 15957 OUTPUT；输入超过满刻度时 INPUT 红 200 ms。自己做的 YIN 检测和自己定的阈值都删了。调音器默认降号，软键 3 = 升号（p. 74）。
   CC 7 = 0 打开调音器、离开 0 关掉（“Tuner@Volume 0”，默认开，p. 75）。
 - **UNDO / REDO 是一条历史**（手册 p. 40：any modifications）：单个值、一组值（换效果、粘贴效果）和整个音色的改动（AMP / CAB 的预设、From Rigs、粘贴 amp / cab / 整个音色、PERFORM 里用 BROWSE 放进槽的音色）按顺序排在 `PanelModel::m_undo / m_redo` 里，
@@ -1656,7 +1656,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - **换音色时一个音频块静音**：`ChangeRig` 重建 `m_stream` 的约 2 ms 里，`BeginBlock` 看到它是空的就返回静音（2026-11-20 起；256 帧的块 60 次里 8 次，块越小越多）。现在只在引擎还没启动时才看它：64 / 128 / 256 帧各 60 次都没有静音块。
   以前的测试只有一个线程，测不出来；是 ThreadSanitizer 报的。所有者的 396 个音色挨个换一遍（间隔约 0.15 s，两个线程）也没有静音块。
   另外量到固件自己的一种静音：离上一次换音色不到约 150 ms 又换，DSP 会静音 20–80 ms（单线程也一样，和插件无关）。RIG 键和列表要停 250 ms 才加载，碰不到；只有紧接着发的 MIDI 会。没有处理。
-- **换效果要一次发完**：类型和它的参数逐个发，DSP 会一直停在错的状态（Compressor “Hard” −52.4 而不是 −38.5 dBFS，到重新加载为止），还有空档和爆音。现在一次修改（类型，或同一模块三个以上的值：`isOneChange`）放在 `16000 = 1` … `16000 = 0` 之间，和加载音色一样；461 个预设与“存好再加载”的声音一致
+- **换效果要一次发完**：类型和它的参数逐个发，DSP 会一直停在错的状态（Compressor “Hard” −52.4 而不是 −38.5 dBFS，到重新加载为止），还有空档和爆音。现在一次修改（类型，或同一模块三个以上**不同参数**的值：`isOneChange`；以前数的是值，见文末“音量从 5.0 开始”一节）放在 `16000 = 1` … `16000 = 0` 之间，和加载音色一样；461 个预设与“存好再加载”的声音一致
   （20 个相差较大的都是自己会动的效果或包络哇音）。单个旋钮不能这样发：空的或只有一个值的帧会掉 3–4 dB 几毫秒。
 - **速度同步的效果不跟速度**：`Patch/TempoEnable`（514）= 0 时 DSP 固定按 120 bpm，不看 512；多数音色是关着的。设备收到 MIDI clock 时照样跟，所以跟宿主时另外发 514 = 1（面板仍显示音色自己的开关），宿主不给速度了再发回去。
   音色流的结尾以前固定发 `512 = 7680`，所以独立 App 里所有音色都按 120 bpm：现在发音色自己的速度（C++ 和 Python 一起改；766 个音色 × MK1 / MK2 / slim 两边逐字节相同，速度是 120 的 586 个不变）。
@@ -1746,7 +1746,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   - 插件的第二个输入（右）平时就是 Return 和 Alternative Input：INPUT 的 Source（16300）、第 2 页的 Reamp Sens（16301，只在 Source = Return / S/PDIF 时有）、效果回路（121–123）、Sidechain 压缩器（51）、OUTPUT 的 Aux 音量都用得上。
     默认设置下第二个输入上有多大的噪声输出都逐位不变；所有者和出厂的 759 个音色没有一个用回路或 Sidechain。S/PDIF 在另一个核上，没有模拟。
 - **修好的声音错误：加载音色后第一次改 Clarity（从 0）、Low Cut、High Cut 没有效果**，要改第二次才有：DSP 收到第一个值时只把那一级接进来，不用这个值。重开工程、离线导出、UNDO 时尤其明显（只写一次）。
-  现在这三个的第一次写入（`insertsFirst`、`m_inserted`）放在 16000 = 1 / 0 的帧里，引擎重建时的重发里有它们时整个放在一帧里（没有时照旧逐个发：放进帧里声音会差 −35 dB，因为整条通路重新初始化）。另外约 1000 个效果 / 音色参数逐个试过，没有别的（可疑的都是 LFO、尾音或列表值，`cand` 逐个排除）。
+  ~~现在这三个的第一次写入（`insertsFirst`、`m_inserted`）放在 16000 = 1 / 0 的帧里~~（**已被文末“音量从 5.0 开始”一节取代**：帧会让声音断 0.1 s，现在是把最后一个值再发一次，`m_twice`），引擎重建时的重发里有它们时整个放在一帧里（没有时照旧逐个发：放进帧里声音会差 −35 dB，因为整条通路重新初始化）。另外约 1000 个效果 / 音色参数逐个试过，没有别的（可疑的都是 LFO、尾音或列表值，`cand` 逐个排除）。
 - **UNDO / REDO 的提示**说明改了什么：开关 = 名字 + On / Off（以前是 "[EnableParam]: 0.0"），一组值 = 所属模块（"Stomp B: Kemper Drive"、"Output"），效果键 = "Effect Button I"。
   把旋钮拧过它的 Morph 值是一步（`PanelModel::EndMorph`；组里的 `at` = 0，所以不会和之后的转动合并）。
 - **修好的：音色文件里没有位置的修改会丢**（旧音色的 Low Cut / High Cut、Amp Model……）：带着修改重新加载时（UNDO / REDO 换 amp、回到改过的演出槽、重开工程），`SetRig` 从**已经带修改**的流里取“音色自己的值”，
@@ -1767,6 +1767,31 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - **原因**（真实 DSP，14.2.2，读 X:$769F = 主输出增益）：固件自己的默认值是 5.0（8192），启动流也发了它（`encMulti(16256, {8192, …})`）。DSP 收到后每 64 帧走一步、11 步渐变到 5.0；启动流里后面那条 16268（17 个值：输出 EQ、输出源）一到，渐变就停在半路。
   按插件的发送节奏每次都停在第 3 步 = 14100 = 8.6（−3.35 dB；14 个音色、MK1 / MK2 都一样）；条与条之间空 256 帧以上就能走到 5.0（−12.04 dB）。所以 8.6 不是谁选的，但确实是它在放的音量，一直都是；以前面板写 5.0 才是错的。
 - **修好的：Monitor 和 Headphones 也停在半路，而旋钮写着 5.0**（同一条消息里的 16257 / 16258；2026-12-24 起能在 Settings... > Plug-in output 选这两个输出）：Monitor 比 5.0 小 7.4 dB，Headphones 大 8.7 dB。`RackEngine::warm` 现在在音色流之后、ready 之前 1000 帧再发一次这两个 8192。
-  Direct Out 本来就对。Main 没动：改成 5.0 会让所有工程小 8.7 dB，或者要在插件自己的输出级补上同样多（已经存着 MASTER VOLUME 的工程要按版本换算），等所有者决定。
+  Direct Out 本来就对。Main 没动：改成 5.0 会让所有工程小 8.7 dB，或者要在插件自己的输出级补上同样多（已经存着 MASTER VOLUME 的工程要按版本换算）。所有者选了 5.0，见下一节。
 - **检查**：四个输出改后都等于旋钮的值（再写一次同样的值，电平不变）；主输出和改前**逐字节相同**（3 个音色，各 6 s 拨弦信号，L / R）。`rack_e2e` 加了 1 条（不带这个修复时失败：Monitor 7.5 dB、Headphones −8.4 dB）：318 通过 / 7 失败，失败的 7 项和改前一样。clang + libc++ `-fsyntax-only` 通过。
-- **没验证**：没在 Mac 上构建（提交带 `[skip ci]`，等所有者决定 5.0 之后一起构建）；真机开机时的音量没对比过。
+- **没验证**：真机开机时的音量没对比过。（Mac 构建和下一节一起。）
+
+## 2026-12-24 音量从 5.0 开始 / Rig Manager 里拧旋钮声音断掉 / Rig Manager 跟着 MIDI 的 Morph（所有者：“Volume เริ่ม 5.0”、“ตอนหมุน gain bass อะไร เสียงจะวูบหายละค่อยดังเหมือนเดิม ไม่ real time”、“เวลา midi สั่ง morph ใน rig manager มันไม่ตามด้วยนะ”）
+
+- **拧旋钮声音断掉**（上一轮自己弄出来的）：`isOneChange` 数的是值，不是参数。Rig Manager 只在 `OnIdle`（每 20 ms）里 `Flush`，鼠标在这期间已经动了好几次，同一个旋钮的三个值就被当成“一次修改”，
+  放进 16000 = 1 / 0 的帧，DSP 每一帧都静音一下。前面板每个事件都 `Flush`，所以没有。现在数**不同的**参数。拖 Gain / Bass / Treble / Definition 各 1 s：以前约 220 个 4.5 ms 的窗口里 175–181 个低 6 dB 以上（最低 −110 dB 以下），现在 0 个。
+  还剩的：同一模块三个以上不同的参数在同一个 idle 里一直变（只有 MIDI NRPN 自动化会这样），仍然每次一帧。
+- **Clarity（1287）、箱体的 Low Cut / High Cut（1545 / 1546）**：上一轮的办法（第一次写入放在帧里）在拖动时也有一个洞（−57…−61 dB，约 0.1 s：帧后面每 20 ms 又来一个值就这样）。量出来的规则：加载音色后单独发的第一个新值只把那一级接进通路，仍用旧值；
+  隔 128 帧以上再发一次就算数（0–96 帧要看 64 帧网格的相位）。现在不用帧，`DrainWrites` 把这三个的最后一个值再发一次（`m_twice`：先等 SHI 队列空，再等 128 帧）。顺带好了的：Morph 一下子跳到底时 Clarity 没有变化。
+- **Rig Manager 跟着 MIDI、宿主和 DSP**：`RedrawPanel` 只标记了被盖住的前面板，Rig Manager 要等鼠标动才重画。现在标记看得见的那一个；被盖住的前面板 `IsDirty` 直接返回 false（它的 PWM 灯光以前让 Rig Manager 每秒重画 58 次，现在约 20 次）。
+- **MASTER VOLUME 从 5.0 开始，声音一样大**：`warm()` 在音色流之后也发 16256 = 8192（以前停在 14100，原因见上一节），插件在 DSP 之后给所有输出加 `RackEngine::kMakeupDb` = 8.69 dB（14100 和 8192 的增益差，量出来是 8.694）。旋钮拧到 10 现在比开始时大 12 dB（以前 3.35 dB）：
+  宿主里可以超过 0 dBFS，独立 App 会削波。Direct Out 在 PROFILER 模式的 Send 不加。
+  - **以前存的音量换算成一样响的位置**（`VolumeNow`，DSP 的曲线：每 4096 翻倍，最下面 1 / ln 2 格是直线）：`Session()` 里 16256–16259 现在写成 `vol`，旧的 `set` 读进来时换算一次；版本 2–4 工程的修改里有音量时也换算。
+    例：10.0 → 6.4、8.6 → 5.0、7.3 → 3.7、5.0 → 2.0、3.1 → 1.1。8 个音量的旧工程和独立 App 的 `session.txt` 打开后电平相差 ≤ 0.05 dB。
+  - 不一样的：上一版（zip -20）里选了 Plug-in output = Monitor / Direct / Headphones、又没动过那个音量的工程，现在大 8.7 dB（和 Main 一样都是 5.0；这几个输出当时才有一天）。
+  - OUTPUT 灯不受 MASTER VOLUME 影响（量过）。
+- **顺带修的两个旧错**：设备的设置（16000–16383）在 OUTPUT 页改过之后会留在音色的修改里（`Edits()`），所以换 amp 预设后 UNDO、回到改过的演出槽、重开工程时，旧的音量又回来（例：3000 变成 9830，突然变响）。现在 `PanelModel::apply` 不记它们；版本 5 工程和会话文本里已有的忽略（设置本来就另外存着）。
+- **检查**（Linux，真实 14.2.2 固件）：
+  - `rack_e2e` 加了 3 条（拖动没有洞；UNDO 不动音量；旧会话的音量一样响、只换算一次），OUTPUT 预设那一段补了一次 `Flush`（没有它，后面的检查都带着那个预设在跑，低 30 dB）：321 通过 / 7 失败，失败的 7 项和以前一样。逐个拿掉 6 处改动，对应的检查都失败。`profile_e2e` 通过。
+  - **真实的界面，没有屏幕**（新的办法）：`KernAmp.cpp` 带着真实的 iPlug2 IGraphics 和所有控件，用一个假的平台类 + 软件光栅化的 NanoVG，音频线程同时跑：真的发鼠标事件，像显示定时器一样只画 dirty 的控件，看得到画面。
+    134 个旋钮逐个边响边拖（两个音色）：只剩 Input Source（切到没有信号的输入）和 Imprint Select（换列表项，DSP 自己约 12 dB 的短暂下降）。CC 11 / CC 80 的 Morph：旋钮和 Morph 条跟着动（约 50 帧 / 秒），声音没有断。
+    204 种来自外面的变化（CC、NRPN、宿主参数、TAP、调音器、Program Change、演出槽、Looper）之后，屏幕和强制全部重画的结果逐像素相同；上一版 35 处不同。
+  - Clarity / 两个 Cut 在 16、64、128、512、2048 帧的块、紧跟在换音色后面、拖动、Morph：125 种情况都对。
+  - Rig Manager 的旧测试 1155 项、面板的约 260 项、UNDO / REDO 随机 480 轮、整个插件（没有窗口：工程、旧版本、396 个音色挨个换没有静音块、四次随机操作）、ThreadSanitizer（只剩测试程序自己的两处）都通过。
+- **测电平时注意**：稳定的正弦在 Gain 0 的 6505 #2（带 Crunch 的 amp）里偶尔停在低约 1 dB 的另一个状态，静音一下就回来，重写任何参数也可能换边；不是引擎的错，不用再查。
+- **没验证**：真实的 Mac 窗口、DAW、真实踏板。

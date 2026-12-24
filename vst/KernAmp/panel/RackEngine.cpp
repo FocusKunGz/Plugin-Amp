@@ -51,20 +51,16 @@ void encSingle(uint8_t out[8], int id, int value) {   // kwire.py enc_single: fu
 // change, between 16000 = 1 and 0 like a rig. One by one the sound is gone for a moment, and some effects keep part of what was
 // there before (2026-12-23: the Compressor preset "Hard" 14 dB too quiet, the Studio EQ without its cuts, until the rig was loaded
 // again). A slot's type, or three values of one module other than its switch, count as that. Morph does not: many values, all the time.
+// Three different ones: a knob dragged in the Rig Manager moves several times between two looks at it, and the DSP mutes for a frame.
 template <class List> bool isOneChange(const List& values) {
-  std::map<int, int> count;
+  std::map<int, std::set<int>> module;
   for (const auto& nv : values) {
     if (nv.first >= 16000) continue;
     for (int type : kSlots) if (nv.first == type) return true;
-    if (nv.first % 128 != 3 && ++count[nv.first / 128] == 3) return true;
+    if (nv.first % 128 != 3 && module[nv.first / 128].insert(nv.first).second && module[nv.first / 128].size() == 3) return true;
   }
   return false;
 }
-
-// Clarity and the cabinet's Low Cut / High Cut: the first value sent on its own after a rig was loaded only puts them into the
-// DSP's signal path, with the value they had; from the second on it counts (measured 2026-12-24: Clarity 0 -> 8.3, the cuts from
-// any value). In a frame the first one counts too.
-bool insertsFirst(int n) { return n == 1287 || n == 1545 || n == 1546; }
 
 bool hasRigExtension(const std::string& name) {
   const size_t dot = name.find_last_of('.');
@@ -240,7 +236,7 @@ void RackEngine::Release() {
   // old one had been sent through the ring (m_replay, handed over like m_stream: no warm-up runs now).
   // Configure (another rig, or the same one reloaded) starts from the file on purpose and clears this.
   m_replay.clear();
-  const bool frame = isOneChange(m_dspWrites) || std::any_of(m_dspWrites.begin(), m_dspWrites.end(), [](const auto& kv) { return insertsFirst(kv.first); });
+  const bool frame = isOneChange(m_dspWrites) || std::any_of(std::begin(m_twice), std::end(m_twice), [&](const Twice& w) { return m_dspWrites.count(w.id); });
   if (frame) m_replay.push_back({16000, 1});
   for (const auto& kv : m_dspWrites) m_replay.push_back({(uint16_t)kv.first, (uint16_t)kv.second});
   if (frame) m_replay.push_back({16000, 0});
@@ -287,13 +283,21 @@ void RackEngine::Configure(const RackSettings& s, const std::string* session) {
   Configure(perf);
 }
 
+// The DSP's gain doubles every 4096; the lowest 1 / ln 2 of those are a straight line from 0 (measured on 14.2.2).
+int RackEngine::VolumeNow(int v) {
+  auto gain = [](int n) { const double x = n / 4096.0, k = 1 / std::log(2.0); return std::exp2(std::max(x, k)) * std::min(1.0, x / k); };
+  const double want = gain(v) / std::pow(10.0, kMakeupDb / 20);
+  while (v > 0 && gain(v) > want) --v;
+  return v;
+}
+
 std::string RackEngine::Session(bool project) const {
   if (m_newDevice) return {};
   std::ostringstream s;
   s << "keys " << m_byCategory << ' ' << m_autoType << ' ' << m_autoPreset << ' ' << m_panel.TunerBubble() << ' ' << m_panel.TunerSharps() << ' '
     << m_filter << ' ' << m_sort << '\n';
   if (Mode() == 3 && IsPerfPath(m_settings.rigPath)) s << "perform " << m_perfIndex << ' ' << m_perfSlot << '\n';
-  for (const auto& kv : m_dspWrites) if (isSetting(kv.first)) s << "set " << kv.first << ' ' << kv.second << '\n';
+  for (const auto& kv : m_dspWrites) if (isSetting(kv.first)) s << (IsVolume(kv.first) ? "vol " : "set ") << kv.first << ' ' << kv.second << '\n';
   for (const auto& kv : m_own) s << "set " << kv.first << ' ' << kv.second << '\n';
   for (int set = 0; set < 2; ++set)
     for (const auto& kv : locksNow(set != 0)) {
@@ -341,8 +345,8 @@ void RackEngine::takeSession(const std::string& text) {
       if (sharps != m_panel.TunerSharps()) m_panel.ToggleTunerSharps();
     } else if (key == "perform" && in >> a >> b) {
       m_perfAt = {a, b};
-    } else if (key == "set" && in >> a >> b && (isSetting(a) || m_own.count(a))) {
-      (m_own.count(a) ? m_own : m_dspWrites)[a] = b & 0x3fff;
+    } else if ((key == "set" || key == "vol") && in >> a >> b && (isSetting(a) || m_own.count(a))) {
+      (m_own.count(a) ? m_own : m_dspWrites)[a] = key == "set" && IsVolume(a) ? VolumeNow(b & 0x3fff) : b & 0x3fff;
     } else if (key == "lock" && in >> a >> b && b >= 0 && b < (int)Module::Count) {
       part = &m_lock[a != 0][(Module)b];
       for (int v; in >> v;) part->values.push_back(v);
@@ -357,7 +361,7 @@ void RackEngine::takeSession(const std::string& text) {
       std::getline(in >> std::ws, path);
       rig = &m_unsaved[path];
       *rig = {fromHex(hex), {}, {}, true};
-    } else if (rig && key == "edit" && in >> a >> b) {
+    } else if (rig && key == "edit" && in >> a >> b && (a < 16000 || a >= 16384)) {   // the first ones had settings here, too
       rig->edits[a] = b;
     }
   }
@@ -410,7 +414,6 @@ void RackEngine::rigChanged() {
   // the knob went back to the default and the next turn started from there (2026-12-17). Show what the DSP holds.
   for (const auto& kv : m_dspWrites)
     if (kv.first >= 16000) m_panel.Receive(kv.first, kv.second, false);
-  m_inserted.clear();
   if (m_fxPage >= 0) updateFxPage();   // the new rig's effect-button assignments
   for (auto& w : m_fxBtnWas) w.clear();   // a button held across the change has nothing to put back in the new rig
   // morph: the rig's own sound (its stream carries the parameters, not morphed)
@@ -867,9 +870,9 @@ void RackEngine::warm() {
   // Let the load transient die out before going "ready" (otherwise the first seconds are a drone).
   run(17000);                         // the JIT activates during this window
   // The DSP fades to the volumes in the boot stream in steps of 64 frames, and the output settings right behind them stop that half
-  // way. MAIN stays there, at 14100 instead of the 8192 sent: that is the level everybody is used to, and the panel shows it
-  // (PanelModel::SetRig). The headphone and monitor volume get what their knobs show (2026-12-24).
-  for (int n : {16257, 16258}) {
+  // way. Until 2026-12-24 that was it: Main Out played at 14100 (8.6 on the knob) instead of the 8192 (5.0) sent. kMakeupDb is the
+  // difference, so 5.0 is as loud as that was.
+  for (int n : {16256, 16257, 16258}) {
     uint8_t msg[8];
     encSingle(msg, n, 8192);
     m_core->sendSysEx(msg, 8);
@@ -898,6 +901,8 @@ void RackEngine::warm() {
     waitLoaded();
   }
   if (m_abortWarm.load(std::memory_order_relaxed)) return;   // releaseEngine resets m_core
+  for (Twice& w : m_twice) w.due = false;
+  m_inFrame = false;
   m_ready.store(true, std::memory_order_release);
   m_status.store(kReady);
 }
@@ -1024,7 +1029,6 @@ void RackEngine::Flush(const Mirror& mirror) {
   bool morph = false;
   const auto writes = m_panel.TakePendingWrites();
   if (!m_frame && isOneChange(writes)) m_frame = 1;
-  for (const auto& w : writes) if (insertsFirst(w.first) && m_inserted.insert(w.first).second && !m_frame) m_frame = 1;
   for (const auto& w : writes) {
     if (w.first >= kMorphId) {   // a Morph value: sendMorph; one taken away: the parameter's own value again
       if (w.second < 0) queueDsp(w.first - kMorphId, m_panel.Value(w.first - kMorphId));
@@ -1060,6 +1064,19 @@ void RackEngine::queueDsp(int n, int v) {
 }
 
 void RackEngine::DrainWrites(KemperCore& core) {
+  auto send = [&](int id, int value) {
+    uint8_t msg[8];
+    encSingle(msg, id, value);
+    core.sendSysEx(msg, 8);
+    if (onSent) onSent(id, value);
+  };
+  for (Twice& w : m_twice) {
+    if (!w.due) continue;
+    const size_t now = core.frameCount();
+    if (core.isRigLoading()) w.at = 0;   // it still waits to go in, maybe behind a rig
+    else if (!w.at) w.at = now;
+    else if (now - w.at >= 128) { send(w.id, w.value); w.due = false; }
+  }
   uint32_t t = m_tail.load(std::memory_order_relaxed);
   const uint32_t h = m_head.load(std::memory_order_acquire);
   for (; t != h; ++t) {
@@ -1069,16 +1086,17 @@ void RackEngine::DrainWrites(KemperCore& core) {
       const auto& st = m_rigSlot[slot];
       core.sendSysEx(st.data(), st.size());
       m_rigSlotBusy[slot].store(false, std::memory_order_release);
+      for (Twice& w : m_twice) w.due = false;
       // the engine now plays a rig it has no host tempo / host parameters for: SendHostTempo (this block, after
       // this) and KernAmp::SyncChangedParams (next block) treat it like a new engine -- sent after the stream
       m_engineGen.fetch_add(1, std::memory_order_release);
       if (onSent) onSent(-1, slot);
       continue;
     }
-    uint8_t msg[8];
-    encSingle(msg, c.id, c.value);
-    core.sendSysEx(msg, 8);
-    if (onSent) onSent(c.id, c.value);
+    send(c.id, c.value);
+    if (c.id == 16000) m_inFrame = c.value != 0;
+    for (Twice& w : m_twice)
+      if (w.id == c.id) { w.due = !m_inFrame; w.value = c.value; w.at = 0; }
     if (c.id == 512 || c.id == 514) m_tempoSent = -1;   // the rig's own tempo, or its switch: the host's goes over it (SendHostTempo)
   }
   m_tail.store(t, std::memory_order_release);

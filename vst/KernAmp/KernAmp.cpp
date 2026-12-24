@@ -703,7 +703,8 @@ int KernAmp::UnserializeState(const IByteChunk& chunk, int startPos)
       int32_t n = 0, v = 0;
       pos = chunk.Get(&n, pos);
       if (pos >= 0) pos = chunk.Get(&v, pos);
-      if (pos >= 0) edits[n] = v;
+      if (pos < 0 || (version >= 5 && n >= 16000 && n < 16384)) continue;   // the device's settings are in the session
+      edits[n] = kernamp::RackEngine::IsVolume(n) ? kernamp::RackEngine::VolumeNow(v) : v;
     }
   }
   WDL_String session;   // before version 5: a new device
@@ -867,7 +868,8 @@ void KernAmp::ImportKaos(const std::string& kaosPath)
 void KernAmp::RedrawPanel()
 {
   if (IGraphics* g = GetUI())
-    if (IControl* c = g->GetControlWithTag(kCtrlPanel)) c->SetDirty(false);
+    for (int tag : {kCtrlPanel, kCtrlRigMgr})   // the one that is open: MIDI, the host and the DSP change both
+      if (IControl* c = g->GetControlWithTag(tag); c && !c->IsHidden()) c->SetDirty(false);
 }
 
 // ---- front panel <-> engine ---------------------------------------------------
@@ -1271,9 +1273,9 @@ void KernAmp::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
   // Standalone app: +5 dB on top of the Output parameter (2026-12-13, owner: too quiet), automatic, so the Output / master
   // value itself stays at 0 dB. Not in a plug-in: the host has its own faders. The PROFILER-mode Send is not scaled.
   static constexpr double kAppMakeupDb = 5.0;
-  const double outGain = DBToAmp(GetParam(kOutputGain)->Value() + kAppMakeupDb);
+  const double outGain = DBToAmp(GetParam(kOutputGain)->Value() + kernamp::RackEngine::kMakeupDb + kAppMakeupDb);
 #else
-  const double outGain = DBToAmp(GetParam(kOutputGain)->Value());
+  const double outGain = DBToAmp(GetParam(kOutputGain)->Value() + kernamp::RackEngine::kMakeupDb);
 #endif
   // Input R is the RETURN: heard when INPUT's Source, a loop effect, the sidechain compressor or OUTPUT's Aux volumes use it
   // (the sound is bit-identical otherwise, 2026-12-24). PROFILER mode: it comes from the reference amp, and output R is the

@@ -764,6 +764,7 @@ void RackPanel::DrawLcd(IGraphics& g) {
 }
 
 bool RackPanel::IsDirty() {
+  if (IsHidden()) return false;   // under the Rig Manager, which would draw itself 30 times a second for the lights
   if (mLcd.scrolling()) SetDirty(false);
   if (flickerOn()) {   // the PWM lights (pwm()) move: about 30 frames per second
     const auto now = std::chrono::steady_clock::now();

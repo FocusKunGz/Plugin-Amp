@@ -245,13 +245,13 @@ class PanelModel {
 
   // ---- edits, undo / redo ----
   // Every parameter change made on the panel (SetValue) or by the host (SyncValue) since the rig was
-  // loaded or stored, as nrpn -> value: what STORE writes into the rig file.
+  // loaded or stored, as nrpn -> value: what STORE writes into the rig file. Not the settings of the device (16000..16383: MASTER
+  // VOLUME ...): kept with a rig or in a project's edits, an old volume came back with UNDO or the project (2026-12-24).
   const std::map<int, int>& Edits() const { return m_edited; }
   int Changes() const { return m_changes; }   // goes up with every such change
   // STORE wrote the edits into the rig file: they are what the file has now (LoadedValue)
   void ClearEdits() { for (const auto& kv : m_edited) m_loaded[kv.first] = kv.second; m_edited.clear(); m_modified = false; Rebuild(); }
-  // The "E" of the home page: the rig differs from its file. Not by a locked module (it is the same in every rig) or a
-  // setting of the device (MASTER VOLUME ...); those are in Edits() as well.
+  // The "E" of the home page: the rig differs from its file. Not by a locked module: it is the same in every rig.
   bool Edited() const;
   bool Modified() const { return m_modified; }
   // The value the loaded rig (with its boot stream) had when it was loaded or last stored, `def` if none: what a

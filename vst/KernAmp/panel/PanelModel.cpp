@@ -16,7 +16,6 @@ namespace kernamp {
 namespace {
 
 const char* const kStompNs = "Effects/StompEffects/Stomp ";
-constexpr int kMainVolume = 16256;   // Global/Main Volume, the MASTER VOLUME knob
 
 std::string stompPath(int slot, const char* param) {
   return std::string(kStompNs) + std::to_string(slot) + "/" + param;
@@ -64,9 +63,6 @@ void PanelModel::SetRig(const KiprRig* rig, const std::vector<uint8_t>* bootStre
       }
       i = e + 1;
     }
-    // The DSP does not get to the boot stream's Main Volume (8192): its fade stops at 14100 (RackEngine::warm; measured 2026-12-23:
-    // 3.35 dB below the top of the knob). With 8192 here the first touch of MASTER VOLUME dropped the sound by 8.7 dB.
-    if (m_values.count(kMainVolume)) m_values[kMainVolume] = 14100;
   }
   if (rig)
     for (const auto& kv : rig->params)
@@ -147,7 +143,8 @@ void PanelModel::apply(int nrpn, int v, bool record, bool edit) {
     m_redo.clear();
   }
   m_values[nrpn] = v;
-  if (edit) { m_edited[nrpn] = v; ++m_changes; }
+  if (edit && (nrpn < 16000 || nrpn >= 16384)) m_edited[nrpn] = v;
+  if (edit) ++m_changes;
   m_pending.emplace_back(nrpn, v);
   Rebuild();
 }
@@ -164,7 +161,6 @@ bool PanelModel::Edited() const {
   if (m_modified) return true;
   for (const auto& kv : m_edited) {
     const int n = kv.first & (kMorphId - 1);
-    if (n >= 16000 && n < 16384) continue;   // a setting of the device
     if (!m_lockedNrpns.count(n) && kv.second != LoadedValue(kv.first)) return true;   // not one that was undone
   }
   return false;

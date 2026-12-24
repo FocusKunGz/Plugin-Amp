@@ -28,7 +28,6 @@
 #include <functional>
 #include <map>
 #include <memory>
-#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -103,6 +102,11 @@ class RackEngine {
   static constexpr size_t kLiveLookahead = 64;
   void SetLiveMode(bool on) { m_live.store(on, std::memory_order_relaxed); }
   bool LiveMode() const { return m_live.load(std::memory_order_relaxed); }
+  // The plug-in's gain after the DSP, on every output: 5.0 on MASTER VOLUME plays as loud as the DSP's 8.6 did, where it started
+  // until 2026-12-24 (warm). VolumeNow: a volume (IsVolume) set back then -> the position that is as loud with this gain.
+  static constexpr double kMakeupDb = 8.69;
+  static bool IsVolume(int nrpn) { return nrpn >= 16256 && nrpn < 16260; }   // Main, Headphone, Monitor, Direct
+  static int VolumeNow(int v);
   // Tear down; the next block may claim again. The next engine plays the same rig AND every panel change
   // the old one had been sent (host deactivation, e.g. around an offline export) -- see warm().
   void Release();
@@ -501,8 +505,14 @@ class RackEngine {
   Cmd m_ring[kRingSize];
   std::atomic<uint32_t> m_head{0}, m_tail{0};
   std::map<int, int> m_unsent;                // UI side: last value per NRPN waiting for ring space
-  std::set<int> m_inserted;                   // of insertsFirst: sent since the rig was loaded
   int m_frame = 0;                            // ...as one change (isOneChange): 1 = 16000 = 1 goes first, 2 = it has gone, 16000 = 0 goes last
+  // Clarity and the cabinet's Low Cut / High Cut: the first value sent on its own after a rig was loaded that is not the one they
+  // have (0: Clarity off) only puts them into the DSP's signal path, with the old value; it counts when it comes again, 128 frames
+  // later at the earliest (measured 2026-12-24). So DrainWrites repeats the last value of these. In a frame the first one counts, but
+  // a knob that turns on right behind a frame leaves a hole of 0.1 s in the sound.
+  struct Twice { int id; bool due = false; uint16_t value = 0; size_t at = 0; };   // at: the frame it had gone in by; 0 = not yet
+  Twice m_twice[3] = {{1287}, {1545}, {1546}};   // audio thread, but for the ids
+  bool m_inFrame = false;                        // audio thread
   // What the engine has been told on top of its rig stream, so a new engine for the same rig can be told
   // again (Release; see warm()). m_dspWrites: UI side, the last value per NRPN queued for the DSP since the
   // rig was loaded (Configure clears it). m_replay: the copy Release hands to the next warm-up; like
