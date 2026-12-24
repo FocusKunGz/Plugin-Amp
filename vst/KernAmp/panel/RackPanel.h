@@ -63,7 +63,11 @@ class RackPanel : public iplug::igraphics::IControl {
   int mLastKnobDown = -1;
   bool mKnobDragged = false;
   std::chrono::steady_clock::time_point mLastKnobDownAt{};
-  bool mRenamePerf = false;   // the text entry names the performance (PERFORM mode, name box) rather than the rig
+  // the text field over the display names the rig or (PERFORM mode, the upper half) the performance after a double-click there,
+  // or is what a key asked for (RackHost::TextWanted)
+  enum class Typing { Rig, Performance, Asked } mTyping = Typing::Rig;
+  void TypeText(Typing what, float y0, const std::string& text);
+  void TypeIfWanted();
   std::chrono::steady_clock::time_point mLastLcdDownAt{};   // double-click on the LCD renames the rig
 };
 

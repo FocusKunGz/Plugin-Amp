@@ -20,6 +20,28 @@ enum class RackButton : int {
   PageLeft, PageRight, Tap, RigUp, RigDown, RigLeft, RigRight, Count
 };
 
+// The module a key belongs to, Count for the keys without one.
+inline Module ModuleOfButton(RackButton b) {
+  switch (b) {
+    case RackButton::Input: return Module::Input;
+    case RackButton::StompA: return Module::StompA;
+    case RackButton::StompB: return Module::StompB;
+    case RackButton::StompC: return Module::StompC;
+    case RackButton::StompD: return Module::StompD;
+    case RackButton::Amp: return Module::Amp;
+    case RackButton::Eq: return Module::Eq;
+    case RackButton::Cab: return Module::Cab;
+    case RackButton::X: return Module::X;
+    case RackButton::Mod: return Module::Mod;
+    case RackButton::Delay: return Module::Delay;
+    case RackButton::Reverb: return Module::Reverb;
+    case RackButton::Output: return Module::Output;
+    case RackButton::Rig: return Module::Rig;
+    case RackButton::System: return Module::System;
+    default: return Module::Count;
+  }
+}
+
 // What the panel needs from the plugin. UI thread only.
 class RackHost {
  public:
@@ -29,6 +51,11 @@ class RackHost {
   virtual void KnobMoved(RackKnob k, double delta) = 0;    // delta in full-scale units
   virtual void KnobReset(RackKnob k) = 0;                   // double-click: back to the rig's value (RackEngine::ResetKnob)
   virtual void ButtonPressed(RackButton b) = 0;
+  virtual void ButtonReleased(RackButton) {}                // held for a moment, a key does something else
+  // Asked after each of the two: the key wants a name typed (STORE ...). The panel opens a text field with `text` over the
+  // display and hands back what was entered.
+  virtual bool TextWanted(std::string& /*text*/) { return false; }
+  virtual void TextEntered(const std::string&) {}
   // Key backlight, 0 (dark) .. 1 (lit). On the device a key is lit when its function is available in
   // the current state; TAP flashes on the beat.
   virtual float ButtonLight(RackButton b) const = 0;

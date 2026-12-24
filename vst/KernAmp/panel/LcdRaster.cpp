@@ -62,9 +62,12 @@ int advance(const stbtt_fontinfo& f, float sc, int cp, int next, int space = -1)
   return (int)(a + 0.5f);   // pixel fonts advance in whole pixels
 }
 
-// small tab icons (one LCD pixel per character): the rig filter (an eye) and the sort order (arrows)
+// small tab icons (one LCD pixel per character): the rig filter (an eye), the sort order (arrows), a check box
 const char* const kEye[] = {"..#####..", ".#.....#.", "#...#...#", ".#.....#.", "..#####..", nullptr};
 const char* const kSort[] = {".#.....", "###....", ".#...#.", ".#...#.", ".#...#.", "....###", ".....#.", nullptr};
+const char* const kBox[] = {"#######", "#.....#", "#.....#", "#.....#", "#.....#", "#.....#", "#######", nullptr};
+const char* const kTick[] = {"#######", "#....##", "#...###", "#.#.#.#", "#.###.#", "#..#..#", "#######", nullptr};
+const char* const* const kIcons[] = {nullptr, kEye, kSort, kBox, kTick};   // LcdState::softIcon
 
 }  // namespace
 
@@ -155,12 +158,11 @@ void LcdRaster::render(const LcdState& L) {
   const std::vector<uint8_t> before = m_px;
   renderPage(L);
   // a soft knob of an edit page turning: "Label value [stored]" and a bar in the box right of the name box (device look)
-  if (L.popup && L.popupBar >= 0 && !L.home && !L.dialog && !L.noFirmware && L.mode == 2) {
+  if (L.popup && L.popupBar >= 0 && !L.home && !L.dialog && !L.noFirmware && (L.mode == 2 || L.mode == 3)) {
     const int x = 159, y = 33, w = 254;
     fill(x + 1, y + 1, w - 2, 28, 0);
-    std::string t = L.popupLabel + " " + L.popupValue;
-    if (!L.popupOrig.empty()) t += " [" + L.popupOrig + "]";
-    text(t, x + 4, y + 13, w - 8, Bold, 1, Centre, 3);
+    const std::string t = L.popupLabel + " " + L.popupValue, was = " [" + L.popupOrig + "]";
+    text(!L.popupOrig.empty() && textWidth(t + was, Bold, 1) <= w - 8 ? t + was : t, x + 4, y + 13, w - 8, Bold, 1, Centre, 3);
     const int bx = x + 8, bw = w - 16, by = y + 18;
     frame(bx, by, bw, 8, 3);
     const bool bi = !L.popupValue.empty() && (L.popupValue[0] == '+' || L.popupValue[0] == '-');   // signed value: bar from the middle
@@ -213,7 +215,12 @@ void LcdRaster::renderPage(const LcdState& L) {
     if (i == 9) break;
     const int w = i == 4 ? wAmp : wSlot;
     const std::string& tag = L.chainTag[(size_t)i];
-    if (i == 4) {   // the amplifier: an outlined box with the amp's name
+    if (L.morphPage) {   // RIG's Morph page: filled = has Morph values
+      const bool m = L.chainMorph[(size_t)i];
+      if (m) fill(x, y, w, h, ink);
+      else frame(x, y, w, h, grey);
+      fitText(tag, x + 1, y + 10, w - 2, Centre, m ? off : grey);
+    } else if (i == 4) {   // the amplifier: an outlined box with the amp's name
       frame(x, y, w, h, grey);
       fitText(tag, x + 2, y + 10, w - 4, Centre, L.chainOn[(size_t)i] ? ink : grey);
     } else if (L.chainOn[(size_t)i]) {
@@ -233,6 +240,66 @@ void LcdRaster::renderPage(const LcdState& L) {
     }
     x += w;
   }
+  };
+  // a list: a dark bar with its title, one row, and the windows of the BROWSE and TYPE knobs, laid out like the device's
+  // (quick start 2025 p. 7, main manual 14.2 p. 25)
+  auto bar = [&](int x, int y, int w, const std::string& t) {
+    fill(x, y, w, 12, ink);
+    fitText(t, x + 2, y + 10, w - 4, Centre, off);
+  };
+  auto fits = [&](const ListView::Row& r, int w) { return textWidth(r.text, Bold, 1) <= w - (r.factory ? 13 : 4); };
+  auto row = [&](const ListView::Row& r, int x, int y, int w, int h, bool sel, bool bold) {
+    if (sel) fill(x, y, w, h, ink);
+    else if (r.heading) fill(x, y, w, h, faint);
+    const uint8_t c = sel ? off : ink;
+    const int base = y + h - 3;
+    int tx = x + 3;
+    if (r.factory) {   // it came with the firmware: a small icon
+      for (int k = 0; k < 5; ++k) hline(tx + std::abs(2 - k), base - 7 + k, 5 - 2 * std::abs(2 - k), c);
+      tx += 9;
+    }
+    const int tw = x + w - 1 - tx;
+    if (bold) text(r.text, tx, base, tw, Bold, 1, Left, c);
+    else fitText(r.text, tx, base, tw, Left, c);
+  };
+  auto drawWindow = [&]() {
+    const ListView& v = L.list;
+    if (v.kind == ListView::Columns) {
+      static const int kX[3] = {3, 106, 249}, kColW[3] = {100, 140, 164};
+      static const char* const kHead[3] = {"Category", "Type", "Preset"};
+      for (int c = 0; c < 3; ++c) {
+        const int x = kX[c], w = kColW[c];
+        frame(x, 18, w, 75, ink);
+        bar(x, 18, w, kHead[c]);
+        for (int i = 0; i < (int)v.rows[(size_t)c].size(); ++i) {
+          const ListView::Row& r = v.rows[(size_t)c][(size_t)i];
+          row(r, x + 1, 31 + 15 * i, w - 2, 15, i == v.sel, fits(r, w - 2));
+          for (int k = 0; i == v.sel && c < 2 && k < 7; ++k) {   // the first two point at what they hold
+            fill(x + w - 8 + k, 31 + 15 * i, 1, k, off);
+            fill(x + w - 8 + k, 46 + 15 * i - k, 1, k, off);
+          }
+        }
+      }
+      return;
+    }
+    const int lw = v.info.empty() ? kW - 6 : 292;
+    frame(3, 18, lw, 75, ink);
+    fill(3, 18, lw, 12, ink);
+    fitText(v.title, 7, 28, lw - 90, Left, off);
+    fitText(v.count, 3 + lw - 84, 28, 80, Right, off);
+    const int cw = lw / 2;
+    if (v.rows[0].empty()) text("no items", 3, 62, lw, Bold, 1, Centre, grey);
+    else fill(3 + cw, 30, 1, 62, grey);
+    bool bold = true;   // the names on one page look alike
+    for (const auto& r : v.rows[0]) bold = bold && fits(r, cw - 2);
+    for (int i = 0; i < (int)v.rows[0].size(); ++i) row(v.rows[0][(size_t)i], (i < 4 ? 4 : 4 + cw), 31 + 15 * (i % 4), cw - 2, 15, i == v.sel, bold);
+    if (v.info.empty()) return;
+    frame(299, 18, kW - 302, 75, grey);
+    for (int i = 0; i < (int)v.info.size(); ++i) {
+      const ListView::Row& r = v.info[(size_t)i];
+      if (r.heading) fill(299, 18 + 10 * i, kW - 302, 11, grey);
+      fitText(r.text, 302, 27 + 10 * i, kW - 308, Left, r.heading ? off : ink);
+    }
   };
   if (L.noFirmware || (!L.message.empty() && L.home)) {
     const auto lines = wrap(L.noFirmware ? std::string("Load your unpacked firmware to see the panel") : L.message, kW - 8, Normal);
@@ -331,43 +398,6 @@ void LcdRaster::renderPage(const LcdState& L) {
     if (before != m_px) ++m_rev;
     return;
   }
-  if (L.mode == 3 && L.home && !L.dialog) {
-    // performance, laid out like the device's screen: the five slots as boxes joined by dashes (the active one
-    // filled, with its slot name), the MIDI program / bank box, the performance's number and name, the active rig's
-    // name in a dark bar, and the four soft-knob names underneath
-    const int sw = 74, sgap = 10, sy = 17, sh = 13;
-    auto still = [&](const std::string& t, int x, int y, int w, Align a, Font f, uint8_t c) { text(t, x, y, w, f, 1, a, c); };
-    for (int i = 0; i < 5; ++i) {
-      const int x = 3 + i * (sw + sgap);
-      const bool on = L.perfActive == i, empty = L.perfSlotEmpty[(size_t)i];
-      if (i) hline(x - sgap + 2, sy + sh / 2, sgap - 4, grey);   // dash between two boxes
-      if (on) fill(x, sy, sw, sh, ink);
-      else frame(x, sy, sw, sh, empty ? faint : grey);
-      if (!empty) still(L.perfSlot[(size_t)i], x + 2, sy + 10, sw - 4, Centre, Narrow, on ? off : ink);
-    }
-    // MIDI address of the active slot: the slots counted in order, 128 programs to a bank (performance 125 slot 5 =
-    // bank 5, program 113 -- the device shows them from 1)
-    const int at = L.perfNumber > 0 ? (L.perfNumber - 1) * 5 + std::max(0, L.perfActive) : 0;
-    const int prg = L.perfNumber > 0 ? at % 128 + 1 : 0, bank = L.perfNumber > 0 ? at / 128 + 1 : 0;
-    fill(3, 33, 75, 35, ink);
-    fitText("MIDI Prg #", 6, 53, 46, Left, off);
-    text(std::to_string(prg), 44, 53, 31, Bold, 1, Right, off);
-    fitText("MIDI Bank #", 6, 65, 52, Left, off);
-    text(std::to_string(bank), 55, 65, 20, Bold, 1, Right, off);
-    // number | name, and the rig's name in a dark bar under them
-    frame(83, 33, 330, 35, faint);
-    text(std::to_string(L.perfNumber), 85, 49, 40, Normal, 2, Centre, ink);
-    fill(127, 36, 1, 16, grey);
-    if (textWidth(L.perfName, Normal, 2) <= 262) text(L.perfName, 132, 49, 262, Normal, 2, Centre, ink);
-    else still(L.perfName, 132, 49, 262, Centre, Narrow, ink);
-    if (L.edited) text("E", 398, 42, 12, Bold, 1, Right, ink);   // the rig has changes not stored yet
-    fill(83, 54, 330, 14, ink);
-    still(L.perfActive < 0 || L.title.empty() ? std::string("-") : L.title, 86, 65, 324, Centre, Narrow, off);
-    hline(0, 70, kW, faint);
-    for (int i = 0; i < 4; ++i) still(L.knobLabel[(size_t)i], 104 * i, 87, 104, Centre, Bold, ink);
-    if (before != m_px) ++m_rev;
-    return;
-  }
   // Layout and grey levels follow the device's screen: a light screen, dark ink, framed boxes.
   // row 0: four soft-button tabs, one per soft button (104 px pitch) -- a thin frame closed by a dark
   // bracket at the bottom; an active tab is filled
@@ -385,13 +415,51 @@ void LcdRaster::renderPage(const LcdState& L) {
     }
     const uint8_t fg = on ? off : ink;
     int tx = x + 2;
-    if (const char* const* icon = L.softIcon[(size_t)i] == 1 ? kEye : L.softIcon[(size_t)i] == 2 ? kSort : nullptr) {
+    if (const char* const* icon = kIcons[L.softIcon[(size_t)i]]) {
       for (int r = 0; icon[r]; ++r)
         for (int c = 0; icon[r][c]; ++c)
           if (icon[r][c] == '#') fill(x + 3 + c, 4 + r, 1, 1, fg);
       tx = x + 13;
     }
     fitText(L.softButton[(size_t)i], tx, 11, x + w - 1 - tx, Centre, fg);
+  }
+  const bool window = L.list.kind == ListView::Names || L.list.kind == ListView::Columns;   // over the whole page
+  if (L.mode == 3 && L.home && !L.dialog && !window) {
+    // performance, laid out like the device's screen: the five slots as boxes joined by dashes (the active one
+    // filled, with its slot name), the MIDI program / bank box, the performance's number and name, the active rig's
+    // name in a dark bar, and the four soft-knob names underneath
+    const int sw = 74, sgap = 10, sy = 16, sh = 13;
+    auto still = [&](const std::string& t, int x, int y, int w, Align a, Font f, uint8_t c) { text(t, x, y, w, f, 1, a, c); };
+    for (int i = 0; i < 5; ++i) {
+      const int x = 3 + i * (sw + sgap);
+      const bool on = L.perfActive == i, empty = L.perfSlotEmpty[(size_t)i], used = L.perfSlotOn[(size_t)i];   // not used: grey
+      if (i) hline(x - sgap + 2, sy + sh / 2, sgap - 4, grey);   // dash between two boxes
+      if (on) fill(x, sy, sw, sh, used ? ink : grey);
+      else frame(x, sy, sw, sh, empty || !used ? faint : grey);
+      if (!empty) still(L.perfSlot[(size_t)i], x + 2, sy + 10, sw - 4, Centre, Narrow, on ? off : used ? ink : faint);
+    }
+    // MIDI address of the active slot: the slots counted in order, 128 programs to a bank (performance 125 slot 5 =
+    // bank 5, program 113 -- the device shows them from 1)
+    const int at = L.perfNumber > 0 ? (L.perfNumber - 1) * 5 + std::max(0, L.perfActive) : 0;
+    const int prg = L.perfNumber > 0 ? at % 128 + 1 : 0, bank = L.perfNumber > 0 ? at / 128 + 1 : 0;
+    fill(3, 30, 88, 38, ink);
+    fitText("MIDI Prg #", 6, 45, 60, Left, off);
+    text(std::to_string(prg), 60, 45, 28, Bold, 1, Right, off);
+    fitText("MIDI Bank #", 6, 61, 66, Left, off);
+    text(std::to_string(bank), 60, 61, 28, Bold, 1, Right, off);
+    // number | name, and the rig's name in a dark bar under them
+    frame(95, 30, 318, 38, faint);
+    text(std::to_string(L.perfNumber), 97, 50, 47, Normal, 2, Centre, ink);
+    fill(145, 33, 1, 18, grey);
+    if (textWidth(L.perfName, Normal, 2) <= 230) text(L.perfName, 148, 50, 230, Normal, 2, Centre, ink);
+    else still(L.perfName, 148, 47, 230, Centre, Bold, ink);
+    text(L.symbols + (L.edited ? "E" : ""), 380, 42, 30, Bold, 1, Right, ink);   // E: the rig has changes not stored yet
+    fill(95, 54, 318, 14, ink);
+    still(L.perfActive < 0 || L.title.empty() ? std::string("-") : L.title, 98, 65, 312, Centre, Narrow, off);
+    hline(0, 70, kW, faint);
+    for (int i = 0; i < 4; ++i) still(L.knobLabel[(size_t)i], 104 * i, 87, 104, Centre, Bold, ink);
+    if (before != m_px) ++m_rev;
+    return;
   }
   if (L.dialog) {
     // a question or notice: framed box with the title, the text under it
@@ -401,6 +469,8 @@ void LcdRaster::renderPage(const LcdState& L) {
     const auto lines = wrap(L.dialogText, kW - 16, Bold);
     const int n = (int)std::min<size_t>(lines.size(), 2), y0 = n > 1 ? 61 : 66;
     for (int k = 0; k < n; ++k) text(lines[(size_t)k], 8, y0 + 11 * k, kW - 16, Bold, 1, Centre, ink);
+  } else if (window) {
+    drawWindow();
   } else if (L.profiling) {
     // PROFILER: state in a framed box (side note at its right end), then the explanation / result text,
     // word-wrapped onto the rest of the screen
@@ -435,7 +505,7 @@ void LcdRaster::renderPage(const LcdState& L) {
     frame(3, 33, 295, 31, faint);
     fill(3, 62, 295, 2, ink);
     text(L.title, 5, 56, 291, Normal, 2, Centre, ink);
-    if (L.edited) fill(289, 36, 5, 5, ink);   // changed since loaded / stored
+    text(L.symbols + (L.edited ? "E" : ""), 266, 44, 30, Bold, 1, Right, ink);   // E: changed since loaded / stored
     if (!L.info1.empty() || !L.info2.empty()) {
       fill(302, 33, kW - 304, 31, ink);
       text(L.info1, 305, 46, kW - 309, Bold, 1, Left, off);
@@ -444,6 +514,14 @@ void LcdRaster::renderPage(const LcdState& L) {
     }
     hline(0, 68, kW, faint);
     for (int i = 0; i < 4; ++i) text(L.knobLabel[(size_t)i], 104 * i, 87, 104, Bold, 1, Centre, ink);
+    if (L.list.kind == ListView::Box) {   // Views / Sorting: a box under its soft key, over the page
+      const auto& rows = L.list.rows[0];
+      const int x = 104 * L.list.key + 3, w = 104, h = 14 + 13 * (int)rows.size();
+      fill(x - 1, 1, w + 2, h + 2, off);
+      frame(x, 2, w, h, ink);
+      bar(x, 2, w, L.list.title);
+      for (int i = 0; i < (int)rows.size(); ++i) row(rows[(size_t)i], x + 1, 14 + 13 * i, w - 2, 13, i == L.list.sel, false);
+    }
   } else {
     // edit page (as on the device): the signal chain with the open slot marked, the slot name small over the
     // effect name in a dark box, page n/m and the padlock in the box beside it, then per knob its value (small)
@@ -459,6 +537,7 @@ void LcdRaster::renderPage(const LcdState& L) {
     if (!tag.empty()) text(tag, 8, 44, 140, Small, 1, Right, off);
     text(L.title, 8, 58, 140, Bold, 1, Left, off);
     frame(159, 33, 254, 30, ink);
+    text(L.note, 165, 51, 228, Normal, 1, Left, ink);
     if (L.locked) {   // padlock: shackle + body
       const int lx = 396, ly = 37;
       frame(lx + 1, ly, 5, 5, ink);
@@ -466,7 +545,9 @@ void LcdRaster::renderPage(const LcdState& L) {
       fill(lx + 3, ly + 6, 1, 2, off);
     }
     for (int i = 0; i < 4; ++i) {
-      text(L.knobValue[(size_t)i], 104 * i + 1, 80, 102, Small, 1, Centre, grey);
+      const bool m = L.knobMorph[(size_t)i];
+      text(L.knobValue[(size_t)i], 104 * i + 1, 80, m ? 90 : 102, Small, 1, Centre, grey);
+      if (m) text("M", 104 * i + 91, 80, 12, Small, 1, Right, ink);
       text(L.knobLabel[(size_t)i], 104 * i + 1, 92, 102, Bold, 1, Centre, ink);
     }
   }

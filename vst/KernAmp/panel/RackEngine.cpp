@@ -3,6 +3,8 @@
 #include "RackEngine.h"
 
 #include "KemperCore.h"
+#include "MidiAssign.h"
+#include "MiniSqlite.h"
 #include "PerfBank.h"
 
 #include <algorithm>
@@ -14,6 +16,7 @@
 #include <ctime>
 #include <fstream>
 #include <iterator>
+#include <sstream>
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -32,11 +35,27 @@ bool readFile(const std::string& path, std::vector<uint8_t>& out) {
   return !out.empty();
 }
 
+constexpr int kSlots[] = {6400, 6528, 6656, 6784, 7168, 7424, 7680, 7808};   // A-D, X, MOD, DLY, REV: the slot's first parameter, its type
+
 void encSingle(uint8_t out[8], int id, int value) {   // kwire.py enc_single: func 0x0B WriteSingle
   out[0] = 0xF4; out[1] = 0x0B; out[2] = 0x00;
   out[3] = (uint8_t)((id >> 7) & 0x7F); out[4] = (uint8_t)(id & 0x7F);
   out[5] = (uint8_t)((value >> 7) & 0x7F); out[6] = (uint8_t)(value & 0x7F);
   out[7] = 0xF7;
+}
+
+// Values that belong together -- another effect in a slot with its settings, a preset, PASTE, UNDO -- have to reach the DSP as one
+// change, between 16000 = 1 and 0 like a rig. One by one the sound is gone for a moment, and some effects keep part of what was
+// there before (2026-12-23: the Compressor preset "Hard" 14 dB too quiet, the Studio EQ without its cuts, until the rig was loaded
+// again). A slot's type, or three values of one module other than its switch, count as that. Morph does not: many values, all the time.
+template <class List> bool isOneChange(const List& values) {
+  std::map<int, int> count;
+  for (const auto& nv : values) {
+    if (nv.first >= 16000) continue;
+    for (int type : kSlots) if (nv.first == type) return true;
+    if (nv.first % 128 != 3 && ++count[nv.first / 128] == 3) return true;
+  }
+  return false;
 }
 
 bool hasRigExtension(const std::string& name) {
@@ -67,12 +86,12 @@ std::vector<std::string> listRigFiles(const std::string& dir) {
   return out;
 }
 
-// Rig files in `dir` and all folders below it (not hidden ones, not a rig folder's own Trash / Snapshots),
+// Rig files in `dir` and all folders below it (not hidden ones, not a rig folder's own Trash / Snapshots / Presets),
 // sorted. `depth` stops symlink loops.
 void listRigFilesDeep(const std::string& dir, std::vector<std::string>& out, int depth = 0) {
   if (depth > 16) return;
   std::vector<std::string> sub;
-  auto skipDir = [](const std::string& n) { return n.empty() || n[0] == '.' || n == "Trash" || n == "Snapshots"; };
+  auto skipDir = [](const std::string& n) { return n.empty() || n[0] == '.' || n == "Trash" || n == "Snapshots" || n == "Presets"; };
 #ifdef _WIN32
   WIN32_FIND_DATAA fd;
   HANDLE h = FindFirstFileA((dir + "\\*").c_str(), &fd);
@@ -135,11 +154,21 @@ std::string timestamp() {   // local "YYYY-MM-DD HH-MM-SS" (file-name safe)
   return b;
 }
 
+std::string takenAt(const std::string& path) {   // a snapshot's timestamp: its name ends in it (StoreSnapshot)
+  const size_t dot = path.find_last_of('.');
+  return dot == std::string::npos || dot < 19 ? std::string() : path.substr(dot - 19, 19);
+}
+
 std::string safeName(const std::string& s) {
   std::string o;
   for (char c : s) o += (strchr("/\\:*?\"<>|", c) || (unsigned char)c < 0x20) ? '_' : c;
   while (!o.empty() && (o.back() == ' ' || o.back() == '.')) o.pop_back();
   return o.empty() ? std::string("Rig") : o;
+}
+
+std::string lower(std::string s) {
+  for (auto& c : s) c = (char)tolower((unsigned char)c);
+  return s;
 }
 
 // <dir>/<stem><ext>, or <stem> 2, <stem> 3 ... if taken
@@ -149,9 +178,25 @@ std::string uniquePath(const std::string& dir, const std::string& stem, const st
   return p;
 }
 
+// The device's own settings among the DSP's parameters: the tuner's mute; volumes, outputs, options (ProfMIDI.xml)
+bool isSetting(int n) { return n == 16081 || (n >= 16256 && n < 16384); }
+
+std::string toHex(const std::vector<uint8_t>& b) {
+  std::string s;
+  char t[3];
+  for (uint8_t c : b) { snprintf(t, sizeof t, "%02x", c); s += t; }
+  return s;
+}
+
+std::vector<uint8_t> fromHex(const std::string& s) {
+  std::vector<uint8_t> b;
+  for (size_t i = 0; i + 1 < s.size(); i += 2) b.push_back((uint8_t)std::strtol(s.substr(i, 2).c_str(), nullptr, 16));
+  return b;
+}
+
 }  // namespace
 
-RackEngine::RackEngine() = default;
+RackEngine::RackEngine() { m_panel.keyLook = [this](const std::string& what) { return keyLook(what); }; }
 
 RackEngine::~RackEngine() { releaseEngine(); }
 
@@ -187,30 +232,104 @@ void RackEngine::Release() {
   // old one had been sent through the ring (m_replay, handed over like m_stream: no warm-up runs now).
   // Configure (another rig, or the same one reloaded) starts from the file on purpose and clears this.
   m_replay.clear();
+  const bool frame = isOneChange(m_dspWrites);
+  if (frame) m_replay.push_back({16000, 1});
   for (const auto& kv : m_dspWrites) m_replay.push_back({(uint16_t)kv.first, (uint16_t)kv.second});
+  if (frame) m_replay.push_back({16000, 0});
   // What still waits in the ring / m_unsent is in m_replay with its latest value. Left there it would reach the
   // new engine after the replay -- and with the ring full (more than 64 writes no block drained), its newest
   // entry for an NRPN is older than the replay's, the correction waiting in m_unsent for an Idle that need not
   // come during an export. No block can drain the ring now (claims are held), so it is ours to empty.
   m_tail.store(m_head.load(std::memory_order_acquire), std::memory_order_release);
   m_unsent.clear();
+  m_frame = 0;
   m_claimAttempted.store(false);
 }
 
-void RackEngine::Configure(const RackSettings& s) {
+void RackEngine::Configure(const RackSettings& s, const std::string* session) {
   m_claimAttempted.store(true);   // hold claims: no block may start a warm-up while we rebuild
   releaseEngine();                // ...and any block already past that point has left
+  if (session) takeSession(*session);
   m_settings = s;
   prepareRig();                   // warm thread is joined: safe to rebuild m_stream
   m_tail.store(m_head.load(std::memory_order_acquire), std::memory_order_release);   // old rig's writes
   m_unsent.clear();
-  m_dspWrites.clear();   // the new engine starts from the rig file (the writes below are recorded again)
+  m_frame = 0;
+  // the new engine starts from the rig file (the writes below are recorded again); the device's own settings stay (warm)
   m_replay.clear();
+  for (auto it = m_dspWrites.begin(); it != m_dspWrites.end();) {
+    const bool keep = isSetting(it->first);
+    if (keep) m_replay.push_back({(uint16_t)it->first, (uint16_t)it->second});
+    it = keep ? std::next(it) : m_dspWrites.erase(it);
+  }
   m_status.store(m_settings.segDir.empty() || m_stream.empty() ? kNotConfigured : kWarming);
   m_liveOk = m_haveRig && profileSent(m_rig);
   m_claimAttempted.store(false);
   rigChanged();
   resendPedals();   // the new engine boots with its own pedal state; the pedal has not moved
+  if (m_perfAt.first < 0) return;
+  const auto at = m_perfAt;   // the browser's rig is loaded (its folder has the performances): on to the slot
+  m_perfAt.first = -1;
+  if (at.first >= (int)Performances().size()) return;
+  m_mode.store(3, std::memory_order_relaxed);
+  m_panel.SetMode(3);
+  RackSettings perf = m_settings;
+  perf.rigPath = slotPath(at.first, at.second);
+  Configure(perf);
+}
+
+std::string RackEngine::Session() const {
+  if (m_newDevice) return {};
+  std::ostringstream s;
+  s << "keys " << m_byCategory << ' ' << m_autoType << ' ' << m_autoPreset << ' ' << m_panel.TunerBubble() << ' ' << m_panel.TunerSharps() << ' '
+    << m_filter << ' ' << m_sort << '\n';
+  if (Mode() == 3 && IsPerfPath(m_settings.rigPath)) s << "perform " << m_perfIndex << ' ' << m_perfSlot << '\n';
+  for (const auto& kv : m_dspWrites) if (isSetting(kv.first)) s << "set " << kv.first << ' ' << kv.second << '\n';
+  for (const auto& kv : m_own) s << "set " << kv.first << ' ' << kv.second << '\n';
+  for (int set = 0; set < 2; ++set)
+    for (const auto& kv : locksNow(set != 0)) {
+      s << "lock " << set << ' ' << (int)kv.first;
+      for (int v : kv.second.values) s << ' ' << v;
+      s << '\n';
+      for (const auto& b : kv.second.blobs) s << "blob " << b.first << ' ' << toHex(b.second) << '\n';
+      for (const auto& t : kv.second.tags) s << "tag " << t.first << ' ' << toHex({t.second.begin(), t.second.end()}) << '\n';
+    }
+  return s.str();
+}
+
+void RackEngine::takeSession(const std::string& text) {
+  m_newDevice = text.empty();
+  m_dspWrites.clear();
+  for (auto& kv : m_own) kv.second = kv.first != kPerfLoad;
+  for (auto& locks : m_lock) locks.clear();
+  m_locksKept = true;   // these, not what they are in the rig loaded now
+  Part* part = nullptr;
+  std::istringstream lines(text);
+  for (std::string line; std::getline(lines, line);) {
+    std::istringstream in(line);
+    std::string key, hex;
+    int a = 0, b = 0;
+    in >> key;
+    if (key == "keys") {
+      bool bubble = true, sharps = false;
+      in >> m_byCategory >> m_autoType >> m_autoPreset >> bubble >> sharps >> m_filter >> m_sort;
+      if (bubble != m_panel.TunerBubble()) m_panel.ToggleTunerStyle();
+      if (sharps != m_panel.TunerSharps()) m_panel.ToggleTunerSharps();
+    } else if (key == "perform" && in >> a >> b) {
+      m_perfAt = {a, b};
+    } else if (key == "set" && in >> a >> b && (isSetting(a) || m_own.count(a))) {
+      (m_own.count(a) ? m_own : m_dspWrites)[a] = b & 0x3fff;
+    } else if (key == "lock" && in >> a >> b && b >= 0 && b < (int)Module::Count) {
+      part = &m_lock[a != 0][(Module)b];
+      for (int v; in >> v;) part->values.push_back(v);
+    } else if (part && key == "blob" && in >> a >> hex) {
+      part->blobs[a] = fromHex(hex);
+    } else if (part && key == "tag" && in >> a) {
+      in >> hex;
+      const auto t = fromHex(hex);
+      part->tags[a] = std::string(t.begin(), t.end());
+    }
+  }
 }
 
 bool RackEngine::ChangeRig(const RackSettings& s) {
@@ -238,6 +357,7 @@ bool RackEngine::ChangeRig(const RackSettings& s) {
   m_rigSlotBusy[slot].store(true, std::memory_order_release);
   // writes still waiting for ring space belonged to the old rig; queued ones go first and are overwritten
   m_unsent.clear();
+  m_frame = 0;
   if (!pushRing(kRigMarker, (uint16_t)slot)) { m_rigSlotBusy[slot].store(false); return rebuild(); }
   // What a later re-warm (Release) replays on top of the new rig's stream: the globals sent so far stay set in
   // the running DSP (the change stream leaves them alone), the old rig's parameters do not.
@@ -255,7 +375,6 @@ bool RackEngine::profileSent(const KiprRig& r) {
 }
 
 void RackEngine::rigChanged() {
-  syncLinksToModel();   // SetRig cleared the model's values, the SYSTEM page shows these
   // The DSP keeps the globals sent so far (Reference Pitch ...) across a rig change, but SetRig cleared the model's copy:
   // the knob went back to the default and the next turn started from there (2026-12-17). Show what the DSP holds.
   for (const auto& kv : m_dspWrites)
@@ -266,6 +385,7 @@ void RackEngine::rigChanged() {
   m_panel.SetMorphShown({});
   m_morphPos = 0;
   m_morphRamp.on = false;
+  syncLinksToModel();   // SetRig cleared the model's values, the SYSTEM page shows these
   {   // Patch/Tempo for the audio thread's host tempo (it never reads m_fw)
     const int n = nrpn("Patch/Tempo");
     const ParamFormat* pf = n >= 0 ? m_fw.paramFormat("Patch/Tempo") : nullptr;
@@ -284,7 +404,17 @@ void RackEngine::rigChanged() {
     sendNrpn(16064, 1);
     updateProfilingView();
   }
-  applyLocks();   // locked modules keep their settings in the new rig
+  if (m_newDevice && m_haveRig && !lockSet(m_settings.rigPath)) {
+    m_newDevice = false;
+    ToggleLock(Module::Input);
+  }
+  showLocks();
+  if (isOneChange(m_late)) m_frame = 1;
+  for (const auto& nv : m_late) queueDsp(nv.first, nv.second);
+  m_unsaved.erase(m_settings.rigPath);   // it is the loaded rig now
+  m_dropChanges = m_locksKept = false;
+  if (!m_noteAfter.empty()) notice(m_noteAfter, m_panel.OpenModule() == Module::Count ? RigName() : m_panel.State().lcd.title);
+  m_noteAfter.clear();
   if (Mode() == 3) updatePerformView();
   if (Mode() == 1) {   // the boot stream deselects the DSP's tuner; still tuning
     const int nSel = nrpn("Global/Tuner/TunerSelected");
@@ -292,15 +422,101 @@ void RackEngine::rigChanged() {
   }
 }
 
-void RackEngine::applyLocks() {
-  std::array<bool, (size_t)Module::Count> flags{};
-  std::vector<std::pair<int, int>> all;
-  for (const auto& kv : m_lock) {
-    flags[(size_t)kv.first] = true;
-    all.insert(all.end(), kv.second.begin(), kv.second.end());
+bool RackEngine::isProfilePart(Module m, const std::string& stringPath) const {
+  const std::string pre = m == Module::Amp ? "Stack/Amp/" : "Stack/Cabinet/";
+  return stringPath.compare(0, pre.size(), pre) == 0;
+}
+
+bool RackEngine::takePart(Module m, const PanelModel& from, const KiprRig& rig, Part& p) const {
+  p = Part();
+  for (int n : from.ModuleUnit(m)) { p.values.push_back(from.Value(n)); p.values.push_back(from.Value(kMorphId + n, -1)); }
+  if (m != Module::Amp && m != Module::Cab) return !p.values.empty();
+  // which blobs follow which half (rigs sharing a cabinet share 0x31 + 0x41, rigs sharing an amp share 0x11 + 0x21; 363 factory-style rigs)
+  const bool loaded = &from == &m_panel;   // with a new profile / names that are not stored yet
+  for (int bank : {m == Module::Amp ? 0x11 : 0x31, m == Module::Amp ? 0x21 : 0x41}) {
+    const auto b = rig.blobs.find(bank), fresh = m_prof.blobs.find(bank);
+    if (b != rig.blobs.end()) p.blobs[bank] = loaded && fresh != m_prof.blobs.end() ? fresh->second : b->second;
   }
-  if (!all.empty()) m_panel.ApplyValues(all, false);
-  m_panel.SetLocked(flags);
+  for (const auto& kv : rig.strings)
+    if (isProfilePart(m, m_fw.stringParam(kv.first))) p.tags[kv.first] = loaded && m_stringEdits.count(kv.first) ? m_stringEdits.at(kv.first) : kv.second;
+  return !p.blobs.empty();
+}
+
+std::vector<std::pair<int, int>> RackEngine::partValues(Module m, const Part& p) const {
+  std::vector<std::pair<int, int>> w;
+  const auto unit = m_panel.ModuleUnit(m);
+  for (size_t k = 0; k < unit.size() && 2 * k + 1 < p.values.size(); ++k) {
+    w.emplace_back(unit[k], p.values[2 * k]);
+    w.emplace_back(kMorphId + unit[k], p.values[2 * k + 1]);
+  }
+  return w;
+}
+
+// A rig file with these profiles and names in it. False: it has no place for one of them (a profile in the old format).
+bool RackEngine::putParts(const std::vector<uint8_t>& bytes, const std::map<int, std::vector<uint8_t>>& blobs,
+                          const std::map<int, std::string>& tags, std::vector<uint8_t>& out) {
+  KiprRig r;
+  std::string err;
+  if (!ParseKipr(bytes, r, err)) return false;
+  for (const auto& b : blobs) if (!r.blobs.count(b.first)) return false;
+  return WriteKipr(bytes, {}, tags, out, err, blobs);
+}
+
+// The locks follow the rig that plays: whatever was turned in a locked module goes on in the next rig.
+std::map<Module, RackEngine::Part> RackEngine::locksNow(bool set) const {
+  auto locks = m_lock[set];
+  if (m_haveRig && set == lockSet(m_loadedPath))
+    for (auto& kv : locks) {
+      Part p;
+      if (takePart(kv.first, p) && p.blobs.size() == kv.second.blobs.size()) kv.second = p;   // else this rig had no place for it (applyLocks)
+    }
+  return locks;
+}
+
+// prepareRig: the locked modules in the rig being loaded -- their profiles and names into the file as it plays (and as STORE
+// writes it), their settings among the changes on top of it.
+void RackEngine::applyLocks(std::vector<uint8_t>& bytes, std::map<int, int>& edits) {
+  for (const auto& kv : m_lock[lockSet(m_settings.rigPath)]) {
+    std::vector<uint8_t> out;
+    if (!kv.second.blobs.empty()) {
+      if (!putParts(bytes, kv.second.blobs, kv.second.tags, out)) continue;
+      bytes.swap(out);
+    }
+    for (const auto& nv : partValues(kv.first, kv.second)) edits[nv.first] = nv.second;
+  }
+}
+
+RackEngine::RigState RackEngine::rigState() const {
+  RigState s{m_ownBytes, m_panel.Edits(), m_stringEdits, m_panel.Modified()};
+  std::string err;
+  if (!m_prof.blobs.empty()) s.modified = WriteKipr(m_ownBytes, {}, {}, s.bytes, err, m_prof.blobs);   // a new profile
+  for (const auto& kv : m_lock[lockSet(m_loadedPath)])   // not the locked modules: they are the same in every rig anyway
+    for (int n : m_panel.ModuleUnit(kv.first)) { s.edits.erase(n); s.edits.erase(kMorphId + n); }
+  return s;
+}
+
+void RackEngine::replaceRig(RigState s, Module changed, const Part* part) {
+  if (!m_locksKept) keepLocks();
+  if (!m_listUndo || !m_undoRig) m_undoRig.reset(new RigState(rigState()));   // else: browsing, back to where that began
+  m_rigUndone = false;
+  auto& locks = m_lock[lockSet(m_loadedPath)];
+  if (part && locks.count(changed)) locks[changed] = *part;   // put into a locked module: that is what is locked now
+  m_unsaved[m_settings.rigPath] = std::move(s);
+  reloadSlot();
+}
+
+void RackEngine::leaveRig() {
+  const bool other = m_loadedPath != m_settings.rigPath;
+  if (m_haveRig && !m_locksKept) keepLocks();
+  if (other) { m_undoRig.reset(); m_preset.clear(); }
+  auto perf = [](const std::string& p) { return IsPerfPath(p) ? p.substr(0, p.find('/')) : std::string(); };
+  if (m_haveRig && other && IsPerfPath(m_loadedPath) && !m_dropChanges && (m_panel.Edited() || !m_stringEdits.empty() || !m_prof.blobs.empty()))
+    m_unsaved[m_loadedPath] = rigState();
+  for (auto it = m_unsaved.begin(); it != m_unsaved.end();) {
+    const bool keep = !m_dropChanges && (it->first == m_settings.rigPath || (IsPerfPath(it->first) &&
+                      (!IsPerfPath(m_settings.rigPath) || perf(it->first) == perf(m_settings.rigPath))));
+    it = keep ? std::next(it) : m_unsaved.erase(it);
+  }
 }
 
 RackEngine::ClipKind RackEngine::kindOf(Module m) {
@@ -315,34 +531,23 @@ RackEngine::ClipKind RackEngine::kindOf(Module m) {
   }
 }
 
-namespace {
-const Module kRigModules[] = {Module::Input, Module::StompA, Module::StompB, Module::StompC, Module::StompD, Module::Amp,
-                              Module::Eq, Module::Cab, Module::X, Module::Mod, Module::Delay, Module::Reverb};
-}
-
 bool RackEngine::Copy() {
   using T = ArmDisplay::UiText;
   const Module open = m_panel.OpenModule();
   Clip c;
-  auto take = [&](Module m) {
-    std::vector<int> v;
-    for (int n : m_panel.ModuleUnit(m)) { v.push_back(m_panel.Value(n)); v.push_back(m_panel.Value(kMorphId + n, -1)); }
-    if (!v.empty()) c.values[m] = v;
-  };
-  if (open == Module::Count) {
-    if (!m_haveRig) return false;
-    c.kind = ClipKind::Rig;
-    for (Module m : kRigModules) take(m);
-  } else {
-    c.kind = kindOf(open);
-    if (c.kind == ClipKind::None) return false;
-    take(open);
-  }
-  if (c.values.empty()) return false;
-  m_clip = c;
+  std::string err;
+  if (!m_haveRig) return false;
+  c.kind = open == Module::Count ? ClipKind::Rig : kindOf(open);
+  if (c.kind == ClipKind::None) return false;
   const T label = c.kind == ClipKind::Rig ? T::CopyRig : c.kind == ClipKind::Stomp ? T::CopyEffect : c.kind == ClipKind::Amp ? T::CopyAmp
                   : c.kind == ClipKind::Eq ? T::CopyEq : c.kind == ClipKind::Cab ? T::CopyCabinet : T::Copy;
-  notice(m_fw.uiText(label), open == Module::Count ? rigInfo(m_settings.rigPath).name : m_panel.State().lcd.title);
+  if (c.kind == ClipKind::Rig ? !WriteKipr(m_rigBytes, m_panel.Edits(), m_stringEdits, c.rig, err, m_prof.blobs) : !takePart(open, c.part)) {
+    notice(m_fw.uiText(label), err.empty() ? "not possible: a profile in the old format" : err);
+    return false;
+  }
+  c.fresh = true;
+  m_clip = c;
+  notice(m_fw.uiText(label), open == Module::Count ? RigName() : m_panel.State().lcd.title);
   return true;
 }
 
@@ -370,37 +575,76 @@ bool RackEngine::Paste() {
   using T = ArmDisplay::UiText;
   if (!CanPaste()) return false;
   const Module open = m_panel.OpenModule();
-  std::vector<std::pair<int, int>> w;
-  auto put = [&](Module dst, const std::vector<int>& vals) {
-    const auto unit = m_panel.ModuleUnit(dst);
-    for (size_t k = 0; k < unit.size() && 2 * k < vals.size(); ++k) { w.emplace_back(unit[k], vals[2 * k]); w.emplace_back(kMorphId + unit[k], vals[2 * k + 1]); }
-  };
-  if (open == Module::Count) for (const auto& kv : m_clip.values) put(kv.first, kv.second);
-  else put(open, m_clip.values.begin()->second);
-  m_panel.ApplyValues(w, true);   // one undo step
   const T label = m_clip.kind == ClipKind::Rig ? T::PasteRig : m_clip.kind == ClipKind::Stomp ? T::PasteStompEffect
                   : m_clip.kind == ClipKind::Amp ? T::PasteAmp : m_clip.kind == ClipKind::Cab ? T::PasteCabinet
                   : m_clip.kind == ClipKind::Input ? T::PasteInput : T::Paste;
-  notice(m_fw.uiText(label), open == Module::Count ? rigInfo(m_settings.rigPath).name : m_panel.State().lcd.title);
+  if (m_clip.kind == ClipKind::Rig) {   // the whole rig, its name too
+    replaceRig({m_clip.rig, {}, {}, true});
+    m_noteAfter = m_fw.uiText(label);
+  } else if (!putPart(open, m_clip.part)) {
+    notice(m_fw.uiText(label), "not possible: a profile in the old format");
+    return false;
+  } else if (m_clip.part.blobs.empty()) {
+    notice(m_fw.uiText(label), m_panel.State().lcd.title);
+  } else {
+    m_noteAfter = m_fw.uiText(label);
+  }
+  m_clip.fresh = false;
   return true;
 }
 
-void RackEngine::ToggleLock() {
-  const Module open = m_panel.OpenModule();
-  if (kindOf(open) == ClipKind::None) return;
-  if (m_lock.count(open)) m_lock.erase(open);
-  else {
-    std::vector<std::pair<int, int>> v;
-    for (int n : m_panel.ModuleUnit(open)) { v.emplace_back(n, m_panel.Value(n)); v.emplace_back(kMorphId + n, m_panel.Value(kMorphId + n, -1)); }
-    if (v.empty()) return;
-    m_lock[open] = v;
+// Module m of the loaded rig becomes this, one step of UNDO. AMP and CABINET bring a profile: the rig loads again with it.
+bool RackEngine::putPart(Module m, const Part& p) {
+  if (p.blobs.empty()) {
+    m_panel.ApplyValues(partValues(m, p), true);
+    return true;
   }
+  RigState s = m_listUndo && m_undoRig ? *m_undoRig : rigState();
+  std::vector<uint8_t> out;
+  if (!putParts(s.bytes, p.blobs, p.tags, out)) return false;
+  s.bytes.swap(out);
+  for (const auto& nv : partValues(m, p)) s.edits[nv.first] = nv.second;
+  for (const auto& t : p.tags) s.strings.erase(t.first);
+  s.modified = true;
+  replaceRig(std::move(s), m, &p);
+  return true;
+}
+
+void RackEngine::ToggleLock(Module m) {
+  if (m == Module::Eq) m = Module::Amp;   // one lock for both (the firmware's ProfMIDI: the EQ's own is gone since 7.3)
+  if (m_panel.ModuleUnit(m).empty() || !m_haveRig) return;
+  auto& locks = m_lock[lockSet(m_settings.rigPath)];
+  Part p;
+  if (locks.count(m)) locks.erase(m);
+  else if (takePart(m, p)) locks[m] = p;
+  else { notice("Lock", "not possible: a profile in the old format"); return; }
+  showLocks();
+}
+
+void RackEngine::showLocks() {
   std::array<bool, (size_t)Module::Count> flags{};
-  for (const auto& kv : m_lock) flags[(size_t)kv.first] = true;
+  for (size_t m = 0; m < flags.size(); ++m) flags[m] = IsLocked((Module)m);
   m_panel.SetLocked(flags);
+  m_panel.Receive(nrpn("UI/LockStateTempo"), flags[(size_t)Module::Tempo], false);
+  m_panel.Receive(nrpn("UI/LockStateVolumePedal"), flags[(size_t)Module::VolumePedal], false);
+}
+
+bool RackEngine::lockWrite(int n, int v) {
+  const Module m = n == nrpn("UI/LockStateTempo") ? Module::Tempo : n == nrpn("UI/LockStateVolumePedal") ? Module::VolumePedal : Module::Count;
+  if (m == Module::Count) return false;
+  m_panel.ForgetEdit(n);
+  if (IsLocked(m) != (v != 0)) ToggleLock(m);
+  return true;
 }
 
 void RackEngine::prepareRig(bool keepFirmware) {
+  if (m_loadedPath != m_settings.rigPath && (m_list == List::Effects || m_list == List::Parts || m_list == List::RigTags)) closeList();   // about the rig that goes
+  leaveRig();
+  const Module open = m_loadedPath == m_settings.rigPath ? m_panel.OpenModule() : Module::Count;   // the same rig, changed: its page stays
+  const int page = m_panel.Page();
+  m_loadedPath = m_settings.rigPath;
+  m_ownBytes.clear();
+  m_late.clear();
   m_error.clear();
   std::string err;
   if (!keepFirmware || !m_fw.loaded()) {
@@ -436,12 +680,32 @@ void RackEngine::prepareRig(bool keepFirmware) {
     got = readFile(m_settings.rigPath, bytes);
     if (got) m_browseRig = m_settings.rigPath;
   }
+  m_panel.SetFirmware(&m_fw);
+  std::map<int, int> edits;   // changes of the rig that are not in its file: what was changed before (m_unsaved), and locked modules
+  bool modified = false;
   if (got) {
     if (LooksLikeKipr(bytes)) {
+      const auto was = m_unsaved.find(m_settings.rigPath);
+      if (was != m_unsaved.end()) {
+        bytes = was->second.bytes;
+        edits = was->second.edits;
+        m_stringEdits = was->second.strings;
+        modified = was->second.modified;
+      }
       if (!m_fw.loaded()) { if (m_error.empty()) m_error = "a .kipr rig needs the firmware data folder"; }
       else if (ParseKipr(bytes, m_rig, err)) {
+        m_ownBytes = bytes;
+        applyLocks(bytes, edits);
+        ParseKipr(bytes, m_rig, err);
+        // the changes go with the rig, in its stream: sent one by one after it, the GAIN, tone stack and cabinet switch of a
+        // locked module never arrived (they are host parameters, which are set to the new rig's values at the same time)
+        KiprRig plays = m_rig;
+        std::vector<uint8_t> out;
+        if (!edits.empty() && WriteKipr(bytes, edits, {}, out, err)) ParseKipr(out, plays, err);
+        int v;
+        for (const auto& e : edits) if (e.first < 16384 && !m_rig.value(e.first, v)) m_late.push_back(e);
         // the DSP is told which generation it runs on (Global/DSPHardwareModel): MK1 2, MK2 4
-        m_stream = BuildRigStream(m_rig, m_fw, false, m_settings.model == "MK1" ? 2 : 4);
+        m_stream = BuildRigStream(plays, m_fw, false, m_settings.model == "MK1" ? 2 : 4);
         m_haveRig = true;
         m_rigBytes = bytes;
       }
@@ -450,8 +714,8 @@ void RackEngine::prepareRig(bool keepFirmware) {
       m_stream = bytes;   // a pre-converted .stream: plays, but carries no panel info
     }
   }
-  m_panel.SetFirmware(&m_fw);
-  m_panel.SetRig(m_haveRig ? &m_rig : nullptr, m_stream.empty() ? nullptr : &m_stream);
+  m_panel.SetRig(m_haveRig ? &m_rig : nullptr, m_stream.empty() ? nullptr : &m_stream, edits, modified);
+  if (open != Module::Count) { m_panel.PressModule(open); m_panel.SetPage(page); }
   m_rigInfo.clear();   // the firmware data (string ids, NRPNs) may have changed
   updateBrowseTabs();
 }
@@ -629,22 +893,29 @@ bool RackEngine::pushRing(uint16_t id, uint16_t value) {
 }
 
 void RackEngine::pushUnsent() {
+  if (m_frame == 1) {
+    if (!pushRing(16000, 1)) return;
+    m_frame = 2;
+  }
   for (auto it = m_unsent.begin(); it != m_unsent.end();) {
-    if (!pushRing((uint16_t)it->first, (uint16_t)it->second)) break;
+    if (!pushRing((uint16_t)it->first, (uint16_t)it->second)) return;
     it = m_unsent.erase(it);
   }
+  if (m_frame == 2 && pushRing(16000, 0)) m_frame = 0;
 }
 
 void RackEngine::Flush(const Mirror& mirror) {
   // NRPNs >= 16384 are ARM-side settings the DSP never sees: they stay in the model only.
   bool morph = false;
-  for (const auto& w : m_panel.TakePendingWrites()) {
+  const auto writes = m_panel.TakePendingWrites();
+  if (!m_frame && isOneChange(writes)) m_frame = 1;
+  for (const auto& w : writes) {
     if (w.first >= kMorphId) {   // a Morph value: sendMorph; one taken away: the parameter's own value again
       if (w.second < 0) queueDsp(w.first - kMorphId, m_panel.Value(w.first - kMorphId));
       morph = true;
       continue;
     }
-    if (linkWrite(w.first, w.second)) continue;
+    if (linkWrite(w.first, w.second) || lockWrite(w.first, w.second)) continue;
     if (mirror && mirror(w.first, w.second)) continue;
     if (w.first >= 0 && w.first < 16384) queueDsp(w.first, w.second);
   }
@@ -653,11 +924,15 @@ void RackEngine::Flush(const Mirror& mirror) {
 }
 
 void RackEngine::queueDsp(int n, int v) {
-  for (int base : {6400, 6528, 6656, 6784, 7168})   // wah Manual: see IsSqueezedWahType (Kipr.h)
+  for (int base : kSlots) {   // wah Manual: see IsSqueezedWahType (Kipr.h)
     if (IsSqueezedWahType(m_panel.Value(base, 0))) {
       if (n == base + 8) v = WahManualToDsp(v);
       else if (n == base + 10) v = WahRangeToDsp(v);
     }
+    if (n == base)   // to or from such a type: what the DSP has for these two is another number, even if they stay the same here
+      for (int k : {8, 10})
+        if (m_panel.Value(base + k, -1) >= 0) queueDsp(base + k, m_panel.Value(base + k));
+  }
   m_unsent[n] = v;
   // Profiling/StopStart and Profiling/PostProfiling are commands (start / abort a measurement, refine), not
   // settings: a new engine must not be told to start measuring again. Everything else is a state.
@@ -686,6 +961,7 @@ void RackEngine::DrainWrites(KemperCore& core) {
     encSingle(msg, c.id, c.value);
     core.sendSysEx(msg, 8);
     if (onSent) onSent(c.id, c.value);
+    if (c.id == 512 || c.id == 514) m_tempoSent = -1;   // the rig's own tempo, or its switch: the host's goes over it (SendHostTempo)
   }
   m_tail.store(t, std::memory_order_release);
 }
@@ -727,6 +1003,7 @@ bool RackEngine::Idle(int settleMs) {
     if (k >= 1.0) m_morphRamp.on = false;
   }
   if (m_tapRelease) { m_tapRelease = false; dspTap(false); }
+  if (m_panel.State().lcd.home && m_panel.State().lcd.symbols != keyLook("Home").text) { m_panel.Refresh(); m_redraw = true; }
   pushUnsent();
   pollDsp();
   if (m_prof.phase != ProfPhase::Off) {   // Send / Return meters, about 6 times a second
@@ -747,10 +1024,12 @@ bool RackEngine::Idle(int settleMs) {
     // a result code without the profile data after it (the DSP did not send blobs): stop waiting
     if (m_prof.phase == ProfPhase::Collecting && sec > 90) { m_prof.phase = ProfPhase::Failed; updateProfilingView(); }
   }
-  if (Mode() == 1) updateTuner();
-  updateInputLed();
+  updateLights();
+  keyHeld();
+  if (m_panel.OpenModule() != Module::Count) { m_lastModule = m_panel.OpenModule(); m_lastPage = m_panel.Page(); }
   if (m_panel.PopupOpen() && std::chrono::steady_clock::now() >= m_popupUntil) {
-    m_panel.HidePopup();
+    if (m_lockMode) ShowKnobValue("Lock", "press a module's key");
+    else m_panel.HidePopup();
     m_redraw = true;
   }
   if (m_dlg == Dlg::Notice && std::chrono::steady_clock::now() >= m_noticeUntil) {
@@ -762,13 +1041,19 @@ bool RackEngine::Idle(int settleMs) {
     m_pathChanged = false;
     return true;
   }
+  if (m_list != List::None && m_dlg == Dlg::None) {
+    const auto rest = std::chrono::steady_clock::now() - m_listAt;
+    if (m_listTurned && listAutoload() && rest >= std::chrono::milliseconds(settleMs)) { loadEntry(); m_redraw = true; }
+    const bool closes = m_list == List::Views || m_list == List::Sorting || ((m_list == List::Rigs || m_list == List::Perfs) && listAutoload());
+    if (closes && rest >= std::chrono::milliseconds(2500)) { closeList(); m_redraw = true; }
+  }
   if (m_pendingRig.empty() || std::chrono::steady_clock::now() - m_pendingAt < std::chrono::milliseconds(settleMs))
     return false;
   const std::string target = m_pendingRig;
   m_pendingRig.clear();
   const bool force = m_forceReload;
   m_forceReload = false;
-  if (target == m_settings.rigPath && !force) return false;
+  if (target == m_settings.rigPath && !force) { m_dropChanges = false; return false; }
   RackSettings s = m_settings;
   s.rigPath = target;
   ChangeRig(s);   // live into the running engine, or a re-warm
@@ -791,13 +1076,36 @@ void RackEngine::StepRig(int dir) {
   m_browsePos += dir;
 }
 
+std::string RackEngine::groupOf(const std::string& rig) const {
+  const RigInfo& r = rigInfo(rig);
+  switch (m_sort / 2) {
+    case 1: return lower(r.author);
+    case 2: return r.date.substr(0, 10);
+    case 3: return lower(r.ampTag);
+    case 4: return std::to_string(r.gain * 10 / 16384);
+    default: return lower(r.name.substr(0, 1));
+  }
+}
+
+int RackEngine::groupStart(const std::vector<std::string>& rigs, int at, int dir) const {
+  const int n = (int)rigs.size();
+  auto start = [&](int i) { while (i > 0 && groupOf(rigs[(size_t)i - 1]) == groupOf(rigs[(size_t)i])) --i; return i; };
+  if (dir < 0) return start(at) != at ? start(at) : start((at + n - 1) % n);
+  int i = at + 1;
+  while (i < n && groupOf(rigs[(size_t)i]) == groupOf(rigs[(size_t)at])) ++i;
+  return i % n;
+}
+
+void RackEngine::StepRigGroup(int dir) {
+  const auto rigs = BrowseList();
+  if (rigs.empty()) return;
+  const auto it = std::find(rigs.begin(), rigs.end(), IsFilePath(m_pendingRig) ? m_pendingRig : m_settings.rigPath);
+  SelectRig(rigs[it == rigs.end() ? 0 : (size_t)groupStart(rigs, (int)(it - rigs.begin()), dir)], true);
+}
+
 // ---- rig browser: filter and sort ------------------------------------------------------------------
 
 namespace {
-std::string lower(std::string s) {
-  for (auto& c : s) c = (char)tolower((unsigned char)c);
-  return s;
-}
 // filter codes this browser can evaluate: all, favourites, non-favourites, current author, bass, acoustic.
 // "My Rigs" (3) needs the device owner's name and "Last Imported" (5) an import history -- skipped.
 }  // namespace
@@ -923,15 +1231,471 @@ void RackEngine::updateBrowseTabs() {
       for (const auto& e : *l) if (e.first == v) return e.second;
     return {};
   };
-  const bool files = CanStore();
-  m_panel.SetBrowseTabs({label("FilterList", m_filter), label("SortList", m_sort),
-                         files ? m_fw.uiText(ArmDisplay::UiText::Delete) : std::string(),
-                         files ? m_fw.uiText(ArmDisplay::UiText::StoreSnapshot) : std::string()});
+  m_panel.SetBrowseTabs({label("FilterList", m_filter), label("SortList", m_sort), {},
+                         CanStore() ? m_fw.uiText(ArmDisplay::UiText::StoreSnapshot) : std::string()});
+}
+
+// ---- the windows of BROWSE and TYPE ------------------------------------------------------------------
+
+std::vector<std::pair<int, std::string>> RackEngine::choices(List l) const {
+  std::vector<std::pair<int, std::string>> out;
+  if (const auto* e = m_fw.listEntries(l == List::Views ? "FilterList" : "SortList")) out = *e;
+  if (l == List::Views) out.erase(std::remove_if(out.begin(), out.end(), [](const auto& e) { return !FilterSupported(e.first); }), out.end());
+  return out;
+}
+
+int RackEngine::listSize() const {
+  switch (m_list) {
+    case List::Rigs: case List::Snapshots: return (int)m_rigs.size();
+    case List::Perfs: case List::Arrange: return (int)m_perfLib.size();
+    case List::PerfTags: case List::RigTags: return (int)m_tags.size();
+    case List::Views: case List::Sorting: return (int)choices(m_list).size();
+    case List::Parts: return (int)(m_fromRigs ? m_rigs.size() : m_presets.size());
+    default: return (int)m_presets.size();
+  }
+}
+
+std::string RackEngine::presetFolder(Module m) const {
+  const std::string dir = browseFolder();
+  return dir.empty() ? dir : dir + "/Presets/" + (m == Module::Amp ? "Amplifiers" : m == Module::Cab ? "Cabinets" : "Effects");
+}
+
+// What BROWSE goes through with this module open: the user's own presets first, then the firmware's (the tables of its
+// F/factory.db). For an effect slot that for one type after the other, each under a heading: its default settings.
+void RackEngine::findPresets() {
+  const Module m = m_panel.OpenModule();
+  const bool fx = kindOf(m) == ClipKind::Stomp;
+  const int name = m == Module::Amp ? 1280 : m == Module::Cab ? 1536 : 6400;   // the string with a preset's name; for an effect also its type
+  std::string err;
+  if (m_factoryDir != m_settings.fwDir) { m_factoryDir = m_settings.fwDir; m_factory.clear(); }
+  std::vector<Preset>& factory = m_factory[(int)kindOf(m)];
+  MiniSqlite db;
+  if (factory.empty() && db.open(m_settings.fwDir + "/F/factory.db", err))
+    db.scan(m == Module::Amp ? "amps" : m == Module::Cab ? "cabs" : "stomps", [&](int64_t, const std::vector<SqlValue>& c) {
+      Preset p;
+      KiprRig r;
+      if (c.size() < 4) return;   // id, two dates, the events
+      p.rig = PerformanceLibrary::WrapRigTrack(c[3].b.data(), c[3].b.size());
+      if (!ParseKipr(p.rig, r, err)) return;
+      p.name = r.strings[name];
+      if (fx) r.value(name, p.type);
+      factory.push_back(std::move(p));
+    });
+  std::vector<Preset> found;
+  for (const std::string& f : listRigFiles(presetFolder(m))) {
+    Preset p;
+    KiprRig r;
+    std::vector<uint8_t> b;
+    if (!readFile(f, b) || !ParseKipr(b, r, err)) continue;
+    p.file = f;
+    p.name = f.substr(f.find_last_of("\\/") + 1);
+    p.name.erase(p.name.find_last_of('.'));
+    if (fx) r.value(name, p.type);
+    found.push_back(std::move(p));
+  }
+  found.insert(found.end(), factory.begin(), factory.end());
+  std::stable_sort(found.begin(), found.end(), [](const Preset& a, const Preset& b) {
+    return a.file.empty() != b.file.empty() ? b.file.empty() : lower(a.name) < lower(b.name);
+  });
+  m_presets.clear();
+  const auto* types = m_fw.listEntries(m >= Module::X ? "ClassicTypesStereo" : "ClassicTypes");
+  if (!fx) m_presets.swap(found);
+  else if (types)
+    for (const auto& t : *types) {
+      m_presets.push_back({t.first, t.second, {}, {}});
+      for (const Preset& p : found) if (p.type == t.first) m_presets.push_back(p);
+    }
+}
+
+void RackEngine::openList(List l) {
+  // the strings of a performance / a rig with the names they have on the device's tag pages
+  static const std::vector<std::pair<int, std::string>> kPerfTags = {
+      {16384, "Name"}, {16408, "Author"}, {16407, "Comment"}, {16385, "Slot 1"}, {16386, "Slot 2"}, {16387, "Slot 3"}, {16388, "Slot 4"}, {16389, "Slot 5"}};
+  static const std::vector<std::pair<int, std::string>> kRigTags = {
+      {1, "Rig Name"}, {2, "Rig Author"}, {4, "Rig Comment"}, {16, "Amp Name"}, {17, "Amp Author"}, {20, "Amp Location"}, {21, "Amp Manufacturer"},
+      {24, "Amp Model"}, {27, "Amp Year"}, {25, "Amp Channel"}, {26, "Pickup Type"}, {22, "Amp Comment"}, {32, "Cabinet Name"}, {33, "Cab Author"},
+      {36, "Cab Location"}, {37, "Cab Manufacturer"}, {42, "Cabinet Model"}, {44, "Speaker Manuf."}, {45, "Speaker Model"}, {41, "Speaker Config."},
+      {38, "Mic Model"}, {40, "Mic Position"}, {39, "Cab Comment"}};
+  m_list = l;
+  m_listUndo = m_listTurned = m_byType = m_moving = false;
+  m_listAt = std::chrono::steady_clock::now();
+  m_rigs.clear();
+  m_presets.clear();
+  m_cursor = 0;
+  auto find = [this](const auto& list, const auto& is) {
+    for (size_t i = 0; i < list.size(); ++i) if (is(list[i])) { m_cursor = (int)i; return true; }
+    return false;
+  };
+  if (l == List::Rigs || (l == List::Parts && m_fromRigs)) {
+    m_rigs = BrowseList();
+    const std::string at = IsFilePath(m_pendingRig) ? m_pendingRig : m_settings.rigPath, name = RigName();
+    if (!find(m_rigs, [&](const std::string& f) { return f == at; }) && !find(m_rigs, [&](const std::string& f) { return rigInfo(f).name == name; }))
+      find(m_rigs, [&](const std::string& f) { return f == m_browseRig; });
+  } else if (l == List::Perfs || l == List::Arrange) {
+    Performances();
+    m_cursor = m_perfIndex;
+  } else if (l == List::PerfTags || l == List::RigTags) {
+    m_tags = l == List::PerfTags ? kPerfTags : kRigTags;
+    if (l == List::RigTags) m_tags.erase(std::remove_if(m_tags.begin(), m_tags.end(), [this](const auto& t) { return !m_rig.strings.count(t.first); }), m_tags.end());
+    else m_cursor = 3 + m_perfSlot;
+  } else if (l == List::Views || l == List::Sorting) {
+    find(choices(l), [&](const auto& e) { return e.first == (l == List::Views ? m_filter : m_sort); });
+  } else if (l == List::Snapshots) {
+    m_rigs = listRigFiles(browseFolder() + "/Snapshots");
+    std::sort(m_rigs.begin(), m_rigs.end(), [](const std::string& a, const std::string& b) { return takenAt(a) > takenAt(b); });
+  } else if (l != List::None) {
+    findPresets();
+    const auto last = m_preset.find(m_panel.OpenModule());
+    const int type = l == List::Effects ? m_panel.Value(m_panel.StompTypeNrpn(), 0) : 0;
+    if (last == m_preset.end() || !find(m_presets, [&](const Preset& p) { return p.type == type && p.name == last->second.name && p.file == last->second.file && (!p.file.empty() || !p.rig.empty()); }))
+      find(m_presets, [&](const Preset& p) { return p.type == type; });
+  }
+  showList();
+}
+
+void RackEngine::closeList() {
+  if (m_list == List::None) return;
+  m_list = List::None;
+  m_listUndo = false;
+  m_panel.SetList({});
+}
+
+bool RackEngine::listAutoload() const {
+  if (m_list == List::Rigs || m_list == List::Perfs || m_list == List::Snapshots) return m_panel.Value(nrpn("System/RigBrowseAutoload"), 1) != 0;
+  return m_byType ? m_autoType : m_autoPreset;
+}
+
+void RackEngine::moveCursor(int to, bool byType) {
+  const int n = listSize();
+  if (n == 0) return;
+  if (m_moving) {
+    to = std::max(m_list == List::PerfTags ? 3 : 0, std::min(n - 1, to));
+    if (m_list == List::PerfTags ? !MoveSlot(m_perfIndex, m_cursor - 3, to - 3, false) : !MovePerformance(m_cursor, to)) return;
+  }
+  m_cursor = (to % n + n) % n;
+  m_byType = byType;
+  m_listTurned = true;
+  m_listAt = std::chrono::steady_clock::now();
+  if (m_list == List::Views || m_list == List::Sorting) {   // these take effect at once
+    m_listTurned = false;
+    const int code = choices(m_list)[(size_t)m_cursor].first;
+    if (m_list == List::Views) SetRigFilter(code);
+    else SetRigSort(code);
+  }
+  showList();
+}
+
+// Effects: to the heading of the next / previous type, or of the first type of the next / previous category
+void RackEngine::moveType(int dir, bool category) {
+  const int n = (int)m_presets.size();
+  if (n == 0) return;
+  auto key = [&](int i) { const int t = m_presets[(size_t)i].type; return category ? m_fw.listText("ClassicCategoryList", t) : std::to_string(t); };
+  auto start = [&](int i) { while (i > 0 && key(i - 1) == key(i)) --i; return i; };
+  int i = start(m_cursor);
+  if (dir > 0) { while (i < n && key(i) == key(m_cursor)) ++i; }
+  else i = start((i + n - 1) % n);
+  moveCursor(i, true);
+}
+
+// BROWSE and TYPE: the first turn opens the window that goes with the page, the next ones move in it
+void RackEngine::turnList(bool type, int dir) {
+  const Module open = m_panel.OpenModule();
+  if (m_dlg == Dlg::Notice) handleDialog(RackButton::Exit);
+  if ((Mode() != 2 && Mode() != 3) || m_dlg != Dlg::None || m_fxPage >= 0) return;
+  List l = List::None;
+  if (m_list == List::Views || m_list == List::Sorting || m_list >= List::Arrange) l = m_list;   // opened by a key: either knob
+  else if (open == Module::Count) l = !type ? List::Rigs : Mode() == 3 ? List::Perfs : List::Views;
+  else if (kindOf(open) == ClipKind::Stomp) l = List::Effects;
+  else if (!type && (open == Module::Amp || open == Module::Cab)) l = List::Parts;
+  if (l == List::None) return;
+  if (l != m_list) openList(l);
+  else if (type && l == List::Effects) moveType(dir, m_byCategory);
+  else moveCursor(m_cursor + dir);
+}
+
+void RackEngine::showList() {
+  using T = ArmDisplay::UiText;
+  using Row = ListView::Row;
+  ListView v;
+  const int n = listSize(), page = m_cursor / 8 * 8;
+  auto box = [](bool on) { return (uint8_t)(on ? 4 : 3); };
+  auto name = [this](int i) -> Row {
+    if (m_list == List::Rigs || m_list == List::Snapshots || (m_list == List::Parts && m_fromRigs)) return {rigInfo(m_rigs[(size_t)i]).name};
+    if (m_list == List::Perfs || m_list == List::Arrange) return {std::to_string(i + 1) + "  " + m_perfLib.at((size_t)i).name};
+    if (m_list == List::PerfTags || m_list == List::RigTags) return {m_tags[(size_t)i].second + ": " + tagText(m_tags[(size_t)i].first)};
+    const Preset& p = m_presets[(size_t)i];
+    return {p.name, p.file.empty() && p.rig.empty(), !p.rig.empty()};
+  };
+  if (m_list == List::Views || m_list == List::Sorting) {
+    v.kind = ListView::Box;
+    v.title = m_list == List::Views ? "Views" : "Sorting";
+    v.key = m_list == List::Views ? 0 : 1;
+    const auto all = choices(m_list);
+    const int first = std::max(0, std::min(m_cursor - 3, n - 6));
+    for (int i = first; i < std::min(n, first + 6); ++i) v.rows[0].push_back({all[(size_t)i].second});
+    v.sel = m_cursor - first;
+    m_panel.SetList(v);
+    return;
+  }
+  const bool parts = m_list == List::Parts, waits = m_listTurned && !listAutoload();
+  const Preset* p = m_list == List::Effects || (parts && !m_fromRigs) ? (m_cursor < (int)m_presets.size() ? &m_presets[(size_t)m_cursor] : nullptr) : nullptr;
+  if (m_list == List::Effects) {
+    v.kind = ListView::Columns;
+    v.sel = 1;   // the marked entry stays there, the columns move
+    if (p) {
+      std::vector<std::string> cats;
+      std::vector<int> types;
+      for (const Preset& q : m_presets) {
+        const std::string c = m_fw.listText("ClassicCategoryList", q.type);
+        if (cats.empty() || cats.back() != c) cats.push_back(c);
+        if (types.empty() || types.back() != q.type) types.push_back(q.type);
+      }
+      const int c = (int)(std::find(cats.begin(), cats.end(), m_fw.listText("ClassicCategoryList", p->type)) - cats.begin());
+      const int t = (int)(std::find(types.begin(), types.end(), p->type) - types.begin());
+      auto wrap = [](int i, size_t size) { return (size_t)((i + (int)size) % (int)size); };
+      const char* names = m_panel.OpenModule() >= Module::X ? "ClassicTypesStereo" : "ClassicTypes";
+      for (int k = -1; k < 3; ++k) {
+        v.rows[0].push_back({cats[wrap(c + k, cats.size())]});
+        v.rows[1].push_back({m_fw.listText(names, types[wrap(t + k, types.size())])});
+        v.rows[2].push_back(name((int)wrap(m_cursor + k, m_presets.size())));
+      }
+    }
+    const bool typeWaits = waits && m_byType;
+    v.soft = {{m_byCategory ? "-> Type" : "<- Category", typeWaits ? "Load Type" : "Auto Type", {},
+               waits && !m_byType ? (p && p->file.empty() && p->rig.empty() ? "Load Defaults" : "Load Preset") : "Autoload"}};
+    v.icon = {{0, typeWaits ? (uint8_t)0 : box(m_autoType), 0, waits && !m_byType ? (uint8_t)0 : box(m_autoPreset)}};
+  } else {
+    v.kind = ListView::Names;
+    v.count = n ? std::to_string(m_cursor + 1) + " of " + std::to_string(n) : std::string();
+    v.sel = n ? m_cursor - page : -1;
+    for (int i = page; i < std::min(n, page + 8); ++i) v.rows[0].push_back(name(i));
+    if (m_list == List::PerfTags || m_list == List::RigTags) {
+      const int slot = m_list == List::PerfTags ? m_cursor - 3 : -1;
+      v.title = m_list == List::RigTags ? "Rig Tags" : "Edit Performance";
+      v.soft = {{slot < 0 ? "Edit" : "Rename Slot", {}, {}, {}}};
+      if (slot >= 0) v.soft = {{v.soft[0], "Use Rig Name", "Move Slot", slot ? "Slot Enabled" : ""}};
+      v.softOn[2] = m_moving;
+      v.icon[3] = slot >= 0 ? box(m_perfLib.at((size_t)m_perfIndex).slotOn[(size_t)slot]) : (uint8_t)0;
+      m_panel.SetList(v);
+      return;
+    }
+    if (m_list == List::Perfs || m_list == List::Arrange) {
+      v.title = m_list == List::Arrange ? "Arrange Performances" : "Browse Performances";
+      v.info.push_back({"Slots", true});
+      if (n) for (const auto& s : m_perfLib.at((size_t)m_cursor).slots) v.info.push_back({s.rig.empty() ? "-" : s.name});
+      if (m_list == List::Arrange) {
+        v.soft[0] = "Move";
+        v.softOn[0] = m_moving;
+        m_panel.SetList(v);
+        return;
+      }
+    } else {
+      v.title = parts ? std::string(m_panel.OpenModule() == Module::Amp ? "Amplifier" : "Cabinet") + (m_fromRigs ? " From Rigs" : " Presets")
+                      : m_list == List::Snapshots ? "Browse Snapshots" : "Browse Rigs";
+      if (p) {   // what the preset says about its amplifier / cabinet
+        std::vector<uint8_t> file;
+        KiprRig k;
+        std::string err;
+        const bool amp = m_panel.OpenModule() == Module::Amp;
+        const int tag = amp ? 16 : 32;   // its first string: the name; then author, date; manufacturer and model
+        if (!p->file.empty()) readFile(p->file, file);
+        ParseKipr(p->file.empty() ? p->rig : file, k, err);
+        v.info = {{"Author", true}, {k.strings[tag + 1]}, {"Date", true}, {k.strings[tag + 2]},
+                  {amp ? "Amplifier" : "Cabinet", true}, {k.strings[tag + 5]}, {k.strings[tag + (amp ? 8 : 10)]}};
+      } else if (n) {
+        const std::string& f = m_rigs[(size_t)m_cursor];
+        const RigInfo& r = rigInfo(f);
+        const bool snap = m_list == List::Snapshots;
+        std::string date = snap ? takenAt(f).substr(0, 16) : r.date;   // the hour and the minute: 19-05 in a file's name
+        if (snap && date.size() > 13) date[13] = ':';
+        v.info = {{"Author", true}, {r.author}, {snap ? "Taken" : "Date", true}, {date}, {"Amp/Cab", true}, {r.ampTag}, {r.cabTag}};
+      }
+    }
+    const bool rigs = m_list == List::Rigs;
+    if (rigs) {
+      v.soft = {{m_fw.listText("FilterList", m_filter), m_fw.listText("SortList", m_sort), n ? m_fw.uiText(T::Delete) : std::string(), {}}};
+      v.icon = {{1, 2, 0, 0}};
+    } else if (parts) {
+      v.soft = {{"Presets", "From Rigs", {}, {}}};
+      v.softOn = {{!m_fromRigs, m_fromRigs, false, false}};
+    } else if (m_list == List::Snapshots && n) {
+      v.soft = {{"Delete All", {}, m_fw.uiText(T::Delete), {}}};
+    }
+    v.soft[3] = !waits ? "Autoload" : p ? "Load Preset" : "Load";
+    v.icon[3] = waits ? (uint8_t)0 : box(listAutoload());
+  }
+  if (p && !p->file.empty()) v.soft[2] = "Delete Preset";
+  m_panel.SetList(v);
+}
+
+// The entry under the cursor is loaded. What this window loaded before goes: all that is tried here is one step of UNDO.
+void RackEngine::loadEntry() {
+  m_listTurned = false;
+  const Module m = m_panel.OpenModule();
+  const size_t at = (size_t)m_cursor;
+  std::vector<uint8_t> b;
+  KiprRig r;
+  std::string err;
+  if (listSize() == 0) return;
+  if (m_list == List::Perfs) selectPerf(m_cursor, firstRig(m_cursor), false);
+  else if (m_list == List::Rigs && Mode() != 3) SelectRig(m_rigs[at]);
+  else if (m_list == List::Rigs || m_list == List::Snapshots) {
+    if (!readFile(m_rigs[at], b) || !ParseKipr(b, r, err)) notice("Load", "cannot read " + m_rigs[at]);
+    else if (Mode() == 3) {   // PERFORM: into the slot, as a change of the performance that is not stored yet
+      replaceRig({b, {}, {}, true});
+      m_listUndo = true;
+    } else PreviewRig(b);     // a snapshot is no rig of the browser: played, STORE makes it one
+  } else if (m_list == List::Parts) {
+    if (m_fromRigs ? SwapProfile(m_rigs[at], m == Module::Cab) : loadPreset(m_presets[at], m)) m_listUndo = true;
+    else notice("Load", "not possible: a profile in the old format");
+  } else if (m_list == List::Effects) {
+    const Preset p = m_presets[at];
+    if (m_listUndo) m_panel.Undo();
+    m_listUndo = m_byType ? m_panel.SetType(p.type, true) : p.file.empty() && p.rig.empty() ? m_panel.SetType(p.type) : loadPreset(p, m);
+    if (m_byType || (p.file.empty() && p.rig.empty())) m_preset.erase(m);
+  }
+  showList();
+}
+
+bool RackEngine::loadPreset(const Preset& p, Module m) {
+  std::vector<uint8_t> file;
+  Part part;
+  if (!p.file.empty()) readFile(p.file, file);
+  const std::vector<uint8_t>& b = p.file.empty() ? p.rig : file;
+  if (!takePart(m == Module::Amp || m == Module::Cab ? m : Module::StompA, b, part)) return false;
+  m_preset[m] = p;
+  return part.blobs.empty() ? m_panel.ApplyValues(partValues(m, part), true) : putPart(m, part);
+}
+
+std::string RackEngine::tagText(int id) const {
+  if (m_list == List::PerfTags) {
+    if (id >= 16385 && id <= 16389) return m_panel.State().lcd.perfSlot[(size_t)id - 16385];
+    return PerfBank::MetaString(m_perfLib.at((size_t)m_perfIndex).meta, id);
+  }
+  return rigTag(id);
+}
+
+std::string RackEngine::rigTag(int id) const {
+  const auto e = m_stringEdits.find(id), s = m_rig.strings.find(id);
+  return e != m_stringEdits.end() ? e->second : s != m_rig.strings.end() ? s->second : std::string();
+}
+
+bool RackEngine::TextWanted(std::string& text) {
+  if (!m_typing) return false;
+  m_typing = false;
+  text = m_typed;
+  return true;
+}
+
+void RackEngine::TextEntered(const std::string& text) {
+  if (m_dlg == Dlg::Name) {
+    m_typed = text;
+    showName();
+  } else if (m_list == List::PerfTags || m_list == List::RigTags) {   // written at once, a slot rig's kept for STORE (like RenameRig)
+    const int id = m_tags[(size_t)m_cursor].first;
+    if (text == tagText(id)) return;
+    const bool ok = m_list == List::PerfTags ? SetPerformanceString(m_perfIndex, id, text)
+                    : IsFilePath(m_settings.rigPath) ? SetRigFileTag(m_settings.rigPath, id, text, m_error) : SetRigString(id, text);
+    if (!ok) notice("not stored", m_error);
+    showList();
+  }
+}
+
+// A key while a window is open. False: it does what it always does (the window has closed, unless it is ON/OFF).
+bool RackEngine::listButton(RackButton b) {
+  using B = RackButton;
+  if (m_list == List::None) return false;
+  const bool box = m_list == List::Views || m_list == List::Sorting, fx = m_list == List::Effects, rigs = m_list == List::Rigs;
+  const bool snaps = m_list == List::Snapshots;
+  const bool tags = m_list == List::PerfTags || m_list == List::RigTags, arrange = m_list == List::Arrange;
+  if (arrange && b == B::Copy) {
+    m_perfClip.reset(new Performance(m_perfLib.at((size_t)m_cursor)));
+    notice("Copy Performance", m_perfClip->name);
+    return true;
+  }
+  if (arrange && b == B::Paste && m_perfClip) {
+    const bool ok = putPerformance(m_cursor, *m_perfClip);
+    showList();
+    notice(ok ? "Paste Performance" : "not stored", ok ? m_perfClip->name : m_error);
+    return true;
+  }
+  const int rigCode = nrpn("System/RigBrowseAutoload");
+  switch (b) {
+    case B::Exit: closeList(); return true;
+    case B::RigUp: moveCursor(m_cursor - 1); return true;
+    case B::RigDown: moveCursor(m_cursor + 1); return true;
+    case B::RigLeft: case B::RigRight: {
+      const int dir = b == B::RigLeft ? -1 : 1;
+      if (fx) moveType(dir, true);
+      else moveCursor(m_cursor + dir * (box ? 1 : 4));   // the other column
+      return true;
+    }
+    case B::PageLeft: case B::PageRight: {
+      const int dir = b == B::PageLeft ? -1 : 1;
+      if (fx) moveType(dir, false);
+      else if (rigs && !m_rigs.empty()) moveCursor(groupStart(m_rigs, m_cursor, dir));
+      else moveCursor(m_cursor + dir * (box ? 1 : 8));
+      return true;
+    }
+    case B::OnOff: m_listUndo = false; return false;
+    case B::Soft1: case B::Soft2: case B::Soft3: case B::Soft4: break;
+    default: closeList(); return false;
+  }
+  const int k = (int)b - (int)B::Soft1;
+  if (box) {
+    if (k > 1) { closeList(); return false; }   // the page's own key
+    const List l = k ? List::Sorting : List::Views;
+    if (l == m_list) moveCursor(m_cursor + 1);
+    else openList(l);
+    return true;
+  }
+  if (m_panel.State().lcd.softButton[(size_t)k].empty()) return true;
+  m_listAt = std::chrono::steady_clock::now();
+  if (tags || arrange) {
+    const int slot = m_cursor - 3;
+    if (arrange || k == 2) m_moving = !m_moving;
+    else if (k == 3) toggleSlot(slot);
+    else if (k == 0) { m_typed = tagText(m_tags[(size_t)m_cursor].first); m_typing = true; }
+    else {   // the name of the rig in it
+      const std::vector<uint8_t>* rig = changedRig(slot);
+      SetPerformanceString(m_perfIndex, 16385 + slot, InfoOf(rig ? *rig : m_perfLib.at((size_t)m_perfIndex).slots[(size_t)slot].rig).name);
+    }
+  } else if (k == 3) {
+    if (m_listTurned && !listAutoload()) loadEntry();
+    else if (rigs || snaps || m_list == List::Perfs) m_panel.SetGlobal(rigCode, listAutoload() ? 0 : 1);
+    else m_autoPreset = !m_autoPreset;
+  } else if (k == 2 || snaps) {
+    m_deletePath = k == 0 ? std::string() : rigs || snaps ? m_rigs[(size_t)m_cursor] : m_presets[(size_t)m_cursor].file;
+    m_dlg = Dlg::ConfirmDelete;
+    m_panel.ShowDialog(m_fw.uiText(ArmDisplay::UiText::DeleteItemQ),
+                       k == 0 ? "all " + std::to_string(m_rigs.size()) + " snapshots" : rigs || snaps ? rigInfo(m_deletePath).name : m_presets[(size_t)m_cursor].name,
+                       {m_fw.uiText(ArmDisplay::UiText::Yes), {}, {}, m_fw.uiText(ArmDisplay::UiText::No)});   // not where Delete was
+    return true;
+  } else if (rigs) {
+    const std::string at = m_rigs.empty() ? std::string() : m_rigs[(size_t)m_cursor];
+    if (k == 0) CycleRigFilter(); else CycleRigSort();
+    m_rigs = BrowseList();
+    const auto it = std::find(m_rigs.begin(), m_rigs.end(), at);
+    m_cursor = it == m_rigs.end() ? 0 : (int)(it - m_rigs.begin());
+  } else if (fx && k == 0) {
+    m_byCategory = !m_byCategory;
+  } else if (fx) {
+    if (m_listTurned && m_byType && !m_autoType) loadEntry();
+    else m_autoType = !m_autoType;
+  } else {
+    m_fromRigs = k == 1;
+    openList(List::Parts);
+  }
+  showList();
+  return true;
 }
 
 // ---- mode knob, tuner -------------------------------------------------------------------------------
 
 void RackEngine::SetMode(int mode) {
+  closeList();
+  setLockMode(false);
+  if (m_fxPage >= 0) OpenEffectButtonPage(-1);
   const int before = Mode();
   m_mode.store(mode, std::memory_order_relaxed);
   const int nSel = nrpn("Global/Tuner/TunerSelected");
@@ -945,7 +1709,7 @@ void RackEngine::SetMode(int mode) {
       m_pendingAt -= std::chrono::hours(1);   // a knob turn, not a key repeat: no 250 ms settle before it loads
     }
     updatePerformView();
-  } else if (before == 3 && IsPerfPath(m_settings.rigPath) && !m_browseRig.empty()) {
+  } else if (before == 3 && (IsPerfPath(m_settings.rigPath) || IsPerfPath(m_pendingRig)) && !m_browseRig.empty()) {
     SelectRig(m_browseRig);   // back to the rig browser: the last rig file
   }
   // PROFILER: entering arms the DSP's profiling (Profiling/ProfilerArmed, as the device's ModeSwitch_Profiling
@@ -958,6 +1722,7 @@ void RackEngine::SetMode(int mode) {
     sendNrpn(16064, 1);
   } else if (mode != 4 && before == 4) {
     if (m_prof.phase == ProfPhase::Measuring) sendNrpn(16067, 0);
+    muteReference(false);
     sendNrpn(16068, 0);
     sendNrpn(16064, 0);
     m_prof.phase = ProfPhase::Off;
@@ -965,106 +1730,33 @@ void RackEngine::SetMode(int mode) {
   if (mode == 4 && !m_fw.loaded()) msg = "PROFILER needs the firmware data";
   m_panel.SetMode(mode, msg);
   updateProfilingView();
-  if (mode == 1) { m_panel.SetTuner(false, "", 0, 0, 0); m_tunerAt = {}; }
+  if (mode == 1) m_panel.SetTuner(false, 0, 0);
   m_redraw = true;
 }
 
-void RackEngine::FeedInput(const float* x, int n, double sampleRate) {
-  if (x) {   // the INPUT LED's level: every block, in every mode
-    float pk = 0.f;
-    for (int i = 0; i < n; ++i) pk = std::max(pk, std::fabs(x[i]));
-    if (pk > m_inPk.load(std::memory_order_relaxed)) m_inPk.store(pk, std::memory_order_relaxed);
-  }
-  if (Mode() != 1 || !x) return;
-  m_tunerRate.store(sampleRate, std::memory_order_relaxed);
-  uint32_t w = m_tunerW.load(std::memory_order_relaxed);
-  for (int i = 0; i < n; ++i) m_tunerBuf[(w + (uint32_t)i) & (kTunerBuf - 1)] = x[i];
-  m_tunerW.store(w + (uint32_t)n, std::memory_order_release);
-}
-
-void RackEngine::FeedInput(const double* x, int n, double sampleRate) {
-  if (x) {
-    float pk = 0.f;
-    for (int i = 0; i < n; ++i) pk = std::max(pk, (float)std::fabs(x[i]));
-    if (pk > m_inPk.load(std::memory_order_relaxed)) m_inPk.store(pk, std::memory_order_relaxed);
-  }
-  if (Mode() != 1 || !x) return;
-  m_tunerRate.store(sampleRate, std::memory_order_relaxed);
-  uint32_t w = m_tunerW.load(std::memory_order_relaxed);
-  for (int i = 0; i < n; ++i) m_tunerBuf[(w + (uint32_t)i) & (kTunerBuf - 1)] = (float)x[i];
-  m_tunerW.store(w + (uint32_t)n, std::memory_order_release);
-}
-
-// The INPUT key's LED follows the guitar signal (about 20 times a second): off under -60 dBFS, green that brightens
-// with the level, orange from -12 dBFS (the input is getting hot), red from -1.5 dBFS (it clips). The peak holds and
-// falls off at 40 dB/s so a short pick attack is seen.
-void RackEngine::updateInputLed() {
+// The panel's lights are the firmware's own: its DSP reports them about 20 times a second (UI/LED/..., onDspValue) -- the
+// tuner's three lights and how far off the string is, a green and a red light each for INPUT and OUTPUT -- and in TUNER mode
+// the note. What our INPUT cannot do is clip like the device's converter, 24 dB above full scale here: red when the host's
+// signal clips.
+void RackEngine::updateLights() {
   const auto now = std::chrono::steady_clock::now();
-  const double dt = std::chrono::duration<double>(now - m_inAt).count();
-  if (dt < 0.05) return;
-  m_inAt = now;
-  const float pk = m_inPk.exchange(0.f);
-  const float db = pk > 1e-6f ? 20.f * std::log10(pk) : -120.f;
-  m_inDb = std::max(db, m_inDb - (float)std::min(dt, 0.5) * 40.f);
-  uint32_t rgb = 0;
-  bool on = m_haveRig && Mode() != 0 && m_inDb > -60.f;
-  if (on) {
-    if (m_inDb >= -1.5f) rgb = 0xFF0000;
-    else if (m_inDb >= -12.f) rgb = 0xFFA500;
-    else {
-      const float k = 0.35f + 0.65f * std::min(1.f, (m_inDb + 60.f) / 42.f);   // -60 dB .. -18 dB: dim .. full green
-      rgb = ((uint32_t)std::lround(0x10 * k) << 16) | ((uint32_t)std::lround(0xFF * k) << 8) | (uint32_t)std::lround(0x30 * k);
-    }
-  }
-  if (m_panel.SetInputLed(rgb, on)) m_redraw = true;
-}
-
-// YIN pitch estimate of the latest input, ~20 times a second; a reading below -60 dBFS shows no note.
-void RackEngine::updateTuner() {
-  const auto now = std::chrono::steady_clock::now();
-  if (now - m_tunerAt < std::chrono::milliseconds(50)) return;
-  m_tunerAt = now;
-  const double sr = m_tunerRate.load(std::memory_order_relaxed);
-  const int W = (int)(sr * 0.04), tauMax = std::min((int)(sr / 50.0), W - 2), tauMin = (int)(sr / 1400.0);
-  std::vector<float> x((size_t)(W + tauMax));
-  const uint32_t w = m_tunerW.load(std::memory_order_acquire);
-  for (size_t i = 0; i < x.size(); ++i) x[i] = m_tunerBuf[(w - (uint32_t)x.size() + (uint32_t)i) & (kTunerBuf - 1)];
-  double e = 0;
-  for (int i = 0; i < W; ++i) e += (double)x[(size_t)i] * x[(size_t)i];
-  bool valid = false;
-  double f0 = 0;
-  if (10 * std::log10(e / W + 1e-30) > -60) {
-    std::vector<double> d((size_t)tauMax + 1, 0.0);
-    double run = 0;
-    int best = -1;
-    for (int tau = 1; tau <= tauMax; ++tau) {
-      double acc = 0;
-      for (int i = 0; i < W; ++i) { const double t = x[(size_t)i] - x[(size_t)(i + tau)]; acc += t * t; }
-      run += acc;
-      d[(size_t)tau] = run > 0 ? acc * tau / run : 1.0;   // cumulative mean normalised difference
-    }
-    for (int tau = tauMin; tau < tauMax; ++tau)
-      if (d[(size_t)tau] < 0.12) {
-        while (tau + 1 < tauMax && d[(size_t)tau + 1] < d[(size_t)tau]) ++tau;
-        best = tau;
-        break;
-      }
-    if (best > 0) {
-      const double a = d[(size_t)best - 1], b = d[(size_t)best], c = d[(size_t)best + 1];
-      const double den = a - 2 * b + c;
-      const double t = best + (den != 0 ? 0.5 * (a - c) / den : 0.0);
-      f0 = sr / t;
-      valid = f0 > 25 && f0 < 2000;
-    }
-  }
-  static const char* const kNames[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
-  if (valid) {
-    const double midi = 69 + 12 * std::log2(f0 / (double)m_panel.TunerReferenceHz());
-    const int m = (int)std::lround(midi);
-    m_panel.SetTuner(true, kNames[((m % 12) + 12) % 12], m / 12 - 1, (float)((midi - m) * 100.0), (float)f0);
-  } else {
-    m_panel.SetTuner(false, "", 0, 0, 0);
-  }
+  if (now - m_lightsAt < std::chrono::milliseconds(50)) return;
+  m_lightsAt = now;
+  if (m_inClip.exchange(false)) m_clipUntil = now + std::chrono::milliseconds(200);
+  const bool dark = Mode() == 0 || now - m_dspHeardAt > std::chrono::seconds(1);   // no audio, no reports
+  auto level = [&](Module led, size_t green, bool clip) {
+    auto part = [&](size_t i) { return dark ? 0u : (uint32_t)std::lround(255 * std::pow(m_dspLed[i] / 16383.0, 1 / 2.2)); };   // light -> sRGB
+    const uint32_t g = clip ? 0 : part(green), r = clip ? 255 : part(green + 1);
+    if (m_panel.SetLevelLed(led, r << 16 | g << 8, std::max(r, g) > 64)) m_redraw = true;
+  };
+  level(Module::Input, 4, !dark && now < m_clipUntil);
+  level(Module::Output, 6, false);
+  std::array<float, 3> tuner{};
+  for (size_t i = 0; i < 3 && !dark; ++i) tuner[i] = m_dspLed[i] / 16383.f;
+  if (m_panel.SetTunerLeds(tuner)) m_redraw = true;
+  if (Mode() != 1) return;
+  const int note = m_panel.Value(nrpn("Global/Tuner/Note"), 0);
+  m_panel.SetTuner(!dark && note > 0, note, (m_dspLed[3] - 8192) / 163.84f);   // the ends are 50 cents
   m_redraw = true;
 }
 
@@ -1098,24 +1790,21 @@ std::vector<std::pair<std::string, std::string>> RackEngine::ProfileChoices(bool
 }
 
 bool RackEngine::SwapProfile(const std::string& srcPath, bool cab) {
-  if (!m_haveRig || m_rigBytes.empty() || !m_fw.loaded()) return false;
-  std::vector<uint8_t> sb;
-  KiprRig src;
+  const Module m = cab ? Module::Cab : Module::Amp;
+  std::vector<uint8_t> bytes;
+  Part p;
+  return m_haveRig && readFile(srcPath, bytes) && takePart(m, bytes, p) && putPart(m, p);
+}
+
+bool RackEngine::takePart(Module m, const std::vector<uint8_t>& rigFile, Part& p) const {
+  KiprRig rig;
   std::string err;
-  if (!readFile(srcPath, sb) || !LooksLikeKipr(sb) || !ParseKipr(sb, src, err)) return false;
-  // which blobs follow which half (rigs sharing a cabinet share 0x31 + 0x41, rigs sharing an amp share 0x11 + 0x21; 363 factory-style rigs)
-  const int b0 = cab ? 0x31 : 0x11, b1 = cab ? 0x41 : 0x21;
-  if (!src.blobs.count(b0) || !m_rig.blobs.count(b0)) return false;
-  std::map<int, std::vector<uint8_t>> blobs;
-  blobs[b0] = src.blobs[b0];
-  if (src.blobs.count(b1) && m_rig.blobs.count(b1)) blobs[b1] = src.blobs[b1];
-  const std::string pre = cab ? "Stack/Cabinet/" : "Stack/Amp/";
-  std::map<int, std::string> strs = m_stringEdits;
-  for (const auto& kv : src.strings)
-    if (m_fw.stringParam(kv.first).compare(0, pre.size(), pre) == 0) strs[kv.first] = kv.second;
-  std::vector<uint8_t> out;
-  if (!WriteKipr(m_rigBytes, m_panel.Edits(), strs, out, err, blobs)) { m_error = "swap: " + err; return false; }
-  return !PreviewRig(out).empty();
+  if (!m_fw.loaded() || !ParseKipr(rigFile, rig, err)) return false;
+  const std::vector<uint8_t> stream = BuildRigStream(rig, m_fw);   // the firmware's defaults for what an older file does not have
+  PanelModel model;
+  model.SetFirmware(&m_fw);
+  model.SetRig(&rig, &stream);
+  return takePart(m, model, rig, p);
 }
 
 void RackEngine::SelectRig(const std::string& path, bool debounce) {
@@ -1150,11 +1839,14 @@ void RackEngine::selectPerf(int perf, int slot, bool debounce) {
 void RackEngine::StepPerformance(int dir) {
   const auto& lib = Performances();
   if (lib.size() == 0) return;
-  const int next = m_perfIndex + dir;
-  const auto& p = lib.at((size_t)(((next % (int)lib.size()) + (int)lib.size()) % (int)lib.size()));
-  int first = 0;   // the first slot that holds a rig
-  while (first < 4 && p.slots[(size_t)first].rig.empty()) ++first;
-  selectPerf(next, first, true);
+  const int n = (int)lib.size(), next = ((m_perfIndex + dir) % n + n) % n;
+  selectPerf(next, firstRig(next), true);
+}
+
+int RackEngine::firstRig(int perf) const {
+  int k = 0;
+  while (k < 4 && m_perfLib.at((size_t)perf).slots[(size_t)k].rig.empty()) ++k;
+  return k;
 }
 
 void RackEngine::StepSlot(int dir) {
@@ -1177,12 +1869,38 @@ void RackEngine::updatePerformView() {
     v.number = m_perfIndex + 1;
     v.count = (int)lib.size();
     v.active = IsPerfPath(m_settings.rigPath) || IsPerfPath(m_pendingRig) ? m_perfSlot : -1;
+    v.on = p.slotOn;
     for (size_t k = 0; k < 5; ++k) {
       v.empty[k] = p.slots[k].rig.empty();
       v.slots[k] = p.slots[k].name;
+      const std::vector<uint8_t>* rig = changedRig((int)k);
+      if (rig && followsRig(p.slots[k].name, p.slots[k].rig)) {   // its name, as STORE will write it (putRigs)
+        v.slots[k] = InfoOf(*rig).name;
+        v.empty[k] = false;
+      }
     }
   }
   m_panel.SetPerform(v);
+  if (m_list == List::PerfTags) showList();
+}
+
+const std::vector<uint8_t>* RackEngine::changedRig(int slot) const {
+  const std::string path = slotPath(m_perfIndex, slot);
+  if (path == m_loadedPath && m_haveRig) return m_panel.Modified() ? &m_ownBytes : nullptr;
+  const auto it = m_unsaved.find(path);
+  return it != m_unsaved.end() && it->second.modified ? &it->second.bytes : nullptr;
+}
+
+// PERFORM's key "Slot Enabled": a slot that is off is not loaded by a pedal
+void RackEngine::toggleSlot(int slot) {
+  if (slot < 1 || slot > 4 || (size_t)m_perfIndex >= m_perfLib.size()) return;   // slot 1 is always on
+  const Performance& p = m_perfLib.at((size_t)m_perfIndex);
+  auto on = p.slotOn;
+  on[(size_t)slot] = !on[(size_t)slot];
+  bool any = false, rigs = false;
+  for (size_t k = 1; k < 5; ++k) { any |= on[k]; rigs |= !p.slots[k].rig.empty(); }
+  if (!any && rigs) notice("Slot Enabled", "one of the slots 2-5 stays on");   // all off reads as a file from before the switches (PerfBank::SlotsOn)
+  else if (!editPerf(m_perfIndex, [&](PerfBank::Perf& q) { PerfBank::SetSlotsOn(q, on); })) notice("not stored", m_error);
 }
 
 namespace {
@@ -1265,8 +1983,9 @@ bool RackEngine::SetRigFileTag(const std::string& path, int id, const std::strin
   if (m_haveRig && path == m_settings.rigPath) {
     KiprRig nr;
     std::string e2;
-    if (ParseKipr(out, nr, e2)) m_rig = nr;   // the model keeps pointing at m_rig
-    m_rigBytes = out;
+    m_ownBytes = out;
+    if (WriteKipr(m_rigBytes, {}, {{id, text}}, out, e2)) m_rigBytes = out;
+    if (ParseKipr(m_rigBytes, nr, e2)) m_rig = nr;   // the model keeps pointing at m_rig
     m_stringEdits.erase(id);
     m_panel.Refresh();
     m_redraw = true;
@@ -1311,6 +2030,10 @@ bool RackEngine::editPerf(int index, const std::function<void(PerfBank::Perf&)>&
   if (index < 0 || (size_t)index >= lib.size()) { m_error = "no such performance"; return false; }
   if (folder.empty()) { m_error = "no rig folder yet: load a rig first"; return false; }
   const int id = lib.at((size_t)index).bankId;
+  auto edit = [&](PerfBank::Perf& p) {
+    PerfBank::SetSlotsOn(p, PerfBank::SlotsOn(p));   // from now on the file says it too
+    change(p);
+  };
   std::string file = lib.at((size_t)index).source, dir = folder, stem = "Performance " + std::to_string(id), ext = ".kipf";
   if (id > 0) {
     char n[32];
@@ -1331,13 +2054,13 @@ bool RackEngine::editPerf(int index, const std::function<void(PerfBank::Perf&)>&
         now[13] = now[16] = ':';
         p.meta = PerfBank::SetMetaString(PerfBank::SetMetaString(p.meta, 16406, now), 16408, kOwner);
       }
-      change(p);
+      edit(p);
     }, m_error);
     if (!ok) return false;
   } else {
     PerfBank::Perf p;
     if (!PerfBank::ParseKipf(old, p)) { m_error = "cannot read " + file; return false; }
-    change(p);
+    edit(p);
     std::vector<uint8_t> out = PerfBank::KipfFile(p);
     std::copy_n(old.begin() + 8, 2, out.begin() + 8);     // the file's own format and division
     std::copy_n(old.begin() + 12, 2, out.begin() + 12);
@@ -1361,11 +2084,13 @@ bool RackEngine::SetRigString(int id, const std::string& text) {
   return true;
 }
 
-bool RackEngine::StoreRig(bool asNew, std::string* written) {
+bool RackEngine::StoreRig(bool asNew, std::string* written, const std::string& name) {
   if (!CanStore()) return false;
   std::vector<uint8_t> out;
   std::string err;
-  if (!WriteKipr(m_rigBytes, m_panel.Edits(), m_stringEdits, out, err, m_prof.blobs)) { m_error = "store: " + err; return false; }
+  auto strings = m_stringEdits;
+  if (!name.empty()) strings[1] = name;
+  if (!WriteKipr(m_rigBytes, m_panel.Edits(), strings, out, err, m_prof.blobs)) { m_error = "store: " + err; return false; }
   std::string dir, stem, ext;
   splitPath(m_settings.rigPath, dir, stem, ext);
   if (IsPreviewPath(m_settings.rigPath)) {   // not a file: a new rig in the rig browser's folder
@@ -1376,8 +2101,7 @@ bool RackEngine::StoreRig(bool asNew, std::string* written) {
   }
   std::string path = m_settings.rigPath;
   if (asNew) {
-    auto edited = m_stringEdits.find(1);   // a name Rig Manager gave the rig names the new file
-    path = uniquePath(dir, safeName(edited != m_stringEdits.end() ? edited->second : rigInfo(m_settings.rigPath).name), ext);
+    path = uniquePath(dir, safeName(name.empty() ? RigName() : name), ext);
   } else {
     // keep the previous version: <folder>/Trash/<file> <date time>
     makeDir(dir + "/Trash");
@@ -1387,13 +2111,13 @@ bool RackEngine::StoreRig(bool asNew, std::string* written) {
   if (!writeFile(path, out)) { m_error = "store: cannot write " + path; return false; }
   KiprRig r;
   if (ParseKipr(out, r, err)) m_rig = r;   // the model keeps pointing at m_rig
-  m_rigBytes = out;
+  m_rigBytes = m_ownBytes = out;
   m_stringEdits.clear();  // in the file now
   m_prof.blobs.clear();   // in the file now (the engine already plays them)
   m_rigInfo.erase(m_settings.rigPath);
   m_rigInfo.erase(path);
   m_panel.ClearEdits();
-  if (path != m_settings.rigPath) { m_settings.rigPath = path; m_pathChanged = true; }
+  if (path != m_settings.rigPath) setRigPath(path);
   if (written) *written = path;
   return true;
 }
@@ -1423,7 +2147,43 @@ int RackEngine::LoadedPerformance() const {   // found by its id / file: positio
 
 bool RackEngine::StoreSlot(std::string* what) {
   Performances();   // Rig Manager may have changed the order
-  return CanStoreSlot() && StoreRigToSlot(LoadedPerformance(), LoadedSlot(), what);
+  const int index = LoadedPerformance();
+  if (!CanStoreSlot() || index < 0) return false;
+  // the other slots changed since the performance was selected are stored with it (the device stores the performance)
+  std::vector<SlotRig> rigs;
+  std::string err;
+  for (int k = 0; k < 5; ++k) {
+    const auto it = m_unsaved.find(slotPath(index, k));
+    SlotRig r{k, {}, {}};
+    if (it == m_unsaved.end() || !WriteKipr(it->second.bytes, it->second.edits, it->second.strings, r.rig, err)) continue;
+    r.name = InfoOf(r.rig).name;
+    rigs.push_back(std::move(r));
+  }
+  if (!rigs.empty() && !putRigs(index, rigs)) return false;
+  for (const SlotRig& r : rigs) m_unsaved.erase(slotPath(index, r.slot));
+  return StoreRigToSlot(index, LoadedSlot(), what);
+}
+
+bool RackEngine::putRigs(int index, const std::vector<SlotRig>& rigs) {
+  for (const SlotRig& r : rigs) if (kiprTrack(r.rig).empty()) { m_error = "store: no rig track"; return false; }
+  return editPerf(index, [&](PerfBank::Perf& p) {
+    for (const SlotRig& r : rigs) {
+      std::vector<uint8_t>& s = p.slots[(size_t)r.slot];
+      if (!r.name.empty() && PerfBank::Unused(p)) p.meta = PerfBank::SetMetaString(p.meta, 16384, r.name);   // until it is given a name
+      const std::string label = PerfBank::MetaString(p.meta, 16385 + r.slot);
+      if (!r.name.empty() && followsRig(label, s.empty() ? s : PerformanceLibrary::WrapRigTrack(s.data(), s.size())))
+        p.meta = PerfBank::SetMetaString(p.meta, 16385 + r.slot, r.name);
+      if (uint8_t* on = PerfBank::MetaValues(p.meta, 16384, 5)) on[5 * r.slot + 4] = 1;
+      s = kiprTrack(r.rig);
+    }
+  });
+}
+
+// A slot's name follows its rig as long as it is the rig's name (manual 14.2 p. 328). An empty slot stands for the
+// firmware's initialized rig.
+bool RackEngine::followsRig(const std::string& label, std::vector<uint8_t> rig) const {
+  if (rig.empty()) readFile(m_settings.fwDir + "/F/init.kipr", rig);
+  return label.empty() || label == InfoOf(rig).name;
 }
 
 bool RackEngine::StoreRigToSlot(int index, int slot, std::string* what, const std::string& path) {
@@ -1436,25 +2196,13 @@ bool RackEngine::StoreRigToSlot(int index, int slot, std::string* what, const st
     if (!WriteKipr(m_rigBytes, m_panel.Edits(), m_stringEdits, out, err, m_prof.blobs)) { m_error = "store: " + err; return false; }
     name = RigName();
   } else if (readFile(path, out)) name = rigInfo(path).name;
-  const std::vector<uint8_t> track = kiprTrack(out);
-  if (track.empty()) { m_error = "store: no rig track"; return false; }
-  const bool ok = editPerf(index, [&](PerfBank::Perf& p) {
-    std::vector<uint8_t>& s = p.slots[(size_t)slot];
-    std::vector<uint8_t> was;   // the rig that was in it; an empty slot stands for the firmware's initialized rig
-    if (s.empty()) readFile(m_settings.fwDir + "/F/init.kipr", was);
-    else was = PerformanceLibrary::WrapRigTrack(s.data(), s.size());
-    if (!name.empty() && PerfBank::Unused(p)) p.meta = PerfBank::SetMetaString(p.meta, 16384, name);   // until it is given a name
-    const std::string label = PerfBank::MetaString(p.meta, 16385 + slot);
-    if (!name.empty() && (label.empty() || label == InfoOf(was).name)) p.meta = PerfBank::SetMetaString(p.meta, 16385 + slot, name);
-    if (uint8_t* on = PerfBank::MetaValues(p.meta, 16384, 5)) on[5 * slot + 4] = 1;
-    s = track;
-  });
-  if (!ok) return false;
+  if (!putRigs(index, {{slot, out, name}})) return false;
+  m_unsaved.erase(slotPath(index, slot));
   if (index == LoadedPerformance() && slot == LoadedSlot()) {
     if (loaded) {   // the edits are in the slot now
       KiprRig r;
       if (ParseKipr(out, r, err)) m_rig = r;   // the model keeps pointing at m_rig
-      m_rigBytes = out;
+      m_rigBytes = m_ownBytes = out;
       m_stringEdits.clear();
       m_prof.blobs.clear();
       m_panel.ClearEdits();
@@ -1485,13 +2233,19 @@ bool RackEngine::MoveSlot(int index, int from, int to, bool copy) {
   });
   if (!ok) return false;
   const int playing = index == LoadedPerformance() ? LoadedSlot() : -1;
+  if (copy) m_unsaved.erase(slotPath(index, to));
+  else {   // changes that are not stored yet move along
+    std::map<std::string, RigState> moved;
+    for (auto& kv : m_unsaved)
+      moved[kv.first == slotPath(index, from) ? slotPath(index, to) : kv.first == slotPath(index, to) ? slotPath(index, from) : kv.first] = std::move(kv.second);
+    m_unsaved.swap(moved);
+  }
   if (copy && playing == to) reloadSlot();
   else if (!copy && (playing == from || playing == to)) {   // the slot that plays goes on playing, from its new place
     m_perfSlot = playing == from ? to : from;
-    m_settings.rigPath = "perf:" + std::to_string(index) + "/" + std::to_string(m_perfSlot);
-    m_pathChanged = true;
-    if (Mode() == 3) updatePerformView();
+    setRigPath(slotPath(index, m_perfSlot));
   }
+  if (Mode() == 3) updatePerformView();
   return true;
 }
 
@@ -1512,6 +2266,7 @@ bool RackEngine::ClearSlot(int index, int slot) {
     p.meta = PerfBank::SetMetaString(p.meta, 16385 + slot, PerfBank::MetaString(init.meta, 16385 + slot));
     if (uint8_t* on = PerfBank::MetaValues(p.meta, 16384, 5)) on[5 * slot + 4] = slot == 0;
   });
+  if (ok) m_unsaved.erase(slotPath(index, slot));
   if (ok && index == LoadedPerformance() && slot == LoadedSlot()) reloadSlot();
   return ok;
 }
@@ -1519,6 +2274,7 @@ bool RackEngine::ClearSlot(int index, int slot) {
 bool RackEngine::InitPerformance(int index) {
   const PerfBank::Perf init = initPerf();
   const bool ok = editPerf(index, [&](PerfBank::Perf& p) { p.meta = init.meta; p.slots = init.slots; });
+  for (int k = 0; ok && k < 5; ++k) m_unsaved.erase(slotPath(index, k));
   if (ok && index == LoadedPerformance()) reloadSlot();
   return ok;
 }
@@ -1544,11 +2300,18 @@ int RackEngine::UnusedPerformance() {
 int RackEngine::DuplicatePerformance(int index) {
   const int to = UnusedPerformance();
   if (to < 0 || index < 0 || (size_t)index >= m_perfLib.size()) return -1;
-  const Performance from = m_perfLib.at((size_t)index);   // a copy: the edit reloads the library
-  return editPerf(to, [&](PerfBank::Perf& p) {
+  return putPerformance(to, Performance(m_perfLib.at((size_t)index))) ? to : -1;   // a copy: the edit reloads the library
+}
+
+bool RackEngine::putPerformance(int index, const Performance& from) {
+  const bool ok = editPerf(index, [&](PerfBank::Perf& p) {
     p.meta = from.meta;
     for (size_t k = 0; k < 5; ++k) p.slots[k] = kiprTrack(from.slots[k].rig);
-  }) ? to : -1;
+    PerfBank::SetSlotsOn(p, from.slotOn);
+  });
+  for (int k = 0; ok && k < 5; ++k) m_unsaved.erase(slotPath(index, k));
+  if (ok && index == LoadedPerformance()) reloadSlot();
+  return ok;
 }
 
 bool RackEngine::MovePerformance(int from, int to) {
@@ -1577,16 +2340,19 @@ bool RackEngine::SelectPerformanceProgram(int program, bool nearest) {
   int perf = at / 5, slot = at % 5;
   if (nearest && lib.size() > 0) {
     if (perf >= (int)lib.size()) perf = (int)lib.size() - 1;   // past the last performance: the last one
-    if (lib.at((size_t)perf).slots[(size_t)slot].rig.empty()) {   // an empty slot: the closest filled one
-      for (int d = 1; d < 5; ++d) {
-        if (slot - d >= 0 && !lib.at((size_t)perf).slots[(size_t)(slot - d)].rig.empty()) { slot -= d; break; }
-        if (slot + d < 5 && !lib.at((size_t)perf).slots[(size_t)(slot + d)].rig.empty()) { slot += d; break; }
-      }
-    }
   }
   if (perf >= (int)lib.size()) return false;
-  // nearest: a performance with no rig at all is still entered (its slot shows empty, init rig loads); the device does not
-  if (!nearest && lib.at((size_t)perf).slots[(size_t)slot].rig.empty()) return false;
+  const Performance& p = lib.at((size_t)perf);
+  auto usable = [&](int k) { return k >= 0 && k < 5 && !p.slots[(size_t)k].rig.empty() && p.slotOn[(size_t)k]; };
+  if (!usable(slot)) {   // an empty slot, or one that is switched off: the closest one that can be loaded
+    // nearest: a performance with no rig at all is still entered (its slot shows empty, init rig loads); the device does not
+    if (!nearest) return false;
+    for (int d = 1; d < 5; ++d) {
+      if (usable(slot - d)) { slot -= d; break; }
+      if (usable(slot + d)) { slot += d; break; }
+    }
+  }
+  m_dropChanges = true;   // a slot loaded from a foot controller is the stored one
   selectPerf(perf, slot, false);
   return true;
 }
@@ -1599,21 +2365,24 @@ void RackEngine::SelectPerformance(int index, int slot) {
 void RackEngine::PerformancesChanged() {
   const std::string folder = browseFolder();
   m_perfLib.load(m_settings.fwDir, folder);
+  if (!IsPerfPath(m_settings.rigPath)) m_unsaved.clear();   // their performance may be at another position now
   if (IsPerfPath(m_settings.rigPath) && m_loadedBankId > 0) {
     // find the loaded performance by its id: Rig Manager may have moved it (a new order)
     size_t at = m_perfLib.size();
     for (size_t i = 0; i < m_perfLib.size(); ++i)
       if (m_perfLib.at(i).bankId == m_loadedBankId) { at = i; break; }
     if (at < m_perfLib.size()) {
-      const std::string path = "perf:" + std::to_string(at) + "/" + std::to_string(m_perfSlot);
+      const std::string path = slotPath((int)at, m_perfSlot);
       if ((int)at != m_perfIndex) {   // same rig, new position: follow it without reloading
+        std::map<std::string, RigState> moved;
+        for (auto& kv : m_unsaved) moved[slotPath((int)at, kv.first.back() - '0')] = std::move(kv.second);
+        m_unsaved.swap(moved);
         m_perfIndex = (int)at;
-        m_settings.rigPath = path;
-        m_pathChanged = true;
+        setRigPath(path);
       }
       const auto& slotRig = m_perfLib.at(at).slots[(size_t)m_perfSlot].rig;
-      const bool unsaved = !m_panel.Edits().empty() || !m_stringEdits.empty() || !m_prof.blobs.empty();
-      if (!slotRig.empty() && kiprTrack(slotRig) != kiprTrack(m_rigBytes) && !unsaved) {
+      const bool unsaved = m_panel.Edited() || !m_stringEdits.empty() || !m_prof.blobs.empty();
+      if (!slotRig.empty() && kiprTrack(slotRig) != kiprTrack(m_ownBytes) && !unsaved) {
         SelectRig(path, false);
         m_forceReload = true;
       }
@@ -1670,6 +2439,93 @@ void RackEngine::notice(const std::string& title, const std::string& text) {
   m_panel.ShowDialog(title, text, {});
 }
 
+// STORE (manual 14.2 p. 39), with the device's questions. EXIT cancels.
+void RackEngine::showStore(Dlg d) {
+  using T = ArmDisplay::UiText;
+  const Module m = m_panel.OpenModule();
+  const std::string ask = "Please select an option:", title = m_panel.State().lcd.title, module = m_panel.State().lcd.slotName;
+  m_dlg = d;
+  if (d == Dlg::StoreWhat) {
+    m_panel.ShowDialog(title, "Please select what to store:", {(m == Module::Amp ? "Amplifier" : m == Module::Cab ? "Cabinet" : module) + " Preset",
+                                                               CanStoreSlot() ? "Entire Perf." : "Entire Rig", {}, {}});
+  } else if (d == Dlg::StorePreset) {
+    const auto p = m_preset.find(m);
+    const bool own = p != m_preset.end() && !p->second.file.empty() && fileExists(p->second.file);   // the firmware's cannot be replaced
+    m_panel.ShowDialog(own ? p->second.name : title, ask, {own ? m_fw.uiText(T::Replace) : std::string(), m_fw.uiText(T::StoreAs), own ? m_fw.uiText(T::Rename) : std::string(), {}});
+  } else if (d == Dlg::StoreRig) {   // a rig Rig Manager sent to play is no file: nothing to replace. "Perf Slot": the plug-in's own way into a performance
+    const bool file = !IsPreviewPath(m_settings.rigPath);
+    m_panel.ShowDialog(RigName(), file ? ask : "\"Store As\" to create a new Rig",
+                       {file ? m_fw.uiText(T::Replace) : std::string(), m_fw.uiText(T::StoreAs), file ? m_fw.uiText(T::Rename) : std::string(),
+                        Performances().size() ? "Perf Slot" : ""});
+  } else {
+    m_panel.ShowDialog(PerformanceName() + " / " + std::to_string(m_perfSlot + 1), "Store Performance", {m_fw.uiText(T::Replace), "Other Slot", {}, "Export Rig"});
+  }
+}
+
+void RackEngine::askName(Naming what, const std::string& name) {
+  m_naming = what;
+  m_typed = name;
+  m_typing = true;
+  showName();
+}
+
+void RackEngine::showName() {
+  using T = ArmDisplay::UiText;
+  const bool rename = m_naming == Naming::Rig || m_naming == Naming::Preset;
+  m_dlg = Dlg::Name;
+  m_panel.ShowDialog(m_typed, m_fw.uiText(rename ? T::Rename : T::StoreAs), {"Store", "Edit Name", {}, {}});
+}
+
+void RackEngine::finishName() {
+  using T = ArmDisplay::UiText;
+  const Module m = m_panel.OpenModule();
+  std::string path, dir, name, ext;
+  bool ok = false;
+  if (m_naming == Naming::Rig) { RenameRig(m_typed); return; }   // says itself how it went
+  if (m_naming == Naming::RigAs) ok = StoreRig(true, &path, m_typed);
+  else {
+    makeDir(browseFolder() + "/Presets");
+    makeDir(presetFolder(m));
+    path = uniquePath(presetFolder(m), safeName(m_typed), ".kipr");
+    splitPath(path, dir, name, ext);
+    if (m_naming == Naming::PresetAs) ok = storePreset(m, path);
+    else if ((ok = std::rename(m_preset[m].file.c_str(), path.c_str()) == 0)) { m_preset[m].file = path; m_preset[m].name = name; }
+  }
+  notice(ok ? m_fw.uiText(m_naming == Naming::Preset ? T::Rename : T::StoreAs) : "Store failed", ok ? m_typed : m_error);
+}
+
+// The open module as a preset of the user's: a rig file whose AMP / CABINET it is, or with the effect in slot A of the
+// firmware's initialized rig
+bool RackEngine::storePreset(Module m, const std::string& path) {
+  std::vector<uint8_t> init, out;
+  std::string dir, name, ext, err;
+  splitPath(path, dir, name, ext);
+  Part p;
+  bool ok;
+  if (kindOf(m) == ClipKind::Stomp) {
+    std::map<int, int> values;
+    takePart(m, p);
+    for (const auto& nv : partValues(Module::StompA, p)) values[nv.first] = nv.second;
+    ok = readFile(m_settings.fwDir + "/F/init.kipr", init) && WriteKipr(init, values, {{1, name}}, out, err);
+  } else {
+    auto strings = m_stringEdits;
+    strings[1] = name;
+    ok = WriteKipr(m_rigBytes, m_panel.Edits(), strings, out, err, m_prof.blobs);
+  }
+  if (!ok || !writeFile(path, out)) { m_error = "cannot write " + path; return false; }
+  m_preset[m] = {m_panel.Value(m_panel.StompTypeNrpn(), 0), name, path, {}};
+  return true;
+}
+
+bool RackEngine::exportRig(std::string& path) {
+  std::vector<uint8_t> out;
+  std::string err;
+  path = uniquePath(browseFolder(), safeName(RigName()), ".kipr");
+  if (WriteKipr(m_rigBytes, m_panel.Edits(), m_stringEdits, out, err, m_prof.blobs) && writeFile(path, out)) return true;
+  m_error = "cannot write " + path;
+  return false;
+}
+
 // The performance / slot the STORE dialog's "Perf Slot" writes to: Slot - / Slot + pick the slot, RIG up / down the
 // performance, Store writes (the slot takes the rig's name).
 void RackEngine::showPickSlot() {
@@ -1699,21 +2555,43 @@ void RackEngine::handleDialog(RackButton b) {
   m_panel.CloseDialog();
   std::string path;
   auto fileName = [](const std::string& p) { const size_t s = p.find_last_of("\\/"); return s == std::string::npos ? p : p.substr(s + 1); };
-  if (d == Dlg::ConfirmDelete && b == B::Soft3) {
-    if (DeleteRig(&path)) notice(m_fw.uiText(T::Deleted), fileName(m_settings.rigPath));
-  } else if (d == Dlg::StoreChoice && (b == B::Soft2 || (b == B::Soft1 && !IsPreviewPath(m_settings.rigPath)))) {
-    if (StoreRig(b == B::Soft2, &path)) notice(b == B::Soft2 ? m_fw.uiText(T::StoreNewRig) : m_fw.uiText(T::Replace), fileName(path));
-    else notice("Store failed", m_error.empty() ? std::string("the rig was not written") : m_error);   // was silent: the rig just did not save
-  } else if (d == Dlg::StoreChoice && b == B::Soft3) {
-    const int n = (int)Performances().size();
-    m_pickPerf = std::max(0, std::min(m_perfIndex, n - 1));
-    m_pickSlot = std::max(0, std::min(m_perfSlot, 4));
-    showPickSlot();
+  const Module open = m_panel.OpenModule();
+  if (d == Dlg::StoreWhat && b == B::Soft1) { showStore(Dlg::StorePreset); return; }
+  if (d == Dlg::StoreWhat && b == B::Soft2) { showStore(CanStore() ? Dlg::StoreRig : Dlg::StoreSlot); return; }
+  if (d == Dlg::Name && b == B::Soft1) finishName();
+  else if (d == Dlg::Name && b == B::Soft2) { askName(m_naming, m_typed); return; }
+  else if ((d == Dlg::StorePreset || d == Dlg::StoreRig) && (b == B::Soft2 || b == B::Soft3)) {
+    const bool rig = d == Dlg::StoreRig, as = b == B::Soft2;
+    const auto p = m_preset.find(open);
+    askName(rig ? (as ? Naming::RigAs : Naming::Rig) : as ? Naming::PresetAs : Naming::Preset,
+            rig ? RigName() : p != m_preset.end() ? p->second.name : open == Module::Amp || open == Module::Cab ? m_rig.strings[open == Module::Amp ? 16 : 32] : m_panel.State().lcd.title);
     return;
+  } else if (d == Dlg::StorePreset && b == B::Soft1) {
+    const Preset p = m_preset[open];
+    if (DeleteRig(&path, p.file) && storePreset(open, p.file)) notice(m_fw.uiText(T::Replace), p.name);   // the one before goes to Trash
+    else notice("Store failed", m_error);
+  } else if (d == Dlg::StoreSlot && b == B::Soft4) {
+    if (exportRig(path)) notice("Export Rig", fileName(path));
+    else notice("Store failed", m_error);
+  } else if (d == Dlg::ConfirmDelete) {
+    m_listAt = std::chrono::steady_clock::now();
+    if (b == B::Soft1) {
+      const int at = m_cursor;
+      bool ok = true;
+      for (const std::string& f : m_deletePath.empty() ? m_rigs : std::vector<std::string>{m_deletePath}) ok &= DeleteRig(&path, f);
+      if (ok) notice(m_fw.uiText(T::Deleted), m_deletePath.empty() ? "Snapshots" : fileName(m_deletePath));
+      else notice("Delete", m_error);
+      openList(m_list);
+      m_cursor = std::max(0, std::min(at, listSize() - 1));
+      showList();
+    }
+  } else if (d == Dlg::StoreRig && b == B::Soft1) {
+    if (StoreRig(false, &path)) notice(m_fw.uiText(T::Replace), fileName(path));
+    else notice("Store failed", m_error.empty() ? std::string("the rig was not written") : m_error);   // was silent: the rig just did not save
   } else if (d == Dlg::PickSlot && b == B::Soft3) {
     if (StoreRigToSlot(m_pickPerf, m_pickSlot, &path)) notice("Perf Slot", path);
     else notice("Store failed", m_error.empty() ? std::string("the slot was not written") : m_error);
-  } else if (d == Dlg::StoreSlot && b == B::Soft2) {
+  } else if ((d == Dlg::StoreSlot && b == B::Soft2) || (d == Dlg::StoreRig && b == B::Soft4)) {
     const int n = (int)Performances().size();
     m_pickPerf = std::max(0, std::min(m_perfIndex, n - 1));
     m_pickSlot = std::max(0, std::min(m_perfSlot, 4));
@@ -1776,6 +2654,7 @@ bool RackEngine::KnobValue(RackKnob k, double& v) const {
 
 namespace {
 const char* const kCcModuleName[9] = {"", "Stomp A", "Stomp B", "Stomp C", "Stomp D", "Stomp X", "Stomp MOD", "Delay", "Reverb"};
+const char* const kRoman[4] = {"I", "II", "III", "IIII"};   // the effect buttons
 std::string ccStomp(int slot, const char* param) { return "Effects/StompEffects/Stomp " + std::to_string(slot) + "/" + param; }
 bool ccIsDelay(int type) { return type >= 145 && type <= 166; }    // Appendix B: Legacy Delay .. Quad Harmonic
 bool ccIsReverb(int type) { return type >= 177 && type <= 193; }   // Legacy Reverb .. Spring Reverb
@@ -1811,6 +2690,10 @@ void RackEngine::syncLinksToModel() {
     const int n = linkNrpn(i);
     if (n >= 0) m_panel.Receive(n, m_link[i], false);   // shown, not an edit of the rig
   }
+  for (const auto& kv : m_own) m_panel.Receive(kv.first, kv.second, false);
+  for (int cc : {1, 4, 7}) m_panel.Receive(kPedalKnob + cc, Pedal(cc) >= 0 ? Pedal(cc) : cc == 7 ? 16383 : 0, false);   // not moved yet: the volume is up
+  m_panel.Receive(kPedalKnob + 11, m_morphPos, false);
+  m_panel.Receive(kPrgKnob, m_program, false);
 }
 
 void RackEngine::SetPedalLinks(const std::string& links) {
@@ -1827,6 +2710,18 @@ std::string RackEngine::PedalLinks() const {
 }
 
 bool RackEngine::linkWrite(int n, int v) {
+  if (n > kPedalKnob) {
+    m_panel.ForgetEdit(n);
+    if (n == kPrgKnob) m_program = v;
+    else movePedal(n - kPedalKnob, v);
+    return true;
+  }
+  const auto own = m_own.find(n);
+  if (own != m_own.end()) {
+    own->second = v;
+    m_panel.ForgetEdit(n);
+    return true;
+  }
   int i = 0;
   while (i < 4 && linkNrpn(i) != n) ++i;
   if (i == 4 || n < 0) return false;
@@ -1870,9 +2765,17 @@ void RackEngine::looperKey(int index, bool press) {
   pushUnsent();
 }
 
+void RackEngine::movePedal(int cc, int v) {
+  if (cc == 11) { SetMorphPosition(v); return; }
+  sendPedal(cc, v);
+  if (cc == 1 && m_link[kLinkWahToPitch]) sendPedal(4, v);
+  if (cc == 1 && wahToVolumeRouting()) sendPedal(7, v);
+}
+
 void RackEngine::sendPedal(int id, int v) {
   const int i = id == 1 ? 0 : id == 4 ? 1 : 2;
   m_pedal[i] = std::max(0, std::min(16383, v));
+  m_panel.Receive(kPedalKnob + id, m_pedal[i], false);
   queueDsp(id, m_pedal[i]);
   pushUnsent();
 }
@@ -1902,6 +2805,7 @@ void RackEngine::sendMorph() {
 
 void RackEngine::setMorph(int pos) {
   m_morphPos = std::max(0, std::min(16383, pos));
+  m_panel.Receive(kPedalKnob + 11, m_morphPos, false);
   sendMorph();
   if (m_link[kLinkMorphToWah]) sendPedal(1, m_morphPos);     // MorphToWah
   if (m_link[kLinkMorphToPitch]) sendPedal(4, m_morphPos);   // MorphToPitch
@@ -1915,10 +2819,10 @@ bool RackEngine::EditMorphTarget(int n, double d01) {
   int own = 0;
   if (!m_panel.CanMorph(n) || !m_rig.value(n, own)) return false;
   const ParamFormat* steps = m_panel.SemitoneFormat(n);
-  const int lo = m_fw.paramFormat(m_fw.pathFor(n))->min, hi = steps ? steps->max : 16383;
-  m_morphAcc += d01 * (double)(steps ? hi - lo : 16383);
-  const int d = (int)m_morphAcc;
-  m_morphAcc -= d;
+  const int lo = m_fw.paramFormat(m_fw.pathFor(n))->min, hi = steps ? steps->max : 16383, step = steps ? 1 << steps->shift : 1;
+  m_morphAcc += d01 * (double)(steps ? hi - lo : 16383) / step;
+  const int d = (int)m_morphAcc * step;
+  m_morphAcc -= (int)m_morphAcc;
   if (!d) return true;
   own = m_panel.Value(n);
   const int was = m_panel.Value(kMorphId + n, -1), v = std::max(lo, std::min(hi, (was < 0 ? own : was) + d));
@@ -1942,18 +2846,7 @@ bool RackEngine::HandleMidiCC(int cc, int v) {
   v = std::max(0, std::min(127, v));
   switch (cc) {
     case 32: m_midiBank = std::max(1, std::min(5, v)); return false;   // Bank Select LSB (the MSB, CC 0, stays 1: ignored)
-    case 1: {   // wah pedal: the wah, and what the links add
-      const int p = Midi7To14(v);
-      sendPedal(1, p);
-      if (m_link[kLinkWahToPitch]) sendPedal(4, p);
-      if (wahToVolumeRouting()) sendPedal(7, p);
-      return true;
-    }
-    case 4: case 7: sendPedal(cc, Midi7To14(v)); return true;   // pitch / volume pedal
-    case 11:   // morph pedal: the position directly
-      m_morphRamp.on = false;
-      setMorph(Midi7To14(v));
-      return true;
+    case 1: case 4: case 7: case 11: movePedal(cc, Midi7To14(v)); return true;   // the wah, pitch, volume and morph pedals
     // Looper Start / Stop (the doc: 1 when the button is hit, 0 at release): the Remote's first two looper keys,
     // Record / Play / Overdub and Stop (NRPN 125/88, 125/89)
     case 81: case 82: looperKey(cc - 81, v != 0); return true;
@@ -2050,8 +2943,9 @@ bool RackEngine::HandleMidiCC(int cc, int v) {
         return true;
       }
       const int k = cc - 50;
+      const bool morphs = m_panel.Value(nrpn("System/RigKeyMorphBehaviour"), 1) != 0;   // "Rig Button Morph"; off: loaded again, as stored
       if (Mode() == 3) {
-        if ((m_ccPerfPreselect < 0 || m_ccPerfPreselect == m_perfIndex) && k == m_perfSlot) {
+        if ((m_ccPerfPreselect < 0 || m_ccPerfPreselect == m_perfIndex) && k == m_perfSlot && morphs) {
           m_ccPerfPreselect = -1;
           m_ccSlotMorphHeld = true;
           morphButton(true);
@@ -2059,6 +2953,9 @@ bool RackEngine::HandleMidiCC(int cc, int v) {
         }
         const int perf = m_ccPerfPreselect >= 0 ? m_ccPerfPreselect : m_perfIndex;
         m_ccPerfPreselect = -1;
+        if ((size_t)perf < Performances().size() && !m_perfLib.at((size_t)perf).slotOn[(size_t)k]) return true;   // switched off
+        m_dropChanges = true;   // a slot loaded from a foot controller is the stored one (manual 14.2 p. 329)
+        m_forceReload |= perf == m_perfIndex && k == m_perfSlot;
         SelectPerformance(perf, k);
         return true;
       }
@@ -2069,9 +2966,12 @@ bool RackEngine::HandleMidiCC(int cc, int v) {
       if (cur >= (int)list.size()) cur = 0;
       const int to = (cur / 5) * 5 + k;
       if (to == cur && list[(size_t)cur] == m_settings.rigPath) {
-        m_ccSlotMorphHeld = true;
-        morphButton(true);
-        return true;
+        if (morphs) {
+          m_ccSlotMorphHeld = true;
+          morphButton(true);
+          return true;
+        }
+        m_forceReload = true;
       }
       if (to < (int)list.size()) {
         SelectRig(list[(size_t)to]);
@@ -2109,7 +3009,16 @@ void RackEngine::HandleMidiNrpn(int n, int v) {
   else m_panel.SetGlobal(n, v);
 }
 
+// MASTER VOLUME counts 0..10 on the device, without dB (manual 14.2 p. 35)
+std::string RackEngine::knobText(RackKnob k, int value) const {
+  if (k != RackKnob::MasterVolume) return FormatValue(knobPath(k), value);
+  char t[16];
+  std::snprintf(t, sizeof t, "%.1f", value / 1638.3);
+  return t;
+}
+
 bool RackEngine::ResetKnob(RackKnob k) {
+  if (Mode() == 0) return true;   // the device is off; true = dealt with, also GAIN and VOLUME
   int n = -1;
   std::string path, label;
   if (const char* p = knobPath(k)) {
@@ -2135,23 +3044,27 @@ bool RackEngine::ResetKnob(RackKnob k) {
   constexpr int kFirstGlobal = 16256;   // rig units below (an edit), device settings from here
   if (n < kFirstGlobal) m_panel.SetValue(n, target);
   else m_panel.SetGlobal(n, target);
-  ShowKnobValue(label.empty() ? path : label, FormatValue(path.c_str(), target));
+  ShowKnobValue(label.empty() ? path : label, knobPath(k) ? knobText(k, target) : FormatValue(path.c_str(), target));
   return true;
 }
 
 bool RackEngine::HandleKnob(RackKnob k, double delta) {
+  if (Mode() == 0) return true;
   if (const char* p = knobPath(k)) {
-    const int n = nrpn(p);
-    if (n >= 0) {
-      m_panel.SetValue(n, m_panel.Value(n) + (int)std::lround(delta * 16383.0));
-      ShowKnobValue(knobLabel(k), FormatValue(p, m_panel.Value(n)));
-    }
+    const int n = nrpn(p), d = (int)std::lround(delta * 16383.0);
+    if (n < 0) return true;
+    if (k != RackKnob::MasterVolume) m_panel.SetValue(n, m_panel.Value(n) + d);
+    else
+      for (int i = 0; i < 5; ++i)   // every linked output (manual 14.2 p. 131)
+        if (m_own[kOutLink + i]) m_panel.SetGlobal(n + i, m_panel.Value(n + i, 8192) + d);
+    ShowKnobValue(knobLabel(k), k == RackKnob::MasterVolume && !m_own[kOutLink] ? "Main Out is not linked" : knobText(k, m_panel.Value(n)));
     return true;
   }
   switch (k) {
     case RackKnob::Soft1: case RackKnob::Soft2: case RackKnob::Soft3: case RackKnob::Soft4: {
       const int i = (int)k - (int)RackKnob::Soft1;
-      if (m_fxPage >= 0 && Mode() == 2) {   // effect-button assignment: soft knob n steps target n through the list
+      closeList();   // it covers what they turn
+      if (m_fxPage >= 0) {   // effect-button assignment: soft knob n steps target n through the list
         const auto& list = m_fw.matrixTargets();
         constexpr double kStep = 0.025;   // ~a full knob sweep over the 41 targets
         m_fxKnobAcc[i] += delta;
@@ -2179,6 +3092,7 @@ bool RackEngine::HandleKnob(RackKnob k, double delta) {
         const LcdState& L0 = m_panel.State().lcd;
         if (!(m_panel.PopupOpen() && L0.popupLabel == L0.knobLabel[(size_t)i])) m_touchOrig = L0.knobValue[(size_t)i];
       }
+      if (m_panel.SoftKnobNrpn(i) == nrpn("Patch/Tempo") && !HostTempoActive()) enableRigTempo();   // like TAP (manual 14.2 p. 82)
       m_panel.TurnSoftKnob(i, delta);
       // An edit page shows each soft knob's value under its name; the rig page shows only the names
       // (Bass / Middle / Treble / Presence), so there the value pops up like the front knobs'.
@@ -2190,15 +3104,8 @@ bool RackEngine::HandleKnob(RackKnob k, double delta) {
       }
       return true;
     }
-    case RackKnob::Browse:
-      if (Mode() == 3) StepPerformance(delta > 0 ? 1 : -1);
-      else {
-        StepRig(delta > 0 ? 1 : -1);
-        if (!m_pendingRig.empty() && !IsPerfPath(m_pendingRig)) ShowKnobValue("Rig", rigInfo(m_pendingRig).name);
-      }
-      return true;
-    case RackKnob::Type:   // effect type of the open stomp slot, one detent per call
-      if (const auto* types = m_fw.listEntries("ClassicTypes")) m_panel.StepType(delta > 0 ? 1 : -1, *types);
+    case RackKnob::Browse: case RackKnob::Type:   // one detent per call
+      turnList(k == RackKnob::Type, delta > 0 ? 1 : -1);
       return true;
     default: return false;
   }
@@ -2221,68 +3128,49 @@ void RackEngine::HandleButton(RackButton b) {
     if (answer) return;
   }
   if (fxPageButton(b)) return;   // the effect-button assignment page takes its keys
+  if (listButton(b)) return;
   const bool home = m_panel.State().lcd.home;
-  if (m_prof.phase != ProfPhase::Off && (b == B::Soft1 || b == B::Soft2 || b == B::Soft3 || b == B::Soft4)) {
-    profilingButton((int)b - (int)B::Soft1);
-    return;
+  if (m_prof.phase != ProfPhase::Off) {
+    // ON/OFF while listening to the profile: the reference amp is muted; any other key brings it back (manual 14.2 p. 381)
+    muteReference(b == B::OnOff && !m_prof.muted && m_panel.Value(16065, 0) == 0);
+    if (b == B::Soft1 || b == B::Soft2 || b == B::Soft3 || b == B::Soft4) {
+      profilingButton((int)b - (int)B::Soft1);
+      return;
+    }
   }
   switch (b) {
-    case B::Input: m_panel.PressModule(M::Input); break;
-    case B::StompA: m_panel.PressModule(M::StompA); break;
-    case B::StompB: m_panel.PressModule(M::StompB); break;
-    case B::StompC: m_panel.PressModule(M::StompC); break;
-    case B::StompD: m_panel.PressModule(M::StompD); break;
-    case B::Amp: m_panel.PressModule(M::Amp); break;
-    case B::Eq: m_panel.PressModule(M::Eq); break;
-    case B::Cab: m_panel.PressModule(M::Cab); break;
-    case B::X: m_panel.PressModule(M::X); break;
-    case B::Mod: m_panel.PressModule(M::Mod); break;
-    case B::Delay: m_panel.PressModule(M::Delay); break;
-    case B::Reverb: m_panel.PressModule(M::Reverb); break;
-    case B::Output: m_panel.PressModule(M::Output); break;
-    case B::Rig: m_panel.PressModule(M::Rig); break;
-    case B::System: m_panel.PressModule(M::System); break;
-    case B::Quick: m_panel.PressModule(M::Quick); break;
+    case B::Quick: quickKey(); break;
     case B::Soft1: case B::Soft2: case B::Soft3: case B::Soft4:
-      // tuner screen: 1 Mute Signal, 2 display style, 4 Tuner@Volume 0 (3 has no function)
+      // tuner screen: 1 Mute Signal, 2 display style, 3 sharps or flats, 4 Tuner@Volume 0
       if (Mode() == 1) {
         const int i = (int)b - (int)B::Soft1;
         if (i == 1) m_panel.ToggleTunerStyle();
-        else if (i != 2) m_panel.PressSoftButton(i);
+        else if (i == 2) m_panel.ToggleTunerSharps();
+        else m_panel.PressSoftButton(i);
+      } else if (home && Mode() == 3) {
+        if (m_panel.State().lcd.softButton[(size_t)((int)b - (int)B::Soft1)].empty()) break;
+        if (b == B::Soft4) toggleSlot(m_perfSlot);
+        else openList(b == B::Soft1 ? List::PerfTags : List::Arrange);
       }
       // rig page: soft buttons 1 / 2 are the browser's filter and sort order
-      else if (home && b == B::Soft1) CycleRigFilter();
-      else if (home && b == B::Soft2) CycleRigSort();
-      else if (home && b == B::Soft3 && CanStore()) {
-        m_dlg = Dlg::ConfirmDelete;
-        m_panel.ShowDialog(m_fw.uiText(T::DeleteItemQ), rigInfo(m_settings.rigPath).name, {"", "", m_fw.uiText(T::Yes), m_fw.uiText(T::No)});
-      } else if (home && b == B::Soft4 && CanStore()) {
+      else if (home && b == B::Soft1) openList(List::Views);
+      else if (home && b == B::Soft2) openList(List::Sorting);
+      else if (home && b == B::Soft4 && CanStore()) {
         std::string path;
         if (StoreSnapshot(&path)) notice(m_fw.uiText(T::SnapshotTaken), path.substr(path.find_last_of("\\/") + 1));
-      } else m_panel.PressSoftButton((int)b - (int)B::Soft1);
+      } else if (const std::string a = m_panel.SoftAction((int)b - (int)B::Soft1); !a.empty()) softAction(a);
+      else m_panel.PressSoftButton((int)b - (int)B::Soft1);
       break;
-    case B::Store:
-      if (CanStore()) {
-        m_dlg = Dlg::StoreChoice;
-        // a Rig Manager preview is no file: nothing to replace
-        // third button: this rig into the performance slot selected in PERFORM mode (any bank performance)
-        const auto& plib = Performances();
-        const bool toSlot = m_perfIndex >= 0 && (size_t)m_perfIndex < plib.size();
-        m_panel.ShowDialog(m_fw.uiText(T::StoreAs), rigInfo(m_settings.rigPath).name,
-                           {IsPreviewPath(m_settings.rigPath) ? std::string() : m_fw.uiText(T::Replace), m_fw.uiText(T::StoreNewRig),
-                            toSlot ? std::string("Perf Slot") : std::string(), m_fw.uiText(T::Cancel)});
-      } else if (CanStoreSlot()) {   // performance mode: the slot, in its performance
-        m_dlg = Dlg::StoreSlot;
-        const auto& lib = Performances();
-        std::string title = (size_t)m_perfIndex < lib.size() ? lib.at((size_t)m_perfIndex).name : std::string();
-        title += " / " + std::to_string(m_perfSlot + 1);
-        // Other Slot: the same rig into another slot / performance (also an empty one: PERFORM mode skips those)
-        m_panel.ShowDialog(m_fw.uiText(T::StoreAs), title, {m_fw.uiText(T::Replace), "Other Slot", "", m_fw.uiText(T::Cancel)});
-      }
+    case B::Store: {
+      if (m_panel.SoftAction(0) == "Fx1" && fxUnused()) { autoAssign(); break; }   // the Effect Buttons page (manual 14.2 p. 336)
+      const M m = m_panel.OpenModule();
+      const bool effect = kindOf(m) == ClipKind::Stomp && m_panel.Value(m_panel.StompTypeNrpn(), 0) != 0;
+      if (!CanStore() && !CanStoreSlot()) break;
+      showStore((effect || m == M::Amp || m == M::Cab) && !browseFolder().empty() ? Dlg::StoreWhat : CanStore() ? Dlg::StoreRig : Dlg::StoreSlot);
       break;
+    }
     case B::Copy: Copy(); break;
     case B::Paste: Paste(); break;
-    case B::Lock: ToggleLock(); break;
     // section keys: the whole section in / out of the signal path
     // section keys: the "Mute" parameters are 1 while the section plays (see PanelModel::Rebuild)
     case B::Stomps: case B::Stack: case B::Effects: {
@@ -2295,6 +3183,15 @@ void RackEngine::HandleButton(RackButton b) {
     }
     case B::Undo: case B::Redo: {   // what was undone / redone, with its value now
       const int n = b == B::Undo ? m_panel.UndoNrpn() : m_panel.RedoNrpn();
+      if (canUndoRig(b == B::Undo)) {   // a pasted rig / amp / cabinet: back to the rig as it was, and forth
+        RigState now = rigState(), back = *m_undoRig;
+        back.modified = true;
+        replaceRig(std::move(back));
+        *m_undoRig = std::move(now);
+        m_rigUndone = b == B::Undo;
+        m_noteAfter = b == B::Undo ? "Undo" : "Redo";
+        break;
+      }
       if (n < 0) break;
       if (b == B::Undo) m_panel.Undo(); else m_panel.Redo();
       const bool morph = n >= kMorphId;
@@ -2309,13 +3206,16 @@ void RackEngine::HandleButton(RackButton b) {
       m_panel.PressOnOff();
       if (m_panel.CanToggleOnOff()) ShowKnobValue(m_panel.State().lcd.title, m_panel.OpenModuleOn() ? "On" : "Off");
       break;
-    case B::PageLeft: m_panel.PressPage(-1); break;
-    case B::PageRight: m_panel.PressPage(+1); break;
-    // performance mode: up / down = performance, left / right = slot; browser: rigs (5 at a time up/down)
+    case B::PageLeft: case B::PageRight: {   // on PERFORM's home page the slots (manual 14.2 p. 327)
+      const int dir = b == B::PageLeft ? -1 : 1;
+      if (home && Mode() == 3) StepSlot(dir); else m_panel.PressPage(dir);
+      break;
+    }
+    // performance mode: up / down = performance, left / right = slot; browser: rigs, up / down = the next group of them
     case B::RigLeft: if (Mode() == 3) StepSlot(-1); else StepRig(-1); break;
     case B::RigRight: if (Mode() == 3) StepSlot(+1); else StepRig(+1); break;
-    case B::RigUp: if (Mode() == 3) StepPerformance(+1); else StepRig(-5); break;
-    case B::RigDown: if (Mode() == 3) StepPerformance(-1); else StepRig(+5); break;
+    case B::RigUp: if (Mode() == 3) StepPerformance(+1); else StepRigGroup(-1); break;
+    case B::RigDown: if (Mode() == 3) StepPerformance(-1); else StepRigGroup(+1); break;
     case B::Tap:   // the tempo shows while tapping (the DSP's answer replaces it when it comes, onDspValue)
       if (HostTempoActive() || m_softTap.load(std::memory_order_relaxed)) tap();
       else {
@@ -2325,8 +3225,241 @@ void RackEngine::HandleButton(RackButton b) {
       }
       ShowKnobValue(HostTempoActive() ? "Tempo (host)" : "Tempo", FormatValue("Patch/Tempo", m_panel.Value(nrpn("Patch/Tempo"), 120 * 64)));
       break;
-    default: break;
+    default:
+      if (ModuleOfButton(b) != M::Count) m_panel.PressModule(ModuleOfButton(b));
   }
+}
+
+// ---- the keys as they go down and up ----------------------------------------------------------------
+
+namespace {
+const char* moduleName(Module m) {   // of the modules that have a key to switch or lock them
+  if (m == Module::Input) return "Input";
+  if (m == Module::Amp) return "Amplifier";
+  if (m == Module::Cab) return "Cabinet";
+  return kCcModuleName[m <= Module::StompD ? (int)m - (int)Module::StompA + 1 : (int)m - (int)Module::X + 5];
+}
+}  // namespace
+
+// TUNER and PROFILER have a screen of their own: the keys that only open a page, or work on the open one, do nothing there
+bool RackEngine::deadKey(RackButton b) const {
+  using B = RackButton;
+  if (Mode() == 2 || Mode() == 3) return false;
+  switch (b) {
+    case B::Input: case B::Eq: case B::Output: case B::Rig: case B::System: case B::Quick: case B::Lock: case B::Copy: case B::Paste:
+    case B::PageLeft: case B::PageRight: return true;
+    default: return Mode() == 0;   // switched off
+  }
+}
+
+void RackEngine::KeyDown(RackButton b) {
+  using B = RackButton;
+  KeyUp();
+  if (m_clearMorph && b != B::Soft1) {   // "Clear Module" on RIG's Morph page: of this one
+    m_clearMorph = false;
+    m_panel.Refresh();
+    if (!lockModules(b).empty()) { clearMorph(lockModules(b)); return; }
+  }
+  if (b != B::Tap && m_panel.PopupOpen()) m_panel.HidePopup();   // what the last knob or key showed
+  if (deadKey(b) || lockKey(b)) return;
+  m_key = b;
+  m_keyAt = std::chrono::steady_clock::now();
+  const ClipKind kind = kindOf(ModuleOfButton(b));
+  m_keyWaits = m_fxPage < 0 && (kind == ClipKind::Stomp || kind == ClipKind::Amp || kind == ClipKind::Cab ||
+                                (b == B::Rig && Mode() == 2 && m_panel.State().lcd.home));
+  if (!m_keyWaits) HandleButton(b);
+  else if (m_dlg != Dlg::None) handleDialog(b);   // a dialog closes with any key
+  if (b == B::Tap) {
+    m_tapRelease = false;   // it is still down: the DSP's beat scanner
+    m_keyWaits = m_softTap.load(std::memory_order_relaxed) && !HostTempoActive();
+  }
+}
+
+// Down long enough for what the key does when it is held
+void RackEngine::keyHeld() {
+  using B = RackButton;
+  if (!m_keyWaits || std::chrono::steady_clock::now() - m_keyAt < std::chrono::milliseconds(m_key == B::Rig ? 2000 : m_key == B::Tap ? 1000 : 500)) return;
+  m_keyWaits = false;
+  if (m_key == B::Tap) dspTap(true);
+  else if (m_key == B::Rig) toggleFavorite();
+  else if (!deadKey(B::Input) && m_panel.OpenModule() != ModuleOfButton(m_key)) HandleButton(m_key);
+  m_redraw = true;
+}
+
+void RackEngine::KeyUp() {
+  using B = RackButton;
+  keyHeld();
+  const B b = m_key;
+  const bool waits = m_keyWaits;
+  m_key = B::Count;
+  m_keyWaits = false;
+  if (b == B::Tap) m_tapRelease = true;
+  if (m_morphHeld) { m_morphHeld = false; morphButton(false); }
+  if (!waits || b == B::Tap) return;
+  const Module m = ModuleOfButton(b);
+  if (b != B::Rig && m_panel.ToggleModule(m)) {
+    m_listUndo = false;   // what an open window tries next is a step of UNDO of its own
+    ShowKnobValue(moduleName(m), m_panel.ModuleOn(m) ? "On" : "Off");
+  } else if (!deadKey(B::Input)) HandleButton(b);   // RIG; an empty slot has nothing to switch: its page, to choose an effect
+}
+
+std::vector<Module> RackEngine::lockModules(RackButton b) {
+  using M = Module;
+  const M m = b == RackButton::Eq ? M::Amp : ModuleOfButton(b);
+  if (b == RackButton::Stomps) return {M::StompA, M::StompB, M::StompC, M::StompD};
+  if (b == RackButton::Stack) return {M::Amp, M::Cab};
+  if (b == RackButton::Effects) return {M::X, M::Mod, M::Delay, M::Reverb};
+  return kindOf(m) == ClipKind::None ? std::vector<M>() : std::vector<M>{m};
+}
+
+void RackEngine::setLockMode(bool on) {
+  if (on == m_lockMode) return;
+  m_lockMode = on;
+  m_panel.SetLockView(on);
+  if (on) ShowKnobValue("Lock", "press a module's key");
+  else m_panel.HidePopup();
+}
+
+// LOCK (manual 14.2 p. 38). There it is held down with the keys of the modules, and shows what is locked; a mouse has one
+// finger, so here it stays on until LOCK or EXIT is pressed, or a key that locks nothing. True: the key is done.
+bool RackEngine::lockKey(RackButton b) {
+  using B = RackButton;
+  if (!m_lockMode && (b != B::Lock || !m_haveRig)) return false;
+  if (m_dlg != Dlg::None) handleDialog(B::Exit);
+  closeList();
+  const auto modules = lockModules(b);
+  if (!m_lockMode || b == B::Lock || b == B::Exit) setLockMode(!m_lockMode);
+  else if (b == B::Output) ShowKnobValue("Output", "the same for every rig");
+  else if (modules.empty()) { setLockMode(false); return false; }
+  else {
+    const bool lock = !allLocked(modules);
+    for (Module m : modules) if (IsLocked(m) != lock) ToggleLock(m);
+    if (m_dlg == Dlg::None)
+      ShowKnobValue(b == B::Stomps ? "Stomps" : b == B::Stack ? "Stack" : b == B::Effects ? "Effects" : moduleName(modules[0]), lock ? "Locked" : "Unlocked");
+  }
+  return true;
+}
+
+void RackEngine::toggleFavorite() {
+  const bool on = !isFavorite();
+  const std::string& path = m_settings.rigPath;
+  m_error = "not possible for this rig";
+  if (!(IsFilePath(path) ? SetRigFileTag(path, 5, on ? kOwner : "", m_error) : SetRigString(5, on ? kOwner : ""))) notice("Favorite", m_error);
+  else ShowKnobValue("Favorite", on ? "Yes" : "No");
+}
+
+PanelModel::KeyLook RackEngine::keyLook(const std::string& what) const {
+  PanelModel::KeyLook k;
+  if (what == "Home") {   // the device's symbols (manual 14.2 p. 370); a small knob is its sign for a control change
+    const auto now = [this](int i) { return std::chrono::steady_clock::now() - m_midiAt[i] < std::chrono::milliseconds(400); };
+    k.text = std::string(HostTempoActive() ? "c" : "") + (now(1) ? "#" : "") + (now(0) ? "o" : "") + (isFavorite() ? "*" : "");
+  } else if (what == "Browser PrgChg") {
+    MidiAssignments a;
+    LoadMidiAssignments(browseFolder(), a);
+    const std::string& rig = a.rig[(size_t)m_panel.Value(kPrgKnob, 0)];
+    k.text = Mode() == 3 ? "not in PERFORM mode" : !a.present ? "none assigned: the n-th rig" : rig.empty() ? "not assigned" : rig.substr(0, rig.find_last_of('.'));
+  }
+  else if (what == "Favorite") k.icon = isFavorite() ? 4 : 3;
+  else if (what == "ClearModule") k.on = m_clearMorph;
+  else if (what == "MorphButton") k.on = (m_morphRamp.on ? m_morphRamp.to : m_morphPos) >= 8192;
+  else if (what == "Morph") {
+    const size_t n = m_panel.MorphTargets().size();
+    k.text = std::to_string(n) + (n == 1 ? " morphed parameter" : " morphed parameters");
+  } else if (what == "Volume Pedal") {
+    k.text = "Wah " + FormatValue("System/MIDI/Controller001", Pedal(1) < 0 ? 0 : Pedal(1)) + "   Volume " + FormatValue("System/MIDI/Controller007", Pedal(7) < 0 ? 16383 : Pedal(7));
+  } else if (what == "Effect Buttons") k.text = fxUnused() ? "press STORE to assign four effects" : "";
+  else if (what.compare(0, 2, "Fx") == 0) {
+    const int i = what[2] - '1';
+    const bool used = !fxTargets(i).empty();
+    k.label = std::string(used ? "Clear " : "Assign ") + kRoman[i];
+    k.text = used ? EffectButtonLed(i).what : "-";
+  }
+  return k;
+}
+
+void RackEngine::softAction(const std::string& a) {
+  if (a == "RigTags") openList(List::RigTags);
+  else if (a == "Snapshots") openList(List::Snapshots);
+  else if (a == "Favorite") toggleFavorite();
+  else if (a == "ClearAll") clearMorph({});
+  else if (a == "Assign" || a == "Unassign") {
+    const bool on = a == "Assign";
+    if (Mode() == 3) return;
+    if (on && !IsFilePath(m_settings.rigPath)) { notice("Assign", "store this rig first"); return; }
+    MidiAssignments m;
+    std::string err;
+    LoadMidiAssignments(browseFolder(), m);
+    m.rig[(size_t)m_panel.Value(kPrgKnob, 0)] = on ? m_settings.rigPath.substr(m_settings.rigPath.find_last_of("\\/") + 1) : std::string();
+    if (std::all_of(m.rig.begin(), m.rig.end(), [](const std::string& r) { return r.empty(); })) std::remove((browseFolder() + "/" + kMidiAssignmentsFile).c_str());
+    else if (!SaveMidiAssignments(browseFolder(), m, err)) notice(a, err);
+  }
+  else if (a == "ClearModule") {   // on the device it is held down with the module's key; a mouse presses one after the other
+    m_clearMorph = !m_clearMorph;
+    if (m_clearMorph) ShowKnobValue("Clear Module", "press a module's key");
+  } else if (a == "MorphButton") {
+    morphButton(true);
+    m_morphHeld = true;
+  } else if (const int i = a[2] - '1'; fxTargets(i).empty()) OpenEffectButtonPage(i);   // Fx1..4
+  else AssignEffectButton(i, 0, false);
+  m_panel.Refresh();
+}
+
+void RackEngine::clearMorph(const std::vector<Module>& modules) {
+  std::vector<std::pair<int, int>> w;
+  if (modules.empty()) for (const auto& kv : m_panel.MorphTargets()) w.emplace_back(kMorphId + kv.first, -1);
+  for (Module m : modules)
+    for (int n : m_panel.ModuleUnit(m)) if (m_panel.Value(kMorphId + n, -1) >= 0) w.emplace_back(kMorphId + n, -1);
+  m_panel.ApplyValues(w, true);
+  ShowKnobValue(modules.empty() ? "Rig" : moduleName(modules[0]), w.empty() ? "nothing morphed" : "Morphing cleared");
+}
+
+// QUICK does what System > User Interface says (System/QuickKeyFunction, the firmware's quickkeylist)
+void RackEngine::quickKey() {
+  switch (m_panel.Value(nrpn("System/QuickKeyFunction"), 6)) {
+    case 0:   // Midi Settings: the pedals' page is the nearest here
+      if (m_panel.OpenModule() != Module::System) m_panel.PressModule(Module::System);
+      m_panel.SetPage(3);
+      break;
+    case 1: {
+      const auto& v = m_fw.versions();
+      auto get = [&](const char* k) { const auto it = v.find(k); return it == v.end() ? std::string("?") : it->second; };
+      notice("OS " + get("Version.Number"), "DSP " + get("Version.DSP"));
+      break;
+    }
+    case 2: openList(List::Snapshots); break;
+    case 3:   // the page edited last
+      if (m_panel.State().lcd.home && m_lastModule != Module::Count) {
+        const int page = m_lastPage;
+        m_panel.PressModule(m_lastModule);
+        m_panel.SetPage(page);
+      }
+      break;
+    case 4: softAction("MorphButton"); break;   // KeyUp lets it go
+    case 5: autoAssign(); break;
+    default: {
+      const int n = nrpn("Global/PureCabinetEnable");
+      if (n < 0) break;
+      m_panel.SetGlobal(n, m_panel.Value(n) ? 0 : 1);
+      ShowKnobValue("Pure Cabinet", m_panel.Value(n) ? "On" : "Off");
+    }
+  }
+}
+
+// The first four effects of the signal chain go to the effect buttons I-IIII (manual 14.2, "Autoassign")
+void RackEngine::autoAssign() {
+  std::array<int, 4> n{};
+  int i = 0;
+  std::string what;
+  for (int st = 1; st <= 8 && i < 4; ++st)
+    if (ccSlotBase(st) >= 0 && m_panel.Value(ccSlotBase(st), 0) != 0) {
+      n[(size_t)i++] = nrpn(ccStomp(st, "[EnableParam]").c_str());
+      what += (what.empty() ? "" : ", ") + std::string(kCcModuleName[st]);
+    }
+  std::vector<std::pair<int, int>> w;
+  for (int k = 0; k < 4; ++k)
+    for (const auto& kv : fxWrites(k, {{1, n[(size_t)k]}, {2, 0}, {3, 0}, {4, 0}})) w.push_back(kv);
+  m_panel.ApplyValues(w, true);
+  notice("Effect Buttons I-IIII", what.empty() ? "no effects in this rig" : what);
 }
 
 double RackEngine::TempoBpm() const {
@@ -2382,10 +3515,14 @@ void RackEngine::perfPreselectStep(int dir) {
   const int from = m_ccPerfPreselect >= 0 ? m_ccPerfPreselect : m_perfIndex;
   m_ccPerfPreselect = ((from + dir) % n + n) % n;
   ShowKnobValue("Performance " + std::to_string(m_ccPerfPreselect + 1), Performances().at((size_t)m_ccPerfPreselect).name);
+  if (const int load = m_own[kPerfLoad]) {   // Keep Slot / Slot 1: at once; Pending waits for CC 50-54
+    const int perf = m_ccPerfPreselect;
+    m_ccPerfPreselect = -1;
+    SelectPerformance(perf, load == 1 ? m_perfSlot : 0);
+  }
 }
 
 void RackEngine::effectButton(int i, bool press, bool latch) {
-  static const char* const kRoman[4] = {"I", "II", "III", "IIII"};
   if (i < 0 || i >= 4) return;
   if (!press && !m_fxBtnHeld[i] && !latch) {   // a lone 0 (a floorboard that sends one event per press): press and release
     effectButton(i, true);
@@ -2467,19 +3604,19 @@ std::string RackEngine::fxTargetName(int n) const {
 }
 
 void RackEngine::OpenEffectButtonPage(int index) {
-  m_fxPage = (index < 0 || index > 3 || index == m_fxPage || Mode() != 2) ? -1 : index;
+  m_fxPage = (index < 0 || index > 3 || index == m_fxPage || (Mode() != 2 && Mode() != 3)) ? -1 : index;
   for (double& a : m_fxKnobAcc) a = 0;
   updateFxPage();
   m_redraw = true;
 }
 
 void RackEngine::updateFxPage() {
-  static const char* const kRoman[4] = {"I", "II", "III", "IIII"};
   PanelModel::CustomPage cp;
   if (m_fxPage >= 0) {
     const auto& list = m_fw.matrixTargets();
     cp.open = true;
     cp.title = std::string("Effect Button ") + kRoman[m_fxPage];
+    cp.note = "press a module's key, or turn a knob";
     for (int t = 1; t <= 4; ++t) {
       const size_t k = (size_t)(t - 1);
       const int n = m_panel.Value(fxParam(m_fxPage, "NRPN", t), 0), type = m_panel.Value(fxParam(m_fxPage, "Type", t), 1);
@@ -2512,6 +3649,11 @@ std::vector<int> RackEngine::fxTargets(int index) const {
 
 // {target 1..4, NRPN (0 = nothing)}, one after the other, as one undo step; rig edits (STORE writes them)
 void RackEngine::fxSetTargets(int index, const std::vector<std::pair<int, int>>& set) {
+  m_panel.ApplyValues(fxWrites(index, set), true);
+  updateFxPage();
+}
+
+std::vector<std::pair<int, int>> RackEngine::fxWrites(int index, const std::vector<std::pair<int, int>>& set) const {
   // as the device's assign macro (PedalLogic MatrixSetSlot<n> -> Modmatrix::Assign): Source = the Remote key
   // (UI/KeystateFLB_STOMP_<n>, ProfMIDI2.xml 0x5100 + n-1) while anything is assigned, else 0. The model carries 14
   // bits: the key's low ones, 0x1100 + n-1; WriteKipr stores the key.
@@ -2527,9 +3669,8 @@ void RackEngine::fxSetTargets(int index, const std::vector<std::pair<int, int>>&
     used[(size_t)s.first] = s.second != 0;
   }
   w.emplace_back(fxParam(index, "Source"), used[1] || used[2] || used[3] || used[4] ? kKeystateFlbStomp1 + index : 0);
-  for (const auto& kv : w) if (kv.first < 0) return;   // a firmware without the ModMatrix units
-  m_panel.ApplyValues(w, true);
-  updateFxPage();
+  for (const auto& kv : w) if (kv.first < 0) return {};   // a firmware without the ModMatrix units
+  return w;
 }
 
 // One more target on the button, or that target off it again (the device: hold the effect button, press the module keys)
@@ -2578,7 +3719,6 @@ void RackEngine::AssignEffectButton(int i, int n, bool also) {
 bool RackEngine::fxPageButton(RackButton b) {
   using B = RackButton;
   if (m_fxPage < 0) return false;
-  if (Mode() != 2) { m_fxPage = -1; updateFxPage(); return false; }
   switch (b) {
     case B::Exit: OpenEffectButtonPage(-1); return true;
     case B::Soft1: case B::Soft2: case B::Soft3: case B::Soft4: {   // Thru <-> Toggle of that target
@@ -2688,6 +3828,7 @@ void RackEngine::MeterProfilingIo(const int32_t* send, const int32_t* ret, size_
 void RackEngine::pollDsp() {
   uint32_t t = m_dspTail.load(std::memory_order_relaxed);
   const uint32_t h = m_dspHead.load(std::memory_order_acquire);
+  if (t != h) m_dspHeardAt = std::chrono::steady_clock::now();
   for (; t != h; ++t) {
     const uint8_t b = m_dspBytes[t & (kDspRing - 1)];
     if (b == 0xF4 || b == 0xF0) m_dspMsg.clear();
@@ -2751,6 +3892,10 @@ void RackEngine::onDspValue(int id, int v) {
     m_looperState = v;
     return;
   }
+  if (id >= 15872 && id < 15961) {   // UI/LED/...: the lights updateLights shows, and others this panel does not have
+    if (id >= 15950) m_dspLed[(size_t)(id - 15950)] = v;
+    return;
+  }
   if (id == 16097) {   // lamport time: non-zero opens a profile burst, 0 closes it
     if (v != 0) {
       // Only while a measurement / refine is waiting for its result. The DSP also answers every load of a rig whose
@@ -2805,10 +3950,19 @@ void RackEngine::sendNrpn(int n, int v) {
   pushUnsent();
 }
 
+// Profiling/ProfilingOutputDisable: 0 = nothing goes out to the reference amp (measured 2026-12-23: the Send -39 -> -300 dBFS), 1 = it plays
+void RackEngine::muteReference(bool on) {
+  if (on == m_prof.muted) return;
+  m_prof.muted = on;
+  sendNrpn(16069, on ? 0 : 1);
+  ShowKnobValue("Reference Amp", on ? "Muted" : "Playing");
+}
+
 void RackEngine::profilingButton(int i) {
   using P = ProfPhase;
   const P ph = m_prof.phase;
   const bool busy = ph == P::Measuring || ph == P::Collecting || ph == P::Refining;
+  muteReference(false);   // Rig Manager's assistant comes here too
   switch (i) {
     case 0:   // Distorted / Clean (Clean lowers the test signal)
       if (!busy) sendNrpn(16066, m_panel.Value(16066, 0) ? 0 : 1);
@@ -2969,11 +4123,16 @@ void RackEngine::SendHostTempo(KemperCore& core) {
   if (v < 0) { m_tempoSent = -1; return; }
   const uint32_t gen = m_engineGen.load(std::memory_order_acquire);
   if (v == m_tempoSent && gen == m_tempoGen) return;
-  const int n = m_tempoNrpn.load(std::memory_order_relaxed);
-  uint8_t msg[8];
-  encSingle(msg, n, v);
-  core.sendSysEx(msg, 8);
-  if (onSent) onSent(n, v);
+  auto send = [&](int n, int value) {
+    uint8_t msg[8];
+    encSingle(msg, n, value);
+    core.sendSysEx(msg, 8);
+    if (onSent) onSent(n, value);
+  };
+  // Patch/TempoEnable: in a rig with its Tempo switched off (most are) the DSP plays synced effects at 120 bpm whatever the
+  // tempo says. The device follows a MIDI clock there too, so this does; the panel keeps showing the rig's own switch.
+  if (m_tempoSent < 0 || gen != m_tempoGen) send(514, 1);
+  send(m_tempoNrpn.load(std::memory_order_relaxed), v);
   m_tempoSent = v;
   m_tempoGen = gen;
 }
@@ -2983,6 +4142,8 @@ bool RackEngine::FollowHostTempo() {
   // edit, not undoable; its write reaches the DSP through the ring once the caller flushes.
   const int v = hostTempoValue();
   const int n = m_tempoNrpn.load(std::memory_order_relaxed);
+  if (m_tempoFollowed && v < 0) queueDsp(514, m_panel.Value(514));   // the rig's own switch counts again
+  m_tempoFollowed = v >= 0;
   if (v < 0 || m_panel.Value(n, -1) == v) return false;
   m_panel.SetGlobal(n, v);
   m_redraw = true;
@@ -2993,32 +4154,43 @@ float RackEngine::ButtonLight(RackButton b) const {
   using B = RackButton;
   const LcdState& L = m_panel.State().lcd;
   const bool fw = !L.noFirmware;
+  if (deadKey(b)) return 0.f;
+  if (m_lockMode) {
+    const auto modules = lockModules(b);
+    if (!modules.empty()) return allLocked(modules) ? 1.f : 0.f;
+    if (b == B::Lock || b == B::Exit) return 1.f;
+  }
   switch (b) {
-    // module keys always open their page
-    case B::Input: case B::StompA: case B::StompB: case B::StompC: case B::StompD: case B::Amp: case B::Eq:
-    case B::Cab: case B::X: case B::Mod: case B::Delay: case B::Reverb: case B::Output: case B::Rig:
-    case B::System: case B::Quick:
+    case B::Input: case B::StompA: case B::StompB: case B::StompC: case B::StompD: case B::Eq: case B::X: case B::Mod:
+    case B::Delay: case B::Reverb: case B::Output: case B::Rig: case B::System:
       return fw ? 1.f : 0.f;
+    case B::Quick:   // PURE CABINET, unless it was given something else to do
+      return fw && (m_panel.Value(nrpn("System/QuickKeyFunction"), 6) != 6 || m_panel.Value(nrpn("Global/PureCabinetEnable"))) ? 1.f : 0.f;
+    // no LED at these on this panel: the key's own light tells whether they are in the signal path
+    case B::Amp: return m_panel.ModuleOn(Module::Amp) ? 1.f : 0.f;
+    case B::Cab: return m_panel.ModuleOn(Module::Cab) ? 1.f : 0.f;
+    case B::Stomps: return fw && !m_panel.State().sectionMuted[0] ? 1.f : 0.f;
+    case B::Stack: return fw && !m_panel.State().sectionMuted[1] ? 1.f : 0.f;
+    case B::Effects: return fw && !m_panel.State().sectionMuted[2] ? 1.f : 0.f;
     case B::Soft1: case B::Soft2: case B::Soft3: case B::Soft4:
       return fw && !L.softButton[(size_t)((int)b - (int)B::Soft1)].empty() ? 1.f : 0.f;
-    case B::Exit: return fw && (!L.home || L.dialog) ? 1.f : 0.f;
+    case B::Exit: return fw && (!L.home || L.dialog || m_list != List::None) ? 1.f : 0.f;
     case B::Store: return CanStore() || CanStoreSlot() ? 1.f : 0.f;
-    case B::Undo: return m_panel.CanUndo() ? 1.f : 0.f;
+    case B::Undo: return m_panel.CanUndo() || canUndoRig(true) ? 1.f : 0.f;
     case B::Copy: return m_haveRig && (L.home || kindOf(m_panel.OpenModule()) != ClipKind::None) && !L.dialog ? 1.f : 0.f;
-    case B::Paste: return CanPaste() && !L.dialog ? 1.f : 0.f;
-    case B::Lock: return !L.home && kindOf(m_panel.OpenModule()) != ClipKind::None ? 1.f : 0.f;
-    case B::Stomps: return fw && nrpn("Effects/StompEffects/Mute") >= 0 ? 1.f : 0.f;
-    case B::Stack: return fw && nrpn("Stack/Mute") >= 0 ? 1.f : 0.f;
-    case B::Effects: return fw && nrpn("Effects/Mute") >= 0 ? 1.f : 0.f;
-    case B::Redo: return m_panel.CanRedo() ? 1.f : 0.f;
-    case B::OnOff: return m_panel.CanToggleOnOff() ? 1.f : 0.f;
-    case B::PageLeft: return fw && !L.home && L.page > 0 ? 1.f : 0.f;
-    case B::PageRight: return fw && !L.home && L.page + 1 < L.pages ? 1.f : 0.f;
+    case B::Paste:   // goes off after pasting, the clipboard stays
+      return !L.dialog && (m_list == List::Arrange ? m_perfClip != nullptr : CanPaste() && m_clip.fresh) ? 1.f : 0.f;
+    case B::Lock: return m_haveRig ? 1.f : 0.f;
+    case B::Redo: return m_panel.CanRedo() || canUndoRig(false) ? 1.f : 0.f;
+    case B::OnOff: return m_panel.CanToggleOnOff() || (m_prof.phase != ProfPhase::Off && m_panel.Value(16065, 0) == 0 && !m_prof.muted) ? 1.f : 0.f;
+    case B::PageLeft: return fw && (m_list != List::None || (L.home ? Mode() == 3 : L.page > 0)) ? 1.f : 0.f;
+    case B::PageRight: return fw && (m_list != List::None || (L.home ? Mode() == 3 : L.page + 1 < L.pages)) ? 1.f : 0.f;
     case B::RigLeft: case B::RigRight: case B::RigUp: case B::RigDown:
       return m_settings.rigPath.empty() ? 0.f : 1.f;
     case B::Tap: {
-      // flashes on every beat: lit for the first fifth of the beat
-      if (!fw) return 0.f;
+      // flashes on every beat: lit for the first fifth of the beat. Only with the rig's Tempo on (manual 14.2 p. 82) or the
+      // host's (MIDI clock on the device)
+      if (!fw || (!HostTempoActive() && !m_panel.Value(nrpn("Patch/TempoEnable"), 1))) return 0.f;
       double beats;
       if (HostTempoActive() && m_hostPlaying.load(std::memory_order_relaxed)) {
         // the host's beats: song position of the last block, moved on by the time since

@@ -429,10 +429,9 @@ void RackPanel::DrawPanel(IGraphics& g) {
     nvgBeginPath(vg);
     nvgArc(vg, cx, cy, ar, (-62 - 90) * kPi / 180.f, (140 - 90) * kPi / 180.f, NVG_CW);
     nvgStrokeColor(vg, rgba(0xE4E6E8, 0.9f)); nvgStrokeWidth(vg, L(1.3f)); nvgStroke(vg);
-    for (float a : {-12.f, 0.f, 12.f}) {   // the tuner position
-      const float t = a * kPi / 180.f;
-      nvgBeginPath(vg); nvgCircle(vg, cx + (ar + L(1)) * std::sin(t), cy - (ar + L(1)) * std::cos(t), L(3.2f));
-      nvgFillColor(vg, rgba(mode == 1 ? 0xE8EAEC : 0x6E7378)); nvgFill(vg);
+    for (int i = 0; i < 3; ++i) {   // the tuner position: flat, in tune, sharp -- lit in every mode (manual 14.2 p. 74)
+      const float t = (i - 1) * 12.f * kPi / 180.f, v = st.tunerLed[(size_t)i];
+      led(vg, cx + (ar + L(1)) * std::sin(t), cy - (ar + L(1)) * std::cos(t), L(3.2f), v > 0, i == 1 ? 0xF4F6F8 : green(0.78f, 0.55f), v * pwm(0, 10 + i));
     }
     for (int i = 0; i < 5; ++i) {
       const ModeDef& m = kModes[i];
@@ -633,7 +632,7 @@ void RackPanel::DrawKnob(IGraphics& g, int k) {
   if (d.ring)
     for (int i = 0; i < 11; ++i) {
       const float a = (float)((-135 + 27.0 * i) * kPi / 180.0);
-      led(vg, cx + (r + 12 * s) * std::sin(a), cy - (r + 12 * s) * std::cos(a), 3.4f * s, v > 0.001 && i <= (int)std::lround(v * 10),
+      led(vg, cx + (r + 12 * s) * std::sin(a), cy - (r + 12 * s) * std::cos(a), 3.4f * s, mHost->Mode() != 0 && v > 0.001 && i <= (int)std::lround(v * 10),
           green(0.78f, 0.55f), pwm(0, 20 + k * 11 + i));
     }
   if (d.arc) DrawArcText(g, d.arc, d.cx, d.cy, d.d / 2 + (d.ticks ? 17.f : 9.f), d.arcSize);
@@ -824,12 +823,8 @@ void RackPanel::OnMouseDown(float x, float y, const IMouseMod& mod) {
     if (x >= X(kLcdX) && x <= X(kLcdX + kLcdW) && y >= Y(kLcdY) && y <= Y(kLcdY + lcdH)) {
       const auto now = std::chrono::steady_clock::now();
       if (now - mLastLcdDownAt < std::chrono::milliseconds(400) && GetUI()) {
-        // PERFORM mode: the upper half is the performance's name box, the lower half the five slots
-        mRenamePerf = mHost->Mode() == 3 && (y - Y(kLcdY)) < lcdH * S() * 0.5f;
-        const std::string cur = mRenamePerf ? mHost->PerformanceName() : mHost->RigName();
-        const float t0 = mRenamePerf ? 10.f : 28.f;
-        GetUI()->CreateTextEntry(*this, IText(14.f, COLOR_BLACK, "Roboto-Regular", EAlign::Near),
-                                 IRECT(X(kLcdX), Y(kLcdY + t0), X(kLcdX + kLcdW), Y(kLcdY + t0 + 28.f)), cur.c_str());
+        if (mHost->Mode() == 3 && (y - Y(kLcdY)) < lcdH * S() * 0.5f) TypeText(Typing::Performance, 10.f, mHost->PerformanceName());
+        else TypeText(Typing::Rig, 28.f, mHost->RigName());
         mLastLcdDownAt = std::chrono::steady_clock::time_point{};
       } else {
         mLastLcdDownAt = now;
@@ -841,6 +836,7 @@ void RackPanel::OnMouseDown(float x, float y, const IMouseMod& mod) {
   if (b >= 0) {
     mPressedButton = b;
     mHost->ButtonPressed((RackButton)b);
+    TypeIfWanted();
     SetDirty(false);
     return;
   }
@@ -848,8 +844,23 @@ void RackPanel::OnMouseDown(float x, float y, const IMouseMod& mod) {
   if (m >= 0) { mHost->SetMode(m); SetDirty(false); }
 }
 
+void RackPanel::TypeText(Typing what, float y0, const std::string& text) {
+  mTyping = what;
+  GetUI()->CreateTextEntry(*this, IText(14.f, COLOR_BLACK, "Roboto-Regular", EAlign::Near),
+                           IRECT(X(kLcdX), Y(kLcdY + y0), X(kLcdX + kLcdW), Y(kLcdY + y0 + 28.f)), text.c_str());
+}
+
+void RackPanel::TypeIfWanted() {
+  std::string text;
+  if (GetUI() && mHost->TextWanted(text)) TypeText(Typing::Asked, 28.f, text);
+}
+
 void RackPanel::OnTextEntryCompletion(const char* str, int valIdx) {
-  if (str && *str) { if (mRenamePerf) mHost->RenamePerformance(str); else mHost->RenameRig(str); }
+  if (str && *str) {
+    if (mTyping == Typing::Asked) mHost->TextEntered(str);
+    else if (mTyping == Typing::Performance) mHost->RenamePerformance(str);
+    else mHost->RenameRig(str);
+  }
   SetDirty(false);
 }
 
@@ -871,7 +882,11 @@ void RackPanel::OnMouseDrag(float x, float y, float dX, float dY, const IMouseMo
 
 void RackPanel::OnMouseUp(float x, float y, const IMouseMod& mod) {
   mDragKnob = -1;
-  mPressedButton = -1;
+  if (mPressedButton >= 0) {
+    mHost->ButtonReleased((RackButton)mPressedButton);
+    mPressedButton = -1;
+    TypeIfWanted();
+  }
   SetDirty(false);
 }
 

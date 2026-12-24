@@ -191,6 +191,22 @@ std::vector<uint8_t> PerfBank::SetMetaString(const std::vector<uint8_t>& b, int 
   return out;
 }
 
+std::array<bool, PerfBank::kSlots> PerfBank::SlotsOn(const Perf& p) {
+  std::array<bool, kSlots> on;
+  on.fill(true);
+  std::vector<uint8_t> meta = p.meta;
+  const uint8_t* v = MetaValues(meta, 16384, kSlots);
+  bool any = !v;
+  for (size_t k = 1; v && k < kSlots; ++k) any |= on[k] = v[5 * k + 4] != 0;
+  for (size_t k = 1; !any && k < kSlots; ++k) on[k] = !p.slots[k].empty();
+  return on;
+}
+
+void PerfBank::SetSlotsOn(Perf& p, const std::array<bool, kSlots>& on) {
+  uint8_t* v = MetaValues(p.meta, 16384, kSlots);
+  for (size_t k = 0; v && k < kSlots; ++k) v[5 * k + 4] = on[k];
+}
+
 uint8_t* PerfBank::MetaValues(std::vector<uint8_t>& b, int want, size_t n) {
   // events: <varlen delta> F0 <varlen len> 00 20 33 <prod> <dev> 06 <inst> <id: 5 x 7 bit> (<value: 5 x 7 bit>)* F7
   size_t i = 0;

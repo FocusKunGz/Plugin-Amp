@@ -184,7 +184,12 @@ KernAmp::KernAmp(const InstanceInfo& info)
     rs.model = mConfig.model;
     rs.rigPath = mConfig.rigStream;
     mRack.SetPedalLinks(mConfig.pedalLinks);   // SYSTEM > pedal links, a device setting (config.json)
-    mRack.Configure(rs);
+    std::string session;   // a project brings its own (UnserializeState)
+#if defined(APP_API)
+    std::ifstream file(SessionPath(), std::ios::binary);
+    session.assign(std::istreambuf_iterator<char>(file), {});
+#endif
+    mRack.Configure(rs, &session);
     SeedParamsFromModel(false);
   }
   mRack.onSent = [this](int n, int v) {   // audio thread; feeds the test driver's dumps
@@ -397,7 +402,22 @@ void KernAmp::ToggleRigManager()
 
 KernAmp::~KernAmp()
 {
+  SaveSession();
   mRack.Release();
+}
+
+// The standalone app has no project to keep the device's settings and locks in: a file beside config.json
+std::string KernAmp::SessionPath()
+{
+  const std::string config = kernamp::GetConfigPath();
+  return config.substr(0, config.find_last_of("\\/") + 1) + "session.txt";
+}
+
+void KernAmp::SaveSession()
+{
+#if defined(APP_API)
+  std::ofstream(SessionPath(), std::ios::binary | std::ios::trunc) << mRack.Session();
+#endif
 }
 
 // The VST3 wrapper builds its own parameter objects (what the host reads with getParamNormalized, shows,
@@ -597,9 +617,10 @@ bool KernAmp::ConstrainEditorResize(int& w, int& h) const
 // UnserializeState returns.
 namespace {
 constexpr int32_t kStateMagic = 0x5A504832;   // "ZPH2"
-constexpr int32_t kStateVersion = 4;          // 1: rig path; 2: + panel edits; 3: the Cabinet parameter means
+constexpr int32_t kStateVersion = 5;          // 1: rig path; 2: + panel edits; 3: the Cabinet parameter means
                                               // something (1538); before, its saved value is not a choice;
-                                              // 4: + the Live Mode parameter (kNumParams params; before: 10)
+                                              // 4: + the Live Mode parameter (kNumParams params; before: 10);
+                                              // 5: + RackEngine::Session, after the edits
 constexpr int kPreLiveStateParams = 10;       // kGain .. kTempoSync, the layout before kLiveMode
 constexpr int kLegacyStateParams = 9;         // kGain .. kOutputGain, the layout before kTempoSync
 }
@@ -623,6 +644,7 @@ bool KernAmp::SerializeState(IByteChunk& chunk) const
       chunk.Put(&n);
       chunk.Put(&v);
     }
+  chunk.PutStr(mRack.Session().c_str());
   return SerializeParams(chunk);
 }
 
@@ -673,38 +695,41 @@ int KernAmp::UnserializeState(const IByteChunk& chunk, int startPos)
       if (pos >= 0) edits[n] = v;
     }
   }
+  WDL_String session;   // before version 5: a new device
+  if (pos >= 0 && version >= 5) pos = chunk.GetStr(session, pos);
   if (pos < 0) return pos;
 
   // The rig first, then its edits, then the parameters: the mirrored ones (Gain, Treble...) end up with the
   // saved values, as when the constructor loaded the rig and the host restored the parameters. A rig file
   // that is gone keeps the current rig and drops the edits (they were made to the other rig). No
   // SaveConfig: config.json stays the default for new instances. Seed without notifying the host (this is
-  // the host restoring, not the user editing). The engine is rebuilt only when it must be: another rig, or
+  // the host restoring, not the user editing). The engine is rebuilt only when it must be: another rig or session, or
   // the current one carrying edits other than the saved ones. Before the first audio block (opening a
   // project) there is no engine yet and Configure is just file parsing.
   const std::string path = rig.Get();
   const bool exists = !path.empty() && std::ifstream(path, std::ios::binary).good();
+  const std::string cur = kernamp::RackEngine::IsFilePath(mRack.Settings().rigPath) ? mRack.Settings().rigPath : mConfig.rigStream;
+  // compared by value: an edit turned back to the rig's own value is no longer in the model's edit list
+  bool foreign = false;   // the current rig carries a change the saved state does not have
+  for (const auto& kv : mRack.Model().Edits())
+  {
+    const auto it = edits.find(kv.first);
+    if (it == edits.end() ? true : it->second != kv.second) { foreign = true; break; }
+  }
+  if ((exists && (path != cur || foreign)) || mRack.Session() != session.Get())
+  {
+    if (exists) mConfig.rigStream = path;
+    kernamp::RackSettings rs = mRack.Settings();
+    rs.segDir = mConfig.segDir;
+    rs.fwDir = mConfig.fwDir;
+    rs.model = mConfig.model;
+    rs.rigPath = exists ? path : cur;
+    const std::string text = session.Get();
+    mRack.Configure(rs, &text);
+    SeedParamsFromModel(false);
+  }
   if (exists)
   {
-    // compared by value: an edit turned back to the rig's own value is no longer in the model's edit list
-    const auto& model = mRack.Model();
-    bool foreign = false;   // the current rig carries a change the saved state does not have
-    for (const auto& kv : model.Edits())
-    {
-      const auto it = edits.find(kv.first);
-      if (it == edits.end() ? true : it->second != kv.second) { foreign = true; break; }
-    }
-    if (path != mRack.Settings().rigPath || foreign)
-    {
-      mConfig.rigStream = path;
-      kernamp::RackSettings rs = mRack.Settings();
-      rs.segDir = mConfig.segDir;
-      rs.fwDir = mConfig.fwDir;
-      rs.model = mConfig.model;
-      rs.rigPath = path;
-      mRack.Configure(rs);
-      SeedParamsFromModel(false);
-    }
     bool missing = false;
     for (const auto& kv : edits) missing |= mRack.Model().Value(kv.first, -1) != kv.second;
     if (missing)
@@ -935,21 +960,6 @@ void KernAmp::KnobReset(kernamp::RackKnob k)
   FlushPanelWrites();
 }
 
-void KernAmp::ButtonPressed(kernamp::RackButton b)
-{
-  // TAP while the tempo follows the host did nothing to the tempo (the host wins): tapping is a request for the rig's own
-  // tempo, so Tempo Sync goes off first (the host parameter shows it; switch it on again to follow the host)
-#if !defined(APP_API)
-  if (b == kernamp::RackButton::Tap && mRack.HostTempoActive())
-  {
-    GetParam(kTempoSync)->Set(false);
-    SendParameterValueFromUI(kTempoSync, GetParam(kTempoSync)->GetNormalized());
-    mRack.SetFollowHostTempo(false);
-  }
-#endif
-  mRack.HandleButton(b);
-  FlushPanelWrites();
-}
 
 void KernAmp::UpdateStatusText()
 {
@@ -1120,6 +1130,7 @@ void KernAmp::OnIdle()
     HandleMidiCC(m >> 8, m & 0x7f);
   }
   const int program = mPendingProgram.exchange(-1);
+  if (program >= 0) mRack.MidiSeen(true);
   if (program >= 0 && mRack.Mode() == 3)
     mRack.SelectPerformanceProgram(program, true);   // an empty / missing slot goes to the nearest one (2026-12-13, app and plug-in alike)
   else if (program >= 0)
@@ -1133,6 +1144,7 @@ void KernAmp::OnIdle()
     // a performance slot ("perf:...") is not a file: the config keeps the last rig file
     if (kernamp::RackEngine::IsFilePath(mRack.Settings().rigPath)) mConfig.rigStream = mRack.Settings().rigPath;
     kernamp::SaveConfig(mConfig);
+    SaveSession();
     SeedParamsFromModel(true);
     RedrawPanel();
   }
@@ -1172,6 +1184,7 @@ void KernAmp::ProcessMidiMsg(const IMidiMsg& msg)
 // device's default, OMNI).
 void KernAmp::HandleMidiCC(int cc, int v)
 {
+  mRack.MidiSeen(false);
   switch (cc)
   {
     case 99: mNrpnMsb = v; return;
@@ -1182,9 +1195,14 @@ void KernAmp::HandleMidiCC(int cc, int v)
         mRack.HandleMidiNrpn(mNrpnMsb * 128 + mNrpnLsb, cc == 38 ? mNrpnValMsb * 128 + v : kernamp::RackEngine::Midi7To14(v));
       break;
     case 31:   // 1 opens the tuner, 0 closes it (back to the mode it came from)
-      if (v != 0 && mPanelMode != 1) { mModeBeforeTuner = mPanelMode; SetMode(1); }
-      else if (v == 0 && mPanelMode == 1) SetMode(mModeBeforeTuner > 0 ? mModeBeforeTuner : 2);
+      if (v != 0 && Mode() != 1) { mModeBeforeTuner = Mode(); SetMode(1); }
+      else if (v == 0 && Mode() == 1) SetMode(mModeBeforeTuner > 0 ? mModeBeforeTuner : 2);
       return;
+    case 7:   // "Tuner@Volume 0" (the tuner page's key): the volume pedal all the way down opens the tuner, up again closes it
+      if (v == 0 && (Mode() == 2 || Mode() == 3) && mRack.TunerAtVolume0()) { mModeBeforeTuner = Mode(); SetMode(1); mTunerByVolume = true; }
+      else if (v != 0 && mTunerByVolume) { mTunerByVolume = false; if (Mode() == 1) SetMode(mModeBeforeTuner); }
+      mRack.HandleMidiCC(cc, v);
+      break;
     case 72:
     {
       const double norm = kernamp::RackEngine::Midi7To14(v) / 16383.0;
@@ -1234,7 +1252,8 @@ void KernAmp::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
   // when another instance owns the engine, there is no core and we output silence. EndBlock must run
   // on every path (the guard), since teardown waits for in-flight blocks.
   struct BlockGuard { kernamp::RackEngine& r; ~BlockGuard() { r.EndBlock(); } } blockGuard{mRack};
-  mRack.FeedInput(nIn > 0 ? inputs[0] : nullptr, nFrames, mHostSampleRate);   // tuner (only while tuning)
+  for (int s = 0; nIn > 0 && s < nFrames; ++s)
+    if (std::fabs(inputs[0][s]) >= 1.0) mRack.InputClipped();
   // mode knob at OFF: the device is off -- silence (runs before EndBlock: declared after blockGuard)
   struct OffGuard { kernamp::RackEngine& r; sample** o; int nc, nf; ~OffGuard() {
     if (r.Mode() == 0) for (int c = 0; c < nc; ++c) for (int s = 0; s < nf; ++s) o[c][s] = (sample)0; } }
@@ -1513,7 +1532,7 @@ void KernAmp::DumpUiTestState(const std::string& name)
   for (int m = 0; m < (int)kernamp::Module::Count; ++m)
     if (st.moduleLed[(size_t)m].on) { char c[16]; snprintf(c, sizeof c, "%06X", st.moduleLed[(size_t)m].rgb); o << "led " << mods[m] << " " << c << "\n"; }
   for (int k = 0; k < (int)kernamp::RackKnob::Count; ++k) o << "knob" << k << " " << KnobValue((kernamp::RackKnob)k) << "\n";
-  o << "mode " << mPanelMode << "\n";
+  o << "mode " << Mode() << "\n";
   o << "gain.model " << mRack.Model().Value(kParamNRPN[kGain], -1) << "\ngain.param " << std::lround(GetParam(kGain)->GetNormalized() * 16383.0)
     << "\ngain.led " << st.gain << "\n";
   o << "audio.frames " << dn << "\naudio.rms_db " << (dn > 0 ? 10.0 * std::log10(de / dn + 1e-30) : -999.0) << "\n";
@@ -1538,6 +1557,8 @@ void KernAmp::RunUiTestStep()
   IControl* target = rigMgr && !rigMgr->IsHidden() ? static_cast<IControl*>(rigMgr)
                      : dspInfo && !dspInfo->IsHidden() ? dspInfo : static_cast<IControl*>(panel);
   if (cmd == "click") { in >> x >> y; target->OnMouseDown(x, y, mod); target->OnMouseUp(x, y, mod); }
+  else if (cmd == "down") { in >> x >> y; target->OnMouseDown(x, y, mod); }   // a key that is held: down, wait 600, up
+  else if (cmd == "up") { in >> x >> y; target->OnMouseUp(x, y, mod); }
   else if (cmd == "rigmgr") { ToggleRigManager(); }   // the "Rig Manager" button
   else if (cmd == "dspinfo") { ToggleDspInfo(); }     // the "DSP Info" button
   else if (cmd == "rmlink") { ToggleRmLink(); }       // the "RM Link" button

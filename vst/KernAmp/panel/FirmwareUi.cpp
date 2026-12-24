@@ -141,7 +141,7 @@ bool FirmwareUi::load(const std::string& dirIn, std::string& err) {
   loadTemplates(x + "/ProfilerDeviceDefinitions.xml");
   // SystemMIDI.xml (2026-11-21): the pedal links (System/MIDI/VolumePedal_to_Wah ...) with their defaults
   for (const char* f : {"Stomps.xml", "Stack.xml", "Input.xml", "Patch.xml", "GlobalParameters.xml", "System.xml", "Repository.xml",
-                        "Profiling.xml", "SystemMIDI.xml"})
+                        "Profiling.xml", "SystemMIDI.xml", "Kone.xml", "Performance.xml"})
     loadFormatsCbor(x + "/" + f);
   for (const char* f : {"GlobalInputOutput.xml", "Shared.xml", "Models.xml", "Legacymodules.xml"})
     loadFormatsXml(x + "/" + f);
@@ -172,69 +172,112 @@ bool FirmwareUi::load(const std::string& dirIn, std::string& err) {
   return true;
 }
 
-// The SYSTEM and QUICK keys' pages. The device's own are compiled into the ARM program (ProfilerGUI*.xml,
-// not in the update file), so these are put together here from parameters the firmware does define: their
-// ranges, display rules and value lists still come from the firmware. Only parameters this firmware's
-// ProfMIDI knows are listed. SYSTEM: the global (not per rig) settings that change the sound; QUICK: the rig
-// parameters played with most, from several modules, on one page. Labels are ours.
+// The RIG, INPUT, OUTPUT and SYSTEM sections as on the device's screen. X/ProfilerViews.xml has the first three without their
+// division into pages and for every model at once (some output settings twice), and no SYSTEM, so these take their place. Which
+// setting is on which page, at which key or knob, was read from the page builders of the ARM program (CPUV2/profiler.bin, OS
+// 14.2.2, 2026-12-23: each loads the item's rectangle, its label and the parameter's name). The labels are ours; ranges, display
+// rules and value lists are the firmware's, and only parameters its ProfMIDI knows are listed. Left out is what a plug-in has no
+// part for (power amp, USB, network, screen, pedal sockets), the fixed effects (they do nothing here) and the performance tempo.
+// The last SYSTEM page is our own: settings the DSP has that the device shows nowhere.
 void FirmwareUi::addPanelViews() {
-  struct Def { const char* kind; const char* path; const char* label; };
-  auto add = [&](const char* id, std::initializer_list<Def> defs) {
-    if (view(id)) return;   // a firmware that brings its own
+  for (int cc : {1, 4, 7, 11}) {
+    char path[32];
+    std::snprintf(path, sizeof path, "System/MIDI/Controller%03d", cc);
+    m_nrpnByPath[path] = kPedalKnob + cc;
+    m_pathByNrpn[kPedalKnob + cc] = path;
+  }
+  m_nrpnByPath["MIDI/CurrentProgram"] = kPrgKnob;
+  m_pathByNrpn[kPrgKnob] = "MIDI/CurrentProgram";
+  for (auto& e : m_fmt["CurrentProgram"]) e.f.list.clear();   // its first two values would read Off and On
+  // place: 0..3 the soft keys, 4..7 the soft knobs. "@name": a key that is no parameter (RackEngine::softAction). "=label": a key
+  // that shows the entry of the parameter's list that is chosen. visible: a switch that has to be on ("!": off).
+  struct Item { int place; const char* param; const char* label; const char* visible = ""; };
+  struct Page { const char* title; std::vector<Item> items; };
+  auto add = [&](const char* id, const std::vector<Page>& pages) {
     View v;
     v.id = id;
-    for (const Def& d : defs) {
-      if (nrpnFor(d.path) < 0) continue;
-      ViewItem it;
-      it.kind = d.kind;
-      it.param = d.path;
-      it.text = d.label;
-      v.items.push_back(it);
+    for (const Page& p : pages) {
+      for (const Item& d : p.items) {
+        const bool action = d.param[0] == '@', choice = d.label[0] == '=';
+        ViewItem it;
+        it.param = d.param + action;
+        if (!action && nrpnFor(it.param) < 0) continue;
+        it.kind = action ? "action" : d.place > 3 ? "knob" : choice ? "modeselection" : "togglebutton";
+        it.text = d.label + choice;
+        it.visible = d.visible;
+        it.place = (int)v.pages.size() * 8 + d.place;
+        v.items.push_back(it);
+      }
+      v.pages.push_back(p.title);
     }
-    if (v.items.empty()) return;
-    m_viewIndex[v.id] = m_views.size();
-    m_views.push_back(v);
+    const auto at = m_viewIndex.emplace(v.id, m_views.size());
+    if (at.second) m_views.push_back(v);
+    else m_views[at.first->second] = v;
   };
+  add("Rig", {
+    {"Details", {{0, "@RigTags", "Rig Tags"}, {1, "@Favorite", "Favorite"}, {2, "Patch/SpilloverMute", "Spillover Off"},
+                 {3, "@Snapshots", "Snapshots"}, {4, "Patch/Panorama", "Panorama"}, {5, "Patch/Transpose", "Transpose"},
+                 {6, "Patch/DelRev Balance", "DLY+REV R."}, {7, "Patch/Volume", "Rig Volume"}}},
+    {"Tempo", {{0, "Patch/TempoEnable", "Tempo Enable"}, {3, "UI/LockStateTempo", "Lock Tempo"}, {4, "Patch/Tempo", "Tempo"}}},
+    {"Volume Pedal", {{0, "UI/LockStateVolumePedal", "Lock Vol.Pedal"}, {3, "System/MIDI/VolumePedal_to_Wah", "WahPedal >Vol."},
+                      {4, "Patch/VolumePedalLocation", "Location"}, {5, "Patch/VolumePedalRange", "Range"}}},
+    {"Parallel Path", {{0, "Patch/ParallelPathEnable", "Parallel Path"}, {4, "Patch/ParallelPathMix", "Path Mix"}}},
+    {"Morph", {{0, "@ClearModule", "Clear Module"}, {1, "@ClearAll", "Clear All"}, {2, "Patch/MorphSwitchMode", "Momentary"},
+               {3, "@MorphButton", "Morph Button"},
+               {4, "Patch/MorphRampRise_AsTime", "Rise Time", "!Patch/TempoEnable"}, {4, "Patch/MorphRampRise_AsNote", "Rise Time", "Patch/TempoEnable"},
+               {5, "Patch/MorphRampFall_AsTime", "Fall Time", "!Patch/TempoEnable"}, {5, "Patch/MorphRampFall_AsNote", "Fall Time", "Patch/TempoEnable"},
+               {7, "System/MIDI/Controller011", "Morph Pedal"}}},
+    {"Effect Buttons", {{0, "@Fx1", "I"}, {1, "@Fx2", "II"}, {2, "@Fx3", "III"}, {3, "@Fx4", "IIII"}}},
+  });
+  add("Input", {
+    {"Input", {{4, "Input/NoiseGate Intensity", "Noise Gate"}, {5, "Input/InputCleanSense", "Clean Sens"},
+               {6, "Input/InputDistortedSense", "Dist. Sens"}, {7, "Global/InputSource", "Input Source"}}},
+  });
+  add("Output", {
+    {"Output Source", {{0, "Global/MainOutputPadSwitch", "Main Out -12 dB"}, {1, "Global/MonitorCabinetOff", "Monitor Cab Off"},
+                       {2, "Global/MonitorStereoEnable", "Monitor Stereo"}, {3, "Global/PureCabinetEnable", "Pure Cabinet"},
+                       {4, "Global/MainOutputSource", "Main Out"},
+                       {5, "Global/MonitorOutputSource", "Monitor Out", "!Global/MonitorStereoEnable"},
+                       {5, "Global/MonitorStereoOutputSource", "Monitor Out", "Global/MonitorStereoEnable"},
+                       {6, "Global/DirectOutputSource", "Direct Out"}, {7, "Global/SpdifOutputSource", "SPDIF Out"}}},
+    {"Output Volumes", {{0, "Master/Link MainOutput", "Main Out Link"}, {1, "Master/Link MonitorOutput", "Monitor Link"},
+                        {2, "Master/Link DirectOutput", "Direct Link"}, {3, "Master/Link Headphone", "Headph. Link"},
+                        {4, "Global/Main Volume", "Main Vol."}, {5, "Global/Monitor Volume", "Monitor Vol."},
+                        {6, "Global/Direct Volume", "Direct Vol."}, {7, "Global/Headphone Volume", "Headph. Vol."}}},
+    {"Monitor Output EQ", {{0, "Global/MonitorCabinetOff", "Monitor Cab Off"}, {4, "Global/MonitorOutputEqBass", "Bass"},
+                           {5, "Global/MonitorOutputEqMiddle", "Middle"}, {6, "Global/MonitorOutputEqTreble", "Treble"},
+                           {7, "Global/MonitorOutputEqPresence", "Presence"}}},
+    {"Main Output EQ", {{4, "Global/MasterOutputEqBass", "Bass"}, {5, "Global/MasterOutputEqMiddle", "Middle"},
+                        {6, "Global/MasterOutputEqTreble", "Treble"}, {7, "Global/MasterOutputEqPresence", "Presence"}}},
+    {"Output Filter", {{4, "Global/OutputLowCut", "Low Cut"}, {5, "Global/OutputHighCut", "High Cut"}}},
+    {"Output AddOns", {{0, "Master/Link SpdifOutput", "SPDIF Link"}, {1, "Global/SpdifClockSource", "=SPDIF Clock Src"}, {2, "Global/PureCabinetEnable", "Pure Cabinet"},
+                       {3, "Global/SpaceRouting", "Space >Headph."}, {4, "Global/Spdif Volume", "SPDIF Vol."},
+                       {5, "Global/SpdifClockFrequency", "SPDIF Clock"}, {6, "Global/PureCabinet", "Pure Cabinet"}, {7, "Global/Space", "Space"}}},
+    {"Aux In", {{0, "Global/AuxMonoSwitch", "Aux >Mono"}, {3, "Global/ProfilerLatencyControlDisable", "Constant Latency"},
+                {4, "Global/AuxToMainVolume", "Aux >Main"}, {5, "Global/AuxToMonitorVolume", "Aux >Monitor"},
+                {6, "Global/AuxToHeadphoneVolume", "Aux >Headph."}}},
+    {"Kemper Kone", {{0, "System/TwinConeEnable", "Kemper Kone"}, {1, "Global/MonitorStereoEnable", "Monitor Stereo"},
+                     {2, "Global/MonitorFakeCabinetOff", "=Monitor Cabinet"}, {3, "System/BassBoost", "Bass Boost"},
+                     {4, "Global/Monitor Volume", "Monitor Vol."}, {6, "System/SpeakerSelect", "Imprint Select"},
+                     {7, "System/Sweetening", "Sweetening", "!Global/MonitorCabinetOff"}, {7, "System/Directivity", "Directivity", "Global/MonitorCabinetOff"}}},
+  });
   add("System", {
-    {"knob", "Global/Tuner/MasterTune", "Master Tune"},
-    {"knob", "Global/Space", "Space"},
-    {"knob", "Global/PureCabinet", "Pure Cabinet"},
-    {"knob", "Global/Cabinet Blend", "Cabinet Blend"},
-    {"knob", "Global/Main Volume", "Main Volume"},
-    {"knob", "Global/Monitor Volume", "Monitor Volume"},
-    {"knob", "Global/Headphone Volume", "Headphone Vol"},
-    {"knob", "Global/Direct Volume", "Direct Volume"},
-    {"knob", "Global/DelayMixCtrl", "Delay Mix"},
-    {"knob", "Global/ReverbMixCtrl", "Reverb Mix"},
-    {"knob", "Global/RigChangeCrossfadeTime", "Rig Crossfade"},
+    {"User Interface", {{0, "System/RigBrowseAutoload", "Rig Autoload"}, {1, "System/RigKeyMorphBehaviour", "Rig Btn Morph"},
+                        {4, "System/QuickKeyFunction", "Quick Funct."}, {7, "Performance/Direct Select Enable", "Perf.Load"}}},
     // the DSP's looper (2026-11-21; MIDI CC 81 / 82, NRPN 125/88..94): its level and where it sits (Input = before the
     // rig, played through it; Output = after it, the default)
-    {"knob", "Global/LooperVolume", "Looper Volume"},
-    {"knob", "Global/LooperLocation", "Looper Loc."},
-    {"togglebutton", "Global/Tuner/TunerMute", "Tuner Mute"},
-    {"togglebutton", "Global/PureCabinetEnable", "Pure Cabinet"},
-    {"togglebutton", "Global/MonitorCabinetOff", "Monitor Cab Off"},
-    {"togglebutton", "Global/MainOutputPadSwitch", "Main Pad -12 dB"},
-    // pedal links (2026-11-21; the device's System Settings "Pedal Links", PanelLogic WahToVolume / WahToPitch / MorphToWah /
-    // MorphToPitch): what else a pedal moves. RackEngine keeps them (the model forgets globals at a rig change)
-    {"togglebutton", "System/MIDI/VolumePedal_to_Wah", "WahPed > Vol"},
-    {"togglebutton", "System/MIDI/PitchPedal_to_Wah", "WahPed > Pitch"},
-    {"togglebutton", "System/MIDI/Morph_to_Wah", "MorphPed > Wah"},
-    {"togglebutton", "System/MIDI/Morph_to_Pitch", "MorphPed > Pitch"},
-  });
-  add("Quick", {
-    {"knob", "Patch/Volume", "Rig Volume"},
-    {"knob", "Stack/Amp/Definition", "Definition"},
-    {"knob", "Stack/Amp/Clarity", "Clarity"},
-    {"knob", "Stack/Amp/PowerSagging", "Power Sagging"},
-    {"knob", "Stack/Amp/Pick", "Pick"},
-    {"knob", "Stack/Amp/Compressor", "Compressor"},
-    {"knob", "Stack/Amp/TubeShape", "Tube Shape"},
-    {"knob", "Stack/Amp/TubeBass", "Tube Bass"},
-    {"knob", "Input/InputCleanSense", "Clean Sens"},
-    {"knob", "Input/InputDistortedSense", "Dist Sens"},
-    {"knob", "Patch/Transpose", "Transpose"},
-    {"knob", "Patch/Panorama", "Panorama"},
+    {"Audio Setup", {{0, "Global/ProfilerLatencyControlDisable", "Constant Latency"}, {2, "Global/LooperLocation", "=Looper Location"},
+                     {4, "Global/RigChangeCrossfadeTime", "Rig X-Fade"}, {5, "Global/LoopLevelAdjustment", "FX Loop Level"},
+                     {6, "Global/LooperVolume", "Looper Volume"}}},
+    {"Cabinet Tweaks", {{3, "Global/PureCabinetEnable", "Pure Cabinet"}, {4, "Global/PureCabinet", "Pure Cabinet"}}},
+    // what else a pedal moves (2026-11-21; PanelLogic WahToVolume / WahToPitch / MorphToWah / MorphToPitch). RackEngine keeps
+    // the links (the model forgets globals at a rig change)
+    {"Pedal Links", {{0, "System/MIDI/VolumePedal_to_Wah", "WahPedal >Vol."}, {1, "System/MIDI/Morph_to_Wah", "MorphPedal >Wah"},
+                     {2, "System/MIDI/PitchPedal_to_Wah", "WahPedal >Pitch"}, {3, "System/MIDI/Morph_to_Pitch", "MorphPed. >Pitch"},
+                     {4, "System/MIDI/Controller011", "Morph Pedal"}, {5, "System/MIDI/Controller001", "Wah Pedal"},
+                     {6, "System/MIDI/Controller007", "Volume Pedal"}, {7, "System/MIDI/Controller004", "Pitch Pedal"}}},
+    {"Browser PrgChg", {{0, "@Assign", "Assign"}, {1, "@Unassign", "Unassign"}, {4, "MIDI/CurrentProgram", "PrgChg#"}}},
+    {"More", {{4, "Global/Cabinet Blend", "Cabinet Blend"}, {5, "Global/DelayMixCtrl", "Delay Mix"}, {6, "Global/ReverbMixCtrl", "Reverb Mix"}}},
   });
 }
 
@@ -253,27 +296,68 @@ void FirmwareUi::addPanelViews() {
 void FirmwareUi::addStompViews() {
   const std::string ns = "Effects/StompEffects/Stomp 1/";
   struct Def { const char* kind; const char* param; const char* label; const char* visible; };
+  auto put = [&](View& v, size_t at, const Def& d) {
+    ViewItem it;
+    it.kind = d.kind;
+    it.param = ns + d.param;
+    it.text = d.label;
+    std::string vis = d.visible;
+    bool neg = !vis.empty() && vis[0] == '!';
+    if (neg) vis.erase(0, 1);
+    if (!vis.empty() && vis.find('/') == std::string::npos) vis = ns + vis;   // a name in the stomp's own group
+    it.visible = (neg ? "!" : "") + vis;
+    if (nrpnFor(it.param) < 0) return;   // this firmware does not know the parameter
+    v.items.insert(v.items.begin() + (long)std::min(at, v.items.size()), std::move(it));
+  };
   auto add = [&](const char* id, std::initializer_list<Def> defs) {
     if (view(id)) return;
     View v;
     v.id = id;
-    for (const Def& d : defs) {
-      ViewItem it;
-      it.kind = d.kind;
-      it.param = ns + d.param;
-      it.text = d.label;
-      std::string vis = d.visible;
-      bool neg = !vis.empty() && vis[0] == '!';
-      if (neg) vis.erase(0, 1);
-      if (!vis.empty() && vis.find('/') == std::string::npos) vis = ns + vis;   // a name in the stomp's own group
-      it.visible = (neg ? "!" : "") + vis;
-      if (nrpnFor(it.param) < 0) continue;   // this firmware does not know the parameter
-      v.items.push_back(std::move(it));
-    }
+    for (const Def& d : defs) put(v, v.items.size(), d);
     if (v.items.empty()) return;
     m_viewIndex[v.id] = m_views.size();
     m_views.push_back(std::move(v));
   };
+  // What the device's pages have on top of the file's: read from profiler.bin like the pages below (2026-12-23). The switch makes
+  // the Rate knob a note value or a time (PanelModel::SyncToggle).
+  auto more = [&](const char* id, size_t at, const Def& d) {
+    const auto v = m_viewIndex.find(id);
+    if (v != m_viewIndex.end()) put(m_views[v->second], at, d);
+  };
+  for (const char* id : {"stomp_Tremolo", "stomp_ModulationFlangerSet", "stomp_ModulationPhaserSet"})
+    more(id, 99, {"togglebutton", "ToTempo", "To Tempo", ""});
+  more("stomp_EqStudio", 99, {"togglebutton", "ToTempo", "Steep Low", ""});
+  more("stomp_EqStudio", 99, {"togglebutton", "DelayFilterIntensitySwitch", "Steep High", ""});
+  more("stomp_AcousticSimulator", 99, {"knob", "Mix", "Mix", ""});
+  more("stomp_AcousticSimulator", 99, {"knob", "Volume", "Volume", ""});
+  more("stomp_DistortionSet1", 1, {"knob", "CompressorDrive", "Soft", "DistortionRecti Selected"});
+  if (m_viewIndex.count("stomp_DistortionSet2"))
+    for (ViewItem& it : m_views[m_viewIndex["stomp_DistortionSet2"]].items)   // the file's switch has no name: a choice of two
+      if (it.param == ns + "FullOCSwitchLPHP") { it.kind = "modeselection"; it.text = "HP / LP"; }
+  // The one-way Flanger and Phaser have a Rate of their own, up or down (the file shows ModulationRateBipolar, which does
+  // nothing, or the Rate of the others), and no tempo. viewForType takes these before the page of the whole family.
+  add("stomp_FlangerOneway", {
+      {"knob", "DelayRatio2_Rate", "Rate", ""},
+      {"knob", "ModulationDepth", "Depth", ""},
+      {"knob", "ModulationManualBipolar", "Manual", ""},
+      {"knob", "ModulationFeedback", "Feedback", ""},
+      {"knob", "StereoSpread", "Stereo", "Stomp Is Stereo"},
+      {"knob", "Mix", "Mix", ""},
+      {"knob", "Ducking", "Ducking", ""},
+      {"knob", "Volume", "Volume", ""},
+  });
+  add("stomp_PhaserOneway", {
+      {"knob", "DelayRatio2_Rate", "Rate", ""},
+      {"knob", "ModulationDepth", "Depth", ""},
+      {"knob", "ModulationManualBipolar", "Manual", ""},
+      {"knob", "ModulationFeedback", "Feedback", ""},
+      {"knob", "ModulationSpread", "Peak Spread", ""},
+      {"knob", "ModulationStages", "Stages", ""},
+      {"knob", "StereoSpread", "Stereo", "Stomp Is Stereo"},
+      {"knob", "Mix", "Mix", ""},
+      {"knob", "Ducking", "Ducking", ""},
+      {"knob", "Volume", "Volume", ""},
+  });
   // Kemper Fuzz: Drive, Volume, Trans. Shape, Trans. Tone | Impedance LP, Definition, Octa, Mix, and the
   // "True Impedance" switch (DelayFilterIntensitySwitch, a Disabled / Enabled list)
   add("stomp_KemperFuzz", {
@@ -298,9 +382,7 @@ void FirmwareUi::addStompViews() {
   // Re-read from profiler.bin on 2026-12-13 (both copies of the builder agree): the page loads the "To Tempo" switch
   // first, then Rate twice (ModulationRateTremoloAsNotation under the stomp's "Clock Enabled", ModulationRateTremoloAsTime
   // under "Time Enabled"), Skew = ModulationManual, Edge = ModulationEdge, Intensity = Mix, then Ducking and Volume.
-  // The switch was missing before. The Rate pair below still uses the Tremolo page's "Patch/Tempo Enabled" pair, not the
-  // device's "Clock Enabled" / "Time Enabled": PanelModel::ItemVisible does not evaluate those two yet, and two plain
-  // names would show both Rate knobs. So Rate always shows the notation twin, whatever ToTempo says.
+  // The Rate pair follows the page's own switch, whatever condition it has here (PanelModel::ItemVisible, 2026-12-19).
   add("stomp_TrSlicer", {
       {"knob", "ModulationRateTremoloAsNotation", "Rate", "Patch/Tempo Enabled"},
       {"knob", "ModulationRateTremoloAsTime", "Rate", "!Patch/Tempo Enabled"},
@@ -341,9 +423,9 @@ bool FirmwareUi::loadViews(const std::string& path, std::string& err) {
       View& v; int& blocks;
       // only the tempo conditions are inherited: other block conditions (FLOOR model, ...) were never evaluated and stay ignored
       static bool tempoVis(const std::string& e) { auto ends = [&](const char* x) { const size_t n = std::strlen(x); return e.size() >= n && e.compare(e.size() - n, n, x) == 0; }; return ends("Time Enabled") || ends("Clock Enabled"); }
-      void go(const xml::Node& p, int block, const std::string& bname = std::string(), const std::string& bvis = std::string()) {
+      void go(const xml::Node& p, int block, const std::string& bvis = std::string()) {
         for (const auto& c : p.children) {
-          if (c->name == "block") { go(*c, blocks++, c->get("id"), tempoVis(c->get("visible")) ? c->get("visible") : bvis); continue; }
+          if (c->name == "block") { go(*c, blocks++, tempoVis(c->get("visible")) ? c->get("visible") : bvis); continue; }
           if (c->name == "ref") {
             ViewItem it;
             it.param = c->get("is");
@@ -351,10 +433,9 @@ bool FirmwareUi::loadViews(const std::string& path, std::string& err) {
             it.text = c->get("text");
             it.visible = c->get("visible").empty() ? bvis : c->get("visible");   // a <block visible=...> applies to its items (dual delay Time / Clock Enabled)
             it.block = block;
-            it.blockName = bname;
             v.items.push_back(std::move(it));
           }
-          if (c->name != "view") go(*c, block, bname, bvis);
+          if (c->name != "view") go(*c, block, bvis);
         }
       }
     } w{v, blockCounter};
@@ -386,6 +467,7 @@ bool FirmwareUi::loadProfMidi(const std::string& path, std::string& err) {
         const int explicitId = parseInt(c->get("id"), -1);
         const int nrpn = explicitId >= 0 ? explicitId : (u.nrpnbase >= 0 ? u.nrpnbase + index : -1);
         if (u.nrpnbase >= 0) u.params.push_back(param);
+        if (const int shift = parseInt(c->get("shift"), 0)) m_shift[param] = shift;
         ++index;
         if (nrpn >= 0 && !param.empty()) {
           m_nrpnByPath.emplace(full, nrpn);
@@ -582,11 +664,12 @@ void FirmwareUi::loadFormatsCbor(const std::string& path) {
       std::vector<std::pair<int, std::string>> ordered;
       for (const auto& e : a.back().a) {
         // [entry, text, value] or, with attributes, [entry, text, attrs, value] (e.g. System.xml's LooperStateList;
-        // before 2026-11-21 those lists came out empty)
-        if (!isElement(e) || e.a[0].i != kEntry || e.a.size() < 3) continue;
-        const cbor::Value& val = e.a[2].isInt() ? e.a[2] : e.a.back();
+        // before 2026-11-21 those lists came out empty), or without a value: 0, 1, ... (the Tremolo's rates)
+        if (!isElement(e) || e.a[0].i != kEntry || e.a.size() < 2) continue;
+        const cbor::Value& val = e.a.size() > 2 && e.a[2].isInt() ? e.a[2] : e.a.back();
         if (!val.isInt()) continue;
-        if (const std::string* t = doc.str(e.a[1])) { entries[(int)val.i] = *t; ordered.emplace_back((int)val.i, *t); }
+        const int v = e.a.size() > 2 ? (int)val.i : (int)ordered.size();
+        if (const std::string* t = doc.str(e.a[1])) { entries[v] = *t; ordered.emplace_back(v, *t); }
       }
       if (!entries.empty()) {
         std::string q;
@@ -713,6 +796,11 @@ void FirmwareUi::resolveFormats() {
         else if (t == "Profiler/Global/Morph") e.f.morph = true;
         else if (m_lists.count(t)) e.f.list = t;
       }
+  for (const auto& s : m_shift)
+    for (auto& e : m_fmt[s.first]) {
+      e.f.shift = s.second;
+      for (int* v : {&e.f.min, &e.f.max, &e.f.center, &e.f.def}) *v *= *v > 0 ? 1 << s.second : 1;
+    }
   // aliases take the generic parameter's range (and rule/list unless they declare their own)
   for (auto& kv : m_fmt)
     for (auto& e : kv.second) {
@@ -792,11 +880,13 @@ std::string FirmwareUi::formatValue(const std::string& path, int v, bool* exact)
   const ParamFormat* pf = paramFormat(path);
   ParamFormat f = pf ? *pf : ParamFormat();
   if (!f.list.empty()) {
+    v >>= f.shift;
     auto l = m_lists.find(f.list);
     if (l != m_lists.end()) {
       auto e = l->second.find(v);
       if (e != l->second.end()) return e->second;
     }
+    v <<= f.shift;
   }
   std::string out;
   if (pf && m_arm.format(f, v, out)) return out;
@@ -827,6 +917,8 @@ std::string FirmwareUi::viewForType(int typeId) const {
   // (Kemper Fuzz, Double Tracker, the Slicers and the Autopanners have no page in the update file; addStompViews() adds them.)
   static const std::map<std::string, std::vector<std::string>> also = {
       {"MetalDS", {"DistortionMetal"}}, {"Tremolo", {"TremoloFXSet"}}};
+  for (const char* own : {"FlangerOneway", "PhaserOneway"})   // also in the set of a shared page, which comes first below
+    if (selectedMatches(own, typeId) == 1 && view(std::string("stomp_") + own)) return std::string("stomp_") + own;
   for (const auto& v : m_views) {
     if (v.id.compare(0, 6, "stomp_") != 0) continue;
     const std::string key = noSpaces(v.id.substr(6));
@@ -897,70 +989,8 @@ bool FirmwareUi::typeInSet(int typeId, const std::string& set) const {
   auto it = m_typeSets.find(set);
   return it != m_typeSets.end() && it->second.count(typeId);
 }
-// Effect category for menus: the most specific (smallest) "<Family>ColorSet" in Stomps.xml that lists the type,
-// with the suffix removed and CamelCase split ("DelayColorSet" -> "Delay"). Which sets exist comes from the firmware.
-std::string FirmwareUi::typeFamily(int typeId) const {
-  {   // the categories of the Rig Manager's effect list (owner's list from the iPad app, 2026-12-18); names in "( )" are hidden legacy types
-    static const char* const kCats[][2] = {
-      {"Wah", "wah wah|wah low pass|wah high pass|wah vowel filter|wah phaser|wah flanger|wah rate reducer|wah ring modulator|wah freq shifter|wah formant shift"},
-      {"Distortion", "kemper drive|green scream|plus ds|one ds|muffin|mouse|full oc|kemper fuzz|metal ds"},
-      {"Booster", "treble booster|lead booster|pure booster|wah pedal booster"},
-      {"Shaper", "bit shaper|octa shaper|soft shaper|hard shaper|wave shaper"},
-      {"Equalizer", "graphic equalizer|studio equalizer|metal equalizer|acoustic simulator|stereo widener|phase widener|delay widener|double tracker"},
-      {"Compressor", "compressor|auto swell"},
-      {"Noise Gate", "noise gate 2:1|noise gate 4:1"},
-      {"Chorus", "vintage chorus|hyper chorus|air chorus|micro pitch|vibrato|rotary speaker|tremolo"},
-      {"Phaser", "phaser|phaser vibe|phaser oneway"},
-      {"Flanger", "flanger|flanger oneway"},
-      {"Pitch Shifter", "transpose|pedal pitch|pedal vinyl stop|chromatic pitch|harmonic pitch|analog octaver"},
-      {"Delay", "single delay|dual delay|two tap delay|serial twotap delay|rhythm delay|quad delay|legacy delay"},
-      {"Pitch Delay", "crystal delay|loop pitch delay|freq shifter delay|dual chromatic|dual harmonic|dual crystal|dual loop pitch|melody chromatic|melody harmonic|quad chromatic|quad harmonic"},
-      {"Reverb", "spring reverb|natural reverb|easy reverb|echo reverb|cirrus reverb|formant reverb|ionosphere reverb|space|legacy reverb"},
-      {"Loop", "loop mono|loop stereo|loop distortion"},
-    };
-    std::string nm;
-    for (char c : typeName(typeId)) if (c != '(' && c != ')') nm += (char)std::tolower((unsigned char)c);
-    if (!nm.empty())
-      for (const auto& c : kCats) {
-        const std::string list = std::string("|") + c[1] + "|";
-        if (list.find("|" + nm + "|") != std::string::npos) return c[0];
-      }
-  }
-  const std::string* best = nullptr;
-  size_t bestN = 0;
-  for (const auto& kv : m_typeSets) {
-    const std::string& n = kv.first;
-    if (n.size() <= 8 || n.compare(n.size() - 8, 8, "ColorSet") != 0 || !kv.second.count(typeId)) continue;
-    if (!best || kv.second.size() < bestN) { best = &n; bestN = kv.second.size(); }
-  }
-  if (!best) {   // in no colour set: by the effect's name (owner, 2026-12-18: "Other" held effects that belong in a category)
-    std::string nm;
-    for (char c : typeName(typeId)) nm += (char)std::tolower((unsigned char)c);
-    std::vector<std::string> w;   // words, to match short keywords exactly ("ds", "eq")
-    { std::string cur; for (char c : nm + " ") { if (std::isalnum((unsigned char)c)) cur += c; else if (!cur.empty()) { w.push_back(cur); cur.clear(); } } }
-    auto word = [&](const char* k) { for (const auto& x : w) if (x == k) return true; return false; };
-    auto has = [&](const char* k) { return nm.find(k) != std::string::npos; };
-    if (has("wah")) return "Wah";
-    if (has("reverb") || has("hall") || has("plate") || has("spring") || has("room") || has("ionosphere") || has("shimmer")) return "Reverb";
-    if (has("delay") || has("echo") || has("freeze") || has("tape") || has("looper")) return "Delay";
-    if (has("pitch") || has("transpose") || has("harmon") || has("detune") || has("octav")) return "Pitch";
-    if (has("compress") || has("gate") || has("limiter") || has("sustain") || word("comp")) return "Dynamics";
-    if (word("eq") || has("equalizer") || has("graphic") || has("filter")) return "EQ / Filter";
-    if (has("chorus") || has("phaser") || has("flanger") || has("vibrato") || has("tremolo") || has("rotary") || has("widener") ||
-        has("slicer") || has("panner") || has("tracker") || has("vibe") || has("ring") || has("formant") || has("shifter") || has("space") || has("modul"))
-      return "Modulation";
-    if (word("ds") || has("drive") || has("distort") || has("fuzz") || has("boost") || has("muffin") || has("scream") || has("overdrive") || has("metal") || has("screamer"))
-      return "Distortion";
-    return std::string();
-  }
-  std::string out;
-  for (size_t i = 0; i + 8 < best->size(); ++i) {
-    const char c = (*best)[i];
-    if (i && c >= 'A' && c <= 'Z') out += ' ';
-    out += c;
-  }
-  return out;
-}
+// The category the device's own effect select screen puts the type in (Stomps.xml's ClassicCategoryList: type -> category)
+std::string FirmwareUi::typeFamily(int typeId) const { return typeId ? listText("ClassicCategoryList", typeId) : std::string(); }
 // The colour tables (ColorSetLedType / ColorSetDisplayType / ColorSetSTKLedType, indexed by type id) have
 // 183 entries in 14.2.x: types 0..182. Effects added later have larger ids -- Ionosphere Reverb 183, Spring
 // Reverb 193 -- and got no colour, so their LED never lit and the rig page's effect chain showed them as off

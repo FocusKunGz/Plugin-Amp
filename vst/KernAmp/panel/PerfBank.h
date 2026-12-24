@@ -74,6 +74,10 @@ class PerfBank {
   // nullptr if the track has no such event with at least `n` values. 16384 = the five slots on / off, 16448 + 32 * slot = a
   // slot's 16 values for external MIDI devices
   static uint8_t* MetaValues(std::vector<uint8_t>& meta, int id, size_t n);
+  // The slots' switches: one that is off is not loaded by a pedal, slot 1 is always on (manual 14.2 p. 327). Until 2026-12-23
+  // a rig stored into a slot here did not switch it on, so with slots 2-5 all off those that hold a rig count as on.
+  static std::array<bool, kSlots> SlotsOn(const Perf& p);
+  static void SetSlotsOn(Perf& p, const std::array<bool, kSlots>& on);
 
  private:
   bool writePerf(int id, std::string& err);

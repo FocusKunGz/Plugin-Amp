@@ -41,25 +41,6 @@ const Col kCols[] = {{"Name", 0.27f, 0}, {"Date", 0.16f, 2}, {"Author", 0.14f, 1
 const Col kPerfCols[] = {{"#", 0.07f, -1}, {"Name", 0.31f, -1}, {"Date", 0.21f, -1}, {"Author", 0.17f, -1}, {"Comment", 0.24f, -1}};
 constexpr float kCardH = 82, kCardLowH = 42, kCardHeadH = 24;   // a slot card of the right column (low on the Rigs page), and its title row
 
-// the module a chain button opens (the cell is "already open" when the model shows it, so a click does not close it again)
-Module ModuleOfButton(RackButton b) {
-  switch (b) {
-    case RackButton::Rig: return Module::Rig;
-    case RackButton::Input: return Module::Input;
-    case RackButton::StompA: return Module::StompA;
-    case RackButton::StompB: return Module::StompB;
-    case RackButton::StompC: return Module::StompC;
-    case RackButton::StompD: return Module::StompD;
-    case RackButton::Amp: return Module::Amp;
-    case RackButton::Cab: return Module::Cab;
-    case RackButton::X: return Module::X;
-    case RackButton::Mod: return Module::Mod;
-    case RackButton::Delay: return Module::Delay;
-    case RackButton::Reverb: return Module::Reverb;
-    case RackButton::Output: return Module::Output;
-    default: return Module::Count;
-  }
-}
 
 int effectSlot(RackButton b) {   // index into LcdState::chain*, -1 = not an effect slot
   switch (b) {
@@ -539,7 +520,7 @@ void RigManagerView::drawChain(IGraphics& g) {
   if (m_engine.Model().OpenModule() == Module::Amp || m_engine.Model().OpenModule() == Module::Cab)   // the list: pick another rig's amp / cabinet
     m_hits.push_back({IRECT(kr.L + 8, kr.T + 2, kr.L + 36, kr.T + 28), 18, 0});
   g.DrawText(IText(14.f, led, "Roboto-Regular", EAlign::Near, EVAlign::Middle),
-             clip(L.slotName.empty() ? L.title : L.slotName + ": " + L.title, 270, 14).c_str(), IRECT(kr.L + 40, kr.T + 4, kr.L + 320, kr.T + 26));
+             clip(L.slotName.empty() ? L.title : L.plain || L.morphPage ? L.slotName : L.slotName + ": " + L.title, 270, 14).c_str(), IRECT(kr.L + 40, kr.T + 4, kr.L + 320, kr.T + 26));
   {  // morph bar: rig sound (red) .. morph sound (blue); drag to move the position
     m_morphBar = IRECT(kr.MW() - 220, kr.T + 5, kr.MW() + 220, kr.T + 25);
     g.FillRoundRect(IColor(255, 30, 30, 32), m_morphBar.GetPadded(3.f), 4.f);
@@ -621,7 +602,7 @@ void RigManagerView::drawChain(IGraphics& g) {
         }
       }
       val = knobs[j].value;
-      m_hits.push_back({IRECT(cx - 26, cy - 26, cx + 26, cy + 26), 12, (int)j});
+      m_hits.push_back({IRECT(cx - 26, cy - 26, cx + 26, cy + 26), 12, knobs[j].index});
     } else {
       const PanelModel::ModuleControl& s = switches[j - knobs.size()];
       const bool on = s.on;
@@ -630,7 +611,7 @@ void RigManagerView::drawChain(IGraphics& g) {
       g.FillCircle(on ? IColor(255, 210, 255, 236) : IColor(255, 50, 50, 54), cx, cy, 7.f);
       if (on) g.DrawCircle(led, cx, cy, 10.f, nullptr, 1.5f);
       val = !s.value.empty() ? s.value : on ? "On" : "Off";
-      m_hits.push_back({IRECT(cx - 20, cy - 20, cx + 20, cy + 20), 11, (int)(j - knobs.size())});
+      m_hits.push_back({IRECT(cx - 20, cy - 20, cx + 20, cy + 20), 11, s.index});
     }
     g.DrawText(IText(12.f, led, "Roboto-Regular", EAlign::Center, EVAlign::Middle), clip(val, kw - 6, 12).c_str(),
                IRECT(cx - kw / 2, top + 62, cx + kw / 2, top + 77));
@@ -827,7 +808,7 @@ void RigManagerView::save(bool asNew) {   // Save = replace the loaded rig's fil
   refresh();
 }
 
-// Knob / switch i of the open module is soft knob i % 4 of page i / 4: show that page, act, put the rack's page back.
+// The open module's knob / switch with that index is soft knob index % 4 of page index / 4: show that page, act, put the rack's page back.
 void RigManagerView::onPage(int idx, const std::function<void(int)>& f) {
   PanelModel& pm = m_engine.Model();
   const int old = pm.Page();
@@ -1229,12 +1210,12 @@ void RigManagerView::chooseMore() {
 
 // With altKey() a soft knob edits that parameter's Morph value instead of its own; `remove`: it is not morphed any more
 bool RigManagerView::morphEdit(int idx, double d01, bool remove) {
-  std::vector<PanelModel::ModuleControl> k, sw;
-  m_engine.Model().ModuleControls(k, sw);
-  if (idx < 0 || idx >= (int)k.size() || k[idx].nrpn < 0) return false;
-  const int n = k[idx].nrpn;
-  if (remove) m_engine.Model().SetValue(kMorphId + n, -1);
-  else if (!m_engine.EditMorphTarget(n, d01)) m_note = k[idx].label + " cannot be morphed (as on the device)";
+  std::vector<PanelModel::ModuleControl> ks, sw;
+  m_engine.Model().ModuleControls(ks, sw);
+  const auto k = std::find_if(ks.begin(), ks.end(), [&](const auto& c) { return c.index == idx; });
+  if (k == ks.end()) return false;
+  if (remove) m_engine.Model().SetValue(kMorphId + k->nrpn, -1);
+  else if (!m_engine.EditMorphTarget(k->nrpn, d01)) m_note = k->label + " cannot be morphed (as on the device)";
   return true;
 }
 

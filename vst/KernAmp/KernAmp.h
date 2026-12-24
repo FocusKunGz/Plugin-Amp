@@ -96,7 +96,10 @@ public:
   double KnobValue(kernamp::RackKnob k) const override;
   void KnobMoved(kernamp::RackKnob k, double delta) override;
   void KnobReset(kernamp::RackKnob k) override;
-  void ButtonPressed(kernamp::RackButton b) override;
+  void ButtonPressed(kernamp::RackButton b) override { mRack.KeyDown(b); FlushPanelWrites(); }
+  void ButtonReleased(kernamp::RackButton) override { mRack.KeyUp(); FlushPanelWrites(); }
+  bool TextWanted(std::string& text) override { return mRack.TextWanted(text); }
+  void TextEntered(const std::string& text) override { mRack.TextEntered(text); FlushPanelWrites(); }
   std::string RigName() const override { return mRack.RigName(); }
   bool RenameRig(const std::string& name) override { return mRack.RenameRig(name); }
   std::string PerformanceName() const override { return mRack.PerformanceName(); }
@@ -109,8 +112,8 @@ public:
   // Uses dir as the DSP segment folder if it holds segment files (saved, engine re-warmed); false = none there.
   bool SetSegmentFolder(const std::string& dir);
   float ButtonLight(kernamp::RackButton b) const override { return mRack.ButtonLight(b); }
-  int Mode() const override { return mPanelMode; }
-  void SetMode(int mode) override { mPanelMode = mode; mRack.SetMode(mode); FlushPanelWrites(); RedrawPanel(); }
+  int Mode() const override { return mRack.Mode(); }
+  void SetMode(int mode) override { mRack.SetMode(mode); FlushPanelWrites(); RedrawPanel(); }
 
   // Project state: the parameters plus this instance's rig, so every instance in a project comes back with
   // its own rig (config.json only holds the rig the last instance loaded). Reads the older params-only
@@ -131,6 +134,7 @@ public:
   bool OnHostProgramChange(int idx) override { mPendingProgram.store(idx, std::memory_order_relaxed); return true; }   // see KernAmp.cpp (VST3 "Program" parameter)
   bool OnMessage(int msgTag, int ctrlTag, int dataSize, const void* pData) override;
   void OnUIOpen() override;
+  void OnUIClose() override { mRack.PanelClosed(); }
 #endif
 
 private:
@@ -142,6 +146,8 @@ private:
   void UpdateLiveButton();
   void ToggleLiveMode();
   void RequestRewarm();          // mRack.Configure(current config) + seed the mirrored host params
+  static std::string SessionPath();
+  void SaveSession();
   // Window scale: "auto" = 1.3x shrunk to fit the screen, else the factor stored in the config (Size menu)
   float UiScale();
   void ShowSizeMenu(IControl* caller);
@@ -175,7 +181,7 @@ private:
   // Rig Manager network device (created on the first idle tick; serves once the engine is warm). Declared
   // after mRack, so it is destroyed first.
   std::unique_ptr<kernamp::RmLink> mRmLink;
-  int mPanelMode = 2;                      // browser
+
   std::string mImportNote;                 // result of the last kaos.bin import (status line)
 
   kernamp::Config mConfig;
@@ -235,6 +241,7 @@ private:
   std::atomic<uint32_t> mCcHead{0}, mCcTail{0};
   // UI thread: NRPN address / value MSB being assembled (CC 99/98, 6), -1 = none; mode before CC 31 opened the tuner
   int mNrpnMsb = -1, mNrpnLsb = -1, mNrpnValMsb = 0, mModeBeforeTuner = -1;
+  bool mTunerByVolume = false;   // the volume pedal opened the tuner
   void HandleMidiCC(int cc, int value);   // UI thread
 
   // Hero spectrum analyzer: the amp output is pushed from the audio thread; the FFT runs on the

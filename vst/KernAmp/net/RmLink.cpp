@@ -465,7 +465,7 @@ bool RmLink::Idle(RackEngine& rack) {
     // is in Perform -- 2026-11-19, the owner turned the knob to PERFORM after connecting and RM never learned it.
     const bool mode = kv.first == kLastMainMode || kv.first == kSelectedMode;
     const std::string path = rack.Firmware().pathFor(kv.first);
-    if (!mode && (path.empty() || path.compare(0, 3, "UI/") == 0 || rmControl(kv.first))) continue;
+    if (!mode && (path.empty() || path.compare(0, 3, "UI/") == 0 || rmControl(kv.first) || kv.first >= kPedalKnob)) continue;
     if (active && !m_announcePending) {
       m_server.Send(mode ? rmnet::RmSession::SysexParamMessage(kv.first, kv.second) : rmnet::RmSession::ParamMessage(kv.first, kv.second));
       if (!kLogPath.empty()) log("rig manager: -> " + std::to_string(kv.first) + " = " + std::to_string(kv.second));

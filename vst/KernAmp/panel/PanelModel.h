@@ -16,7 +16,9 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -25,7 +27,8 @@ namespace kernamp {
 
 enum class Module : int {
   Input, StompA, StompB, StompC, StompD, Amp, Eq, Cab, X, Mod, Delay, Reverb, Output, Rig,
-  System, Quick,   // SYSTEM / QUICK keys: pages FirmwareUi puts together (the device's are not in the update file)
+  System,
+  Tempo, VolumePedal,   // no pages of their own: what "Lock Tempo" and "Lock Vol.Pedal" on the RIG pages lock
   Count
 };
 
@@ -34,13 +37,28 @@ struct LedState {
   bool on = false;
 };
 
+// A list over the page: what BROWSE, TYPE and the rig page's first two soft keys go through (RackEngine fills it)
+struct ListView {
+  enum Kind { None, Names, Columns, Box } kind = None;
+  struct Row { std::string text; bool heading = false, factory = false; };
+  std::string title, count;                 // Names: the bar over the list; Box: the title
+  std::array<std::vector<Row>, 3> rows;     // Names: [0], eight; Columns: category, type, preset, four each; Box: [0], six
+  int sel = -1;                             // the row under the cursor (Columns: in all three)
+  std::vector<Row> info;                    // Names: about that entry, in the box beside the list
+  int key = 0;                              // Box: it opens under this soft key
+  std::array<std::string, 4> soft;          // Names, Columns: the soft keys while it is open
+  std::array<bool, 4> softOn{};
+  std::array<uint8_t, 4> icon{};            // ...LcdState::softIcon
+};
+
 struct LcdState {
   bool noFirmware = true;          // nothing to show: FirmwareUi not loaded
   std::string message;             // shown instead of the pages when noFirmware or no rig
   bool home = true;                // rig/browse page vs. an edit page
   std::array<std::string, 4> softButton;
   std::array<bool, 4> softButtonOn{};
-  std::array<uint8_t, 4> softIcon{};     // tab icon: 0 none, 1 filter (eye), 2 sort
+  std::array<uint8_t, 4> softIcon{};     // tab icon: 0 none, 1 filter (eye), 2 sort, 3 an empty box, 4 a ticked one
+  ListView list;
   std::array<std::string, 9> chainTag;   // home: A B C D | stack | X MOD DLY REV
   std::array<std::string, 9> chainName;  // the effect type's full name ("" = empty slot; the amp: its tag) -- Rig Manager's chain strip
   std::array<bool, 9> chainOn{};
@@ -56,6 +74,7 @@ struct LcdState {
   std::string title;               // home: rig name; edit: module / effect type name
   std::string subtitle;            // edit: page "n/m"
   std::string info1, info2;        // home: rig author / date
+  std::string symbols;             // home: "c" the tempo comes from the host, "*" a favourite
   std::array<std::string, 4> knobLabel, knobValue;
   int page = 0, pages = 1;         // edit page index / count
   bool dialog = false;             // a question / notice over the page (title + text, soft-button answers)
@@ -68,7 +87,11 @@ struct LcdState {
   // stored in brackets and a bar (popupBar 0..1, -1 = no bar: the full-width popup is used)
   std::string popupOrig;
   float popupBar = -1;
-  bool plain = false;              // edit page of INPUT / OUTPUT / RIG / SYSTEM / QUICK: no signal chain over the name box
+  bool plain = false;              // edit page of INPUT / OUTPUT / RIG / SYSTEM: no signal chain over the name box
+  bool morphPage = false;          // ...but on RIG's Morph page: filled there are the modules with Morph values
+  std::array<bool, 9> chainMorph{};
+  std::string note;                // a line in the box beside the page's name
+  std::array<bool, 4> knobMorph{}; // the parameter under that soft knob has a Morph value
   // PROFILER mode page (mode 4, RackEngine's Classic Profiling): state in the title box, a side note (Return
   // Level, time), the explanation / result text (may contain '\r' line breaks), soft-button tabs as usual
   bool profiling = false;
@@ -80,7 +103,7 @@ struct LcdState {
   bool tunerValid = false;         // tuner: a pitch was detected
   std::string tunerNote;           // "A", "C#" ...
   int tunerOctave = 0;
-  float tunerCents = 0, tunerHz = 0;
+  float tunerCents = 0;
   // the device's tuner screen (2026-12-13): soft button 1 "Mute Signal" (Global/Tuner/TunerMute), 2 the display style
   // ("Bubble Tuner"), 4 "Tuner@Volume 0" (Global/Volume0TunerEnable), knob 1 "Reference Pitch" (Global/Tuner/MasterTune,
   // shown as "A= <440.0>"); tunerPhase (0..1) moves the bricks of the bubble tuner while the pitch is off
@@ -93,7 +116,7 @@ struct LcdState {
   std::string perfName, perfSource;
   int perfNumber = 0, perfCount = 0, perfActive = -1;
   std::array<std::string, 5> perfSlot;
-  std::array<bool, 5> perfSlotEmpty{};
+  std::array<bool, 5> perfSlotEmpty{}, perfSlotOn{};
 };
 
 struct ProfilingView {
@@ -108,11 +131,12 @@ struct PerformView {
   std::string name, source;
   int number = 0, count = 0, active = -1;
   std::array<std::string, 5> slots;
-  std::array<bool, 5> empty{};
+  std::array<bool, 5> empty{}, on{};
 };
 
 struct PanelState {
   std::array<LedState, (size_t)Module::Count> moduleLed{};
+  std::array<float, 3> tunerLed{};      // the three lights at the mode knob's TUNER position: flat, in tune, sharp (0..1)
   LcdState lcd;
   double gain = 0;        // 0..1, Stack/Amp/Gain (drives the GAIN LED ring)
   std::array<bool, 3> sectionMuted{};   // STOMPS, STACK, EFFECTS sections bypassed
@@ -123,28 +147,30 @@ class PanelModel {
  public:
   void SetFirmware(const FirmwareUi* fw) { m_fw = fw; Rebuild(); }
   // nullptr: no rig (LCD says so). `bootStream` (the ARM->DSP stream the engine is given) seeds the
-  // values of everything the rig file does not carry -- output volumes, EQs and other globals.
-  void SetRig(const KiprRig* rig, const std::vector<uint8_t>* bootStream = nullptr);
+  // values of everything the rig file does not carry -- output volumes, EQs and other globals. `edits`: changes
+  // of the rig that are not in its file; nothing is queued for the DSP (they are in the stream it gets). `modified`: so is
+  // more than parameters (another profile, a pasted rig).
+  void SetRig(const KiprRig* rig, const std::vector<uint8_t>* bootStream = nullptr, const std::map<int, int>& edits = {}, bool modified = false);
 
   // ---- panel events ----
   void PressModule(Module m);               // open/close that module's page
   void PressExit() { m_open = Module::Count; m_page = 0; Rebuild(); }
-  void PressOnOff();                        // toggle the open module's on/off parameter
+  void PressOnOff() { ToggleModule(m_open); }   // the open module's on/off parameter
+  bool ToggleModule(Module m);              // that module's, open or not; false: it has none (an empty slot)
   void PressPage(int dir);                  // -1 / +1
   void PressSoftButton(int i);              // toggle the parameter under soft button i (0..3)
   int OnValue(int nrpn) const;              // what a switch is set to: 1, but Rotary Speaker's Fast is 16383 (to the DSP 1 is still Slow)
   void TurnSoftKnob(int i, double delta);   // delta in full-scale units (1.0 = whole range)
   void SetGain(double v01);                 // GAIN knob
-  // TYPE knob: the open stomp slot's effect type, one step through `types` (the firmware's type list,
-  // in order); an empty slot gets switched on with its first effect. False if no stomp slot is open.
-  bool StepType(int dir, const std::vector<std::pair<int, std::string>>& types);
   int StompTypeNrpn() const;                // NRPN of the open stomp slot's Type, -1 if none
-  bool SetType(int type);                   // the open stomp slot gets this effect type (defaults as StepType)
+  // The open stomp slot gets this effect type, with the firmware's default settings or (keep) the slot's own as they are -- an
+  // empty slot has none, and gets switched on with its first effect. One step of UNDO; false: nothing changed.
+  bool SetType(int type, bool keep = false);
   int Page() const { return m_page; }
   void SetPage(int p) { m_page = std::max(0, p); Rebuild(); }
-  // Every knob and switch of the open module, whatever the LCD page (the Rig Manager shows them all at once). Knob i / switch i
-  // is soft knob / key i % 4 of page i / 4, so SetPage(i / 4) + the soft-knob calls act on it.
-  struct ModuleControl { std::string label, value; double v01 = 0; bool on = false; int nrpn = -1; };
+  // Every knob and switch of the open module, whatever the LCD page (the Rig Manager shows them all at once). It is soft knob /
+  // key index % 4 of page index / 4, so SetPage(index / 4) + the soft-knob calls act on it.
+  struct ModuleControl { std::string label, value; double v01 = 0; bool on = false; int nrpn = -1, index = 0; };
   void ModuleControls(std::vector<ModuleControl>& knobs, std::vector<ModuleControl>& switches) const;
   Module OpenModule() const { return m_open; }
 
@@ -152,28 +178,32 @@ class PanelModel {
   // unit order; empty for modules without one (output, rig).
   std::vector<int> ModuleUnit(Module m) const;
   // Writes several values as one undo step (undoable) or as plain changes (e.g. a locked module
-  // re-applied after a rig change).
-  void ApplyValues(const std::vector<std::pair<int, int>>& values, bool undoable);
+  // re-applied after a rig change). False: they were that already.
+  bool ApplyValues(const std::vector<std::pair<int, int>>& values, bool undoable);
   // A device setting (not part of the rig): written to the DSP, not an edit, not undoable.
   void SetGlobal(int nrpn, int v);
   // main mode and the tuner reading (see LcdState::mode)
   void SetMode(int mode, const std::string& message = std::string());
-  void SetTuner(bool valid, const std::string& note, int octave, float cents, float hz);
-  // the INPUT LED follows the guitar level (RackEngine::updateInputLed); true when it changed. Rebuild keeps it.
-  bool SetInputLed(uint32_t rgb, bool on) {
-    LedState& l = m_state.moduleLed[(size_t)Module::Input];
+  void SetTuner(bool valid, int midiNote, float cents);
+  // the INPUT / OUTPUT LED follows the level (RackEngine::updateLights); true when it changed. Rebuild keeps it.
+  bool SetLevelLed(Module m, uint32_t rgb, bool on) {
+    LedState& l = m == Module::Input ? m_inputLed : m_outputLed;
     const bool same = l.rgb == rgb && l.on == on;
-    m_inputLed = {rgb, on};
-    l = m_inputLed;
+    l = {rgb, on};
+    if (!m_lockView) m_state.moduleLed[(size_t)m] = l;
     return !same;
   }
+  bool SetTunerLeds(const std::array<float, 3>& v) { const bool same = v == m_state.tunerLed; m_state.tunerLed = v; return !same; }
   void Refresh() { Rebuild(); }   // the rig's strings changed under the model (a rename written to the file)
   void ToggleTunerStyle() { m_tunerBubble = !m_tunerBubble; Rebuild(); }   // soft key 2 of the tuner screen
-  float TunerReferenceHz() const;   // the Reference Pitch (Master Tune) the tuner measures against, 440 by default
+  void ToggleTunerSharps() { m_tunerSharps = !m_tunerSharps; Rebuild(); }  // soft key 3: "C#" instead of "Db"
+  bool TunerBubble() const { return m_tunerBubble; }
+  bool TunerSharps() const { return m_tunerSharps; }
   void SetPerform(const PerformView& v) { m_perform = v; Rebuild(); }
   void SetProfiling(const ProfilingView& v) { m_profiling = v; Rebuild(); }
   // Modules shown as locked (kept across rig changes); drawn on the LCD.
-  void SetLocked(const std::array<bool, (size_t)Module::Count>& locked) { m_locked = locked; Rebuild(); }
+  void SetLocked(const std::array<bool, (size_t)Module::Count>& locked);
+  void SetLockView(bool on) { m_lockView = on; Rebuild(); }   // LOCK pressed: the modules' lights show which are locked
   // Rig Manager: the Amp page also carries Gain and the tone stack (Bass / Mid / Treble ...); the rack panel has them on the
   // GAIN knob and the EQ page
   void SetAmpWithEq(bool b) { if (m_ampWithEq != b) { m_ampWithEq = b; Rebuild(); } }
@@ -184,11 +214,12 @@ class PanelModel {
   // module page while open; its soft knobs / buttons are the engine's (SoftKnobNrpn / the button NRPNs are -1).
   struct CustomPage {
     bool open = false;
-    std::string title, subtitle;
+    std::string title, subtitle, note;
     std::array<std::string, 4> knobLabel, knobValue, soft;
     std::array<bool, 4> softOn{};
     std::array<double, 4> knob01{};   // the soft knobs' LED rings
   };
+  void SetList(const ListView& v) { m_list = v; Rebuild(); }
   void SetCustomPage(const CustomPage& p) { m_custom = p; Rebuild(); }
   const CustomPage& Custom() const { return m_custom; }
 
@@ -199,7 +230,11 @@ class PanelModel {
   // loaded or stored, as nrpn -> value: what STORE writes into the rig file.
   const std::map<int, int>& Edits() const { return m_edited; }
   // STORE wrote the edits into the rig file: they are what the file has now (LoadedValue)
-  void ClearEdits() { for (const auto& kv : m_edited) m_loaded[kv.first] = kv.second; m_edited.clear(); Rebuild(); }
+  void ClearEdits() { for (const auto& kv : m_edited) m_loaded[kv.first] = kv.second; m_edited.clear(); m_modified = false; Rebuild(); }
+  // The "E" of the home page: the rig differs from its file. Not by a locked module (it is the same in every rig) or a
+  // setting of the device (MASTER VOLUME ...); those are in Edits() as well.
+  bool Edited() const;
+  bool Modified() const { return m_modified; }
   // The value the loaded rig (with its boot stream) had when it was loaded or last stored, `def` if none: what a
   // double-click on a knob goes back to (2026-11-20)
   int LoadedValue(int nrpn, int def = -1) const { auto it = m_loaded.find(nrpn); return it == m_loaded.end() ? def : it->second; }
@@ -222,8 +257,14 @@ class PanelModel {
   bool DialogOpen() const { return m_dialog.open; }
   int SoftKnobNrpn(int i) const { return i >= 0 && i < 4 ? m_knobNrpn[(size_t)i] : -1; }
   int SoftButtonNrpn(int i) const { return i >= 0 && i < 4 ? m_buttonNrpn[(size_t)i] : -1; }
-  bool CanToggleOnOff() const { return OnOffNrpn() >= 0; }   // the open module has an on/off switch
-  bool OpenModuleOn() const { const int n = OnOffNrpn(); return n >= 0 && Value(n, 0) != 0; }
+  // The keys of our own pages that are no parameters ("action" items): which one is under soft key i ("" = none), and how it looks,
+  // which RackEngine answers -- also for a page's title (text: LcdState::note) and "Home" (text: LcdState::symbols)
+  const std::string& SoftAction(int i) const { return m_action[(size_t)i]; }
+  struct KeyLook { bool on = false; uint8_t icon = 0; std::string label, text; };   // label: instead of the page's; text: in the place of the knob under it
+  std::function<KeyLook(const std::string&)> keyLook;
+  bool CanToggleOnOff() const { return OnOffNrpn(m_open) >= 0; }   // the open module has an on/off switch
+  bool OpenModuleOn() const { return ModuleOn(m_open); }
+  bool ModuleOn(Module m) const { const int n = OnOffNrpn(m); return n >= 0 && Value(n, 0) != 0; }
   double SoftKnobValue01(int i) const;
   double Norm01(int nrpn, int value) const;   // a value of that parameter as a knob position 0..1
   const ParamFormat* SemitoneFormat(int nrpn) const;   // the format of a parameter whose knob goes step by step, else null
@@ -255,7 +296,7 @@ class PanelModel {
   void Rebuild();
   int StompSlot(Module m) const;            // 1..8 for stomp modules, 0 otherwise
   int TypeOf(Module m) const;               // effect type id in a stomp slot, 0 if empty/not a stomp
-  int OnOffNrpn() const;                    // on/off NRPN of the open module, -1 if none (or an empty slot)
+  int OnOffNrpn(Module m) const;            // a module's on/off NRPN, -1 if none (or an empty slot)
   std::string ViewIdFor(Module m) const;
   std::string SlotPath(const std::string& viewParam, int slot) const;
   bool ItemVisible(const ViewItem& it, int slot) const;
@@ -273,24 +314,29 @@ class PanelModel {
   std::array<int, 4> m_knobNrpn{{-1, -1, -1, -1}}, m_buttonNrpn{{-1, -1, -1, -1}};
   std::array<std::string, 4> m_buttonPath;   // the parameter path of that key
   std::array<std::string, 4> m_buttonList;   // a "modeselection" soft key: the id of its value list (the key steps through it), else empty
+  std::array<std::string, 4> m_action;
   PanelState m_state;
   std::array<std::string, 4> m_browseTab;
   std::array<bool, (size_t)Module::Count> m_locked{};
+  std::set<int> m_lockedNrpns;                 // their parameters
+  bool m_lockView = false;
+  bool m_modified = false;
   bool m_ampWithEq = false;
   int m_mode = 2;
   PerformView m_perform;
   CustomPage m_custom;
+  ListView m_list;
   std::array<double, 4> m_semitoneAcc{};   // soft-knob movement of a pitch parameter not yet a whole semitone
   ProfilingView m_profiling;
   struct { bool open = false; std::string label, value, orig; float bar = -1; } m_popup;
   std::string m_modeMessage;
-  struct { bool valid = false; std::string note; int octave = 0; float cents = 0, hz = 0; } m_tuner;
+  struct { bool valid = false; int note = 0; float cents = 0; } m_tuner;
   float m_tunerPhase = 0;
-  bool m_tunerBubble = true;
-  LedState m_inputLed;
+  bool m_tunerBubble = true, m_tunerSharps = false;
+  LedState m_inputLed, m_outputLed;
 
   struct Change { int nrpn, before, after; double at; int group; };   // group != 0: undone together
-  int m_group = 0, m_groupNext = 1;   // current undo group (StepType), 0 = none
+  int m_group = 0, m_groupNext = 1;   // current undo group (ApplyValues), 0 = none
   void apply(int nrpn, int v, bool record, bool edit = true);
   std::map<int, int> m_edited;
   std::vector<Change> m_undo, m_redo;
