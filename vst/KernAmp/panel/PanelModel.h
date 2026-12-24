@@ -32,7 +32,10 @@ enum class Module : int {
   Tempo, VolumePedal,   // no pages of their own: what "Lock Tempo" and "Lock Vol.Pedal" on the RIG pages lock
   Performance,          // behind PERFORM's soft key Edit
   FixedFx,              // the first of the MK 2's eight fixed effects (kFixedFx): pages of RIG, each locked on its own
-  Count = FixedFx + 8
+  EffectButton = FixedFx + 8,   // what I..IIII switch in this rig: locked along with it (RackEngine::lockButtons)
+  Stack = EffectButton + 4,     // AMP and CABINET together: the page behind STACK held down
+  Scales,                       // the rig's two user scales, behind the harmony effects' soft keys
+  Count
 };
 
 struct LedState {
@@ -145,7 +148,7 @@ struct PanelState {
   std::array<LedState, (size_t)Module::Count> moduleLed{};
   std::array<float, 3> tunerLed{};      // the three lights at the mode knob's TUNER position: flat, in tune, sharp (0..1)
   LcdState lcd;
-  double gain = 0;        // 0..1, Stack/Amp/Gain (drives the GAIN LED ring)
+
   std::array<bool, 3> sectionMuted{};   // STOMPS, STACK, EFFECTS sections bypassed
   bool rigLoaded = false;
 };
@@ -162,14 +165,15 @@ class PanelModel {
 
   // ---- panel events ----
   void PressModule(Module m);               // open/close that module's page
-  void PressExit() { m_open = Module::Count; m_page = 0; Rebuild(); }
+  void PressExit() { m_open = m_open == Module::Scales ? m_scalesFrom : Module::Count; m_page = m_open == Module::Count ? 0 : m_scalesPage; Rebuild(); }
+  void OpenScales(int page);                // from the page of the effect that uses them, and EXIT goes back there
   void PressOnOff() { ToggleModule(m_open); }   // the open module's on/off parameter
   bool ToggleModule(Module m);              // that module's, open or not; false: it has none (an empty slot)
   void PressPage(int dir);                  // -1 / +1
   void PressSoftButton(int i);              // toggle the parameter under soft button i (0..3)
   int OnValue(int nrpn) const;              // what a switch is set to: 1, but Rotary Speaker's Fast is 16383 (to the DSP 1 is still Slow)
   void TurnSoftKnob(int i, double delta);   // delta in full-scale units (1.0 = whole range)
-  void SetGain(double v01);                 // GAIN knob
+
   int StompTypeNrpn() const;                // NRPN of the open stomp slot's Type, -1 if none
   // The open stomp slot gets this effect type, with the firmware's default settings or (keep) the slot's own as they are -- an
   // empty slot has none, and gets switched on with its first effect. One step of UNDO; false: nothing changed.
@@ -256,6 +260,7 @@ class PanelModel {
   bool CanUndo() const { return !m_undo.empty(); }
   int UndoNrpn() const { return m_undo.empty() ? -1 : m_undo.back().nrpn; }   // what UNDO / REDO would change
   int RedoNrpn() const { return m_redo.empty() ? -1 : m_redo.back().nrpn; }
+  bool StepIsGroup(bool undo) const { const auto& v = undo ? m_undo : m_redo; return !v.empty() && v.back().group; }   // several values
   bool CanRedo() const { return !m_redo.empty(); }
   void Undo();
   void Redo();
@@ -293,6 +298,9 @@ class PanelModel {
   bool CanMorph(int nrpn) const;              // the firmware can morph it
   std::map<int, int> MorphTargets() const;    // parameter -> its Morph value (a value of the model under kMorphId), where it has one
   double Knob01(int nrpn) const;
+  bool Liquid() const { return Value(kAmpType) > 1; }   // the rig is a Liquid Profile
+  // As the device shows it, the amp's own knobs in the scale of a Liquid Profile's amp model
+  std::string Format(const std::string& path, int value, bool* exact = nullptr) const { return m_fw->formatValue(m_fw->ampScale(path, Value(kAmpType)), value, exact); }
 
   // (nrpn, 14-bit value) writes the DSP should receive, in order; clears the queue.
   std::vector<std::pair<int, int>> TakePendingWrites();
@@ -302,7 +310,7 @@ class PanelModel {
   // the LCD and knobs kept showing the rig's own value while the sound morphed), else Value(). Value() stays the rig's value:
   // it is what STORE writes and what the morph is computed from.
   int ShownValue(int nrpn, int def = 0) const { auto it = m_morphShown.find(nrpn); return it == m_morphShown.end() ? Value(nrpn, def) : it->second; }
-  bool MorphShown(int nrpn, int& v) const { auto it = m_morphShown.find(nrpn); if (it == m_morphShown.end()) return false; v = it->second; return true; }
+
   void SetMorphShown(const std::map<int, int>& shown) { if (shown == m_morphShown) return; m_morphShown = shown; Rebuild(); }
   const std::map<int, int>& Values() const { return m_values; }   // all of them (Rig Manager link)
   void SetValue(int nrpn, int v);           // updates the model and queues the write
@@ -317,6 +325,7 @@ class PanelModel {
  private:
   void Rebuild();
   int StompSlot(Module m) const;            // 1..8 for stomp modules, 0 otherwise
+  int modelAt(int type) const;
   int TypeOf(Module m) const;               // effect type id in a stomp slot, 0 if empty/not a stomp
   int OnOffNrpn(Module m) const;            // a module's on/off NRPN, -1 if none (or an empty slot)
   std::string ViewIdFor(Module m) const;
@@ -335,6 +344,8 @@ class PanelModel {
   std::vector<std::pair<int, int>> m_pending;
   Module m_open = Module::Count;               // Count = home page
   int m_page = 0;
+  Module m_scalesFrom = Module::Count;   // OpenScales
+  int m_scalesPage = 0;
   std::array<int, 4> m_knobNrpn{{-1, -1, -1, -1}}, m_buttonNrpn{{-1, -1, -1, -1}};
   std::array<std::string, 4> m_buttonPath;   // the parameter path of that key
   std::array<std::string, 4> m_buttonList;   // a "modeselection" soft key: the id of its value list (the key steps through it), else empty

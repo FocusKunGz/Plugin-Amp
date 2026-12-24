@@ -269,8 +269,8 @@ void PanelModel::SyncValue(int nrpn, int v) {
 
 void PanelModel::ForgetEdit(int nrpn) {
   m_edited.erase(nrpn);
-  auto drop = [nrpn](std::vector<Change>& v) {
-    v.erase(std::remove_if(v.begin(), v.end(), [nrpn](const Change& c) { return c.nrpn == nrpn; }), v.end());
+  auto drop = [nrpn](std::vector<Change>& v) {   // as one value of several (an output preset) it goes back with them
+    v.erase(std::remove_if(v.begin(), v.end(), [nrpn](const Change& c) { return c.nrpn == nrpn && !c.group; }), v.end());
   };
   drop(m_undo);
   drop(m_redo);
@@ -322,6 +322,8 @@ std::string PanelModel::ViewIdFor(Module m) const {
     case Module::Rig: return "Rig";
     case Module::System: return "System";
     case Module::Performance: return "Perform";
+    case Module::Stack: return "Stack";
+    case Module::Scales: return "User Scales";
     default: return m_fw->viewForType(TypeOf(m));
   }
 }
@@ -400,6 +402,22 @@ bool PanelModel::ItemVisible(const ViewItem& it, int slot) const {
     if (const int n = rule ? m_fw->nrpnFor(stompPath(slot, rule->first.c_str())) : -1; n >= 0)
       return (rule->second < 0 ? Value(n, 0) != 0 : Value(n, 0) == rule->second) != neg;
   }
+  if (e.compare(0, 10, "Stack/Amp/") == 0) {   // the amp model: any but "Kemper Generic" (a Liquid Profile), or one of a set of the firmware's
+    const int type = std::max(1, Value(kAmpType));
+    if (e == "Stack/Amp/AmpTypeIsSet") return (type > 1) != neg;
+    if (e.compare(e.size() - 3, 3, "Set") == 0) return m_fw->typeInSet(type, e.substr(10)) != neg;
+  }
+  if (e == "Stack/Cabinet/Is Native Profile") {   // made with Profiling 2.0, for the MK 2: a blob of version 4
+    auto v4 = [this](int bank) { const auto b = m_rig->blobs.find(bank); return b != m_rig->blobs.end() && !b->second.empty() && b->second[0] == 4; };
+    return (m_rig && HasFixedFx() && (v4(0x31) || v4(0x41))) != neg;
+  }
+  if (e.compare(0, 11, "User Scale ") == 0) {   // one of the effect's two voices follows the rig's user scale 1 / 2
+    bool any = false;
+    for (const char* voice : {"Voice1Interval", "Voice2Interval"})
+      any |= m_fw->typeInSet(Value(m_fw->nrpnFor(stompPath(slot, voice))), "UserScale" + e.substr(11) + "Set");
+    return any != neg;
+  }
+  if (e == "Global/InputReampVolumeActive") return (Value(m_fw->nrpnFor("Global/InputSource")) >= 2) != neg;   // Return, S/PDIF
   if (e == "Panel/LCD/MainMode is PerformMode") return (m_mode == 3) != neg;
   if (e == "Performance/PerformanceTempoEnabled") return (m_mode == 3 && m_perform.tempo) != neg;
   if (e == "Profiler/Software/Feature/FeatureFixEffectsEnabled") return HasFixedFx() != neg;
@@ -436,15 +454,8 @@ void PanelModel::CollectPage(std::vector<const ViewItem*>& knobs, std::vector<co
     }
     return;
   }
-  const int eqBlock = v->items.empty() ? -1 : v->items.front().block;   // tone-stack block of the amp page
   const ViewItem* sync = slot > 0 ? SyncToggle(v) : nullptr;   // shown as a switch again (2026-12-22): pressing it swaps Time <-> Note Value
-  // GAIN is a knob of its own on the front panel, so the firmware's Amplifier page has none. The Rig Manager covers the front
-  // panel: there it is the first knob of the page (owner, 2026-12-23).
-  static const ViewItem kGain{"knob", "Stack/Amp/Gain", "Gain"};
-  if (m_open == Module::Amp && m_ampWithEq) knobs.push_back(&kGain);
   for (const auto& it : v->items) {
-    if (m_open == Module::Eq && (eqBlock < 0 || it.block != eqBlock)) continue;
-    if (m_open == Module::Amp && !m_ampWithEq && eqBlock >= 0 && it.block == eqBlock) continue;
     if (!ItemVisible(it, slot)) continue;
     // A note-value list on a twin page turns like a knob (it takes the time knob's place when Tempo Sync is on).
     const bool noteKnob = sync && it.kind == "modeselection" && TwinRole(it.param, it.visible) == 2;
@@ -492,7 +503,7 @@ void PanelModel::ModuleControls(std::vector<ModuleControl>& knobs, std::vector<M
     c.label = it->text.empty() ? path.substr(path.rfind('/') + 1) : it->text;
     if (v && i / 4 < v->pages.size() && v->pages[i / 4].find(" EQ") != std::string::npos) c.label = v->pages[i / 4].substr(0, v->pages[i / 4].find(' ') + 1) + c.label;
 
-    c.value = m_fw->formatValue(path, ShownValue(n), &exact);
+    c.value = Format(path, ShownValue(n), &exact);
     if (!exact) c.value = "~" + c.value;
     c.v01 = Knob01(n);
     c.nrpn = n;
@@ -506,12 +517,15 @@ void PanelModel::ModuleControls(std::vector<ModuleControl>& knobs, std::vector<M
     if (n < 0 || !have.insert(n).second) continue;
     ModuleControl c;
     c.index = (int)i;
+    c.nrpn = n;
     c.label = fixedFxPage((int)i / 4) != Module::Count ? v->pages[i / 4] : it->text.empty() ? path.substr(path.rfind('/') + 1) : it->text;
     c.on = ShownValue(n) != 0;
-    if (it->kind == "modeselection") {   // a choice, not a switch: value = the entry chosen
+    const bool choice = it->kind == "modeselection";   // not a switch
+    const ParamFormat* f = m_fw->paramFormat(path);
+    if (choice || (f && !f->list.empty())) {   // value = the entry chosen (Pre / Post, Slow / Fast)
       bool exact = true;
-      const std::string v = m_fw->formatValue(path, ShownValue(n), &exact);
-      if (exact) { c.value = v; c.on = false; }
+      const std::string v = Format(path, ShownValue(n), &exact);
+      if (exact) { c.value = v; c.on &= !choice; }
     }
     switches.push_back(c);
   }
@@ -519,9 +533,21 @@ void PanelModel::ModuleControls(std::vector<ModuleControl>& knobs, std::vector<M
 
 double PanelModel::Norm01(int n, int v) const {
   if (n < 0) return 0.0;
+  if (n == kAmpType)
+    if (const int at = modelAt(v); at >= 0) return at / std::max(1.0, m_fw->listEntries(m_fw->paramFormat(m_fw->pathFor(n))->list)->size() - 1.0);
   if (const ParamFormat* semi = SemitoneFormat(n))
     return std::max(0.0, std::min(1.0, double(v - semi->min) / (semi->max - semi->min)));
-  return v / 16383.0;
+  const ParamFormat* f = m_fw ? m_fw->paramFormat(m_fw->pathFor(n)) : nullptr;
+  return f && f->max > f->min ? std::max(0.0, std::min(1.0, double(v - f->min) / (f->max - f->min))) : v / 16383.0;   // a cabinet's resonance has a part of the range
+}
+
+// The place of an amp model in the firmware's list, which is not in the order of their numbers. -1: no list
+int PanelModel::modelAt(int type) const {
+  const ParamFormat* f = m_fw ? m_fw->paramFormat(m_fw->pathFor(kAmpType)) : nullptr;
+  const auto* l = f ? m_fw->listEntries(f->list) : nullptr;
+  if (!l || l->empty()) return -1;
+  const auto it = std::find_if(l->begin(), l->end(), [&](const auto& e) { return e.first == type; });
+  return it == l->end() ? 0 : (int)(it - l->begin());
 }
 
 double PanelModel::Knob01(int n) const {
@@ -532,18 +558,24 @@ double PanelModel::Knob01(int n) const {
 
 void PanelModel::PressModule(Module m) {
   m_open = (m_open == m) ? Module::Count : m;
-  m_page = 0;
+  m_page = m_open == Module::Eq ? 2 : 0;   // "a shortcut to the EQ settings in the amplifier module" (manual 14.2 p. 184): its third page
   Rebuild();
+}
+
+void PanelModel::OpenScales(int page) {
+  if (m_open != Module::Scales) { m_scalesFrom = m_open; m_scalesPage = m_page; }
+  m_open = Module::Scales;
+  SetPage(page);
 }
 
 int PanelModel::OnOffNrpn(Module m) const {
   if (!m_fw || m == Module::Count) return -1;
   const int slot = StompSlot(m);
   if (slot) return TypeOf(m) ? m_fw->nrpnFor(stompPath(slot, "[EnableParam]")) : -1;
-  if (m == Module::Amp) return m_fw->nrpnFor("Stack/Amp/[EnableParam]");
-  if (m == Module::Eq) return m_fw->nrpnFor("Stack/Tonestack/[EnableParam]");
+  if (m == Module::Amp || m == Module::Eq) return m_fw->nrpnFor("Stack/Amp/[EnableParam]");
   if (m == Module::Cab) return m_fw->nrpnFor("Stack/Cabinet/[EnableParam]");
   if (m == Module::Input) return m_fw->nrpnFor("Input/[EnableParam]");
+  if (m == Module::Stack) return m_fw->nrpnFor("Stack/Mute");   // 1 while it plays (Rebuild)
   return -1;
 }
 
@@ -560,7 +592,17 @@ std::vector<int> PanelModel::ModuleUnit(Module m) const {
   else if (m == Module::Input) unit("Input/[EnableParam]");
   else if (m == Module::Tempo) out = {m_fw->nrpnFor("Patch/Tempo"), m_fw->nrpnFor("Patch/TempoEnable")};
   else if (m == Module::VolumePedal) out = {m_fw->nrpnFor("Patch/VolumePedalLocation"), m_fw->nrpnFor("Patch/VolumePedalRange")};
-  else if (m >= Module::FixedFx && m < Module::Count) {
+  else if (m == Module::Stack) {
+    out = ModuleUnit(Module::Amp);
+    for (int n : ModuleUnit(Module::Cab)) out.push_back(n);
+  } else if (m == Module::Scales) {
+    for (const char* scale : {"1", "2"}) unit(std::string("Effects/StompEffects/UserScale ") + scale + "/Step00");
+  } else if (m == Module::Output) {   // what an output preset holds: no volumes (manual 14.2 p. 130)
+    for (const char* first : {"Global/MonitorCabinetOff", "Global/MasterOutputEqBass", "Global/AuxToMainVolume", "Global/Space", "System/TwinConeEnable", "Global/PureCabinetEnable"}) unit(first);
+    unit("Global/Master Volume");
+    if (!out.empty()) out.erase(std::remove(out.begin(), out.end(), m_fw->nrpnFor("Global/Master Volume")), out.end());
+  } else if (m >= Module::EffectButton && m < Module::Stack) unit("ModMatrix/Slot" + std::to_string((int)m - (int)Module::EffectButton + 1) + "/Source");
+  else if (m >= Module::FixedFx && m < Module::EffectButton) {
     const int base = kFixedFx[(int)m - (int)Module::FixedFx];
     for (int k = 0; k < m_fw->unitSize(base); ++k) out.push_back(base + k);
     if (m == Module::FixedFx) out.push_back(kTranspose);
@@ -652,18 +694,21 @@ void PanelModel::TurnSoftKnob(int i, double delta) {
     acc += delta * std::max((semi->max - semi->min) >> semi->shift, 12);
     const int steps = (int)acc;
     acc -= steps;
-    if (steps != 0) SetValue(n, Value(n, semi->center) + steps * (1 << semi->shift));
+    if (steps == 0) return;
+    if (const int at = n == kAmpType ? modelAt(Value(n)) : -1; at >= 0) {
+      const auto& l = *m_fw->listEntries(semi->list);
+      SetValue(n, l[(size_t)std::max(0, std::min((int)l.size() - 1, at + steps))].first);
+    } else {
+      SetValue(n, Value(n, semi->center) + steps * (1 << semi->shift));
+    }
     return;
   }
   // A value the rig does not carry (device globals such as Reference Pitch) is shown at the firmware default, so the turn
   // starts there too, not at 0 (the first turn used to jump to the bottom of the range).
   const ParamFormat* pf = m_fw ? m_fw->paramFormat(m_fw->pathFor(n)) : nullptr;
   const int base = Value(n, pf ? (pf->def >= 0 ? pf->def : pf->center) : 0);
-  SetValue(n, std::max(pf ? pf->min : 0, base + (int)std::lround(delta * 16383.0)));   // Tempo: not below the firmware's 20 bpm
-}
-
-void PanelModel::SetGain(double v01) {
-  if (m_fw) SetValue(m_fw->nrpnFor("Stack/Amp/Gain"), (int)std::lround(std::max(0.0, std::min(1.0, v01)) * 16383.0));
+  const int lo = pf ? pf->min : 0, hi = pf ? pf->max : 16383;   // Tempo: not below the firmware's 20 bpm
+  SetValue(n, std::max(lo, std::min(hi, base + (int)std::lround(delta * 16383.0))));
 }
 
 void PanelModel::Rebuild() {
@@ -708,7 +753,6 @@ void PanelModel::Rebuild() {
     for (size_t m = 0; m < s.moduleLed.size(); ++m) s.moduleLed[m] = {0xFFFFFF, m_locked[m] || m == (size_t)Module::Output};
   if (m_mode == 0) for (auto& l : s.moduleLed) l.on = l.dim = false;   // the device is off
   s.tunerLed = m_state.tunerLed;
-  s.gain = ShownValue(m_fw->nrpnFor("Stack/Amp/Gain")) / 16383.0;
 
   auto str = [&](const char* path) -> std::string {
     if (!m_rig) return {};
@@ -744,19 +788,16 @@ void PanelModel::Rebuild() {
     L.info1 = str("Patch/Tag/Author");
     L.info2 = str("Patch/Tag/Date");
     if (keyLook) L.symbols = keyLook("Home").text;
-    // the home page's soft knobs are the tone stack (first block of the amplifier page)
-    if (const View* v = m_fw->view("Amplifier")) {
-      int k = 0;
-      const int blk = v->items.empty() ? -1 : v->items.front().block;
+    // the home page's soft knobs are the tone stack (the amplifier's EQ page)
+    if (const View* v = m_fw->view("LCD Amplifier"))
       for (const auto& it : v->items) {
-        if (k >= 4 || it.block != blk || it.kind != "knob") continue;
+        const int k = it.place - (2 * 8 + 4);
+        if (k < 0 || k > 3 || !ItemVisible(it, 0)) continue;
         L.knobLabel[(size_t)k] = it.text;
         m_knobNrpn[(size_t)k] = m_fw->nrpnFor(it.param);
         // the home page draws only the labels; the value is for the popup while the knob turns
-        if (m_knobNrpn[(size_t)k] >= 0) L.knobValue[(size_t)k] = m_fw->formatValue(it.param, ShownValue(m_knobNrpn[(size_t)k]));
-        ++k;
+        L.knobValue[(size_t)k] = Format(it.param, ShownValue(m_knobNrpn[(size_t)k]));
       }
-    }
   } else {
     // ---- edit page of the open module ----
     L.home = false;
@@ -766,7 +807,7 @@ void PanelModel::Rebuild() {
       case Module::StompB: L.chainSel = 1; break;
       case Module::StompC: L.chainSel = 2; break;
       case Module::StompD: L.chainSel = 3; break;
-      case Module::Amp: case Module::Eq: case Module::Cab: L.chainSel = 4; break;
+      case Module::Amp: case Module::Eq: case Module::Cab: case Module::Stack: L.chainSel = 4; break;
       case Module::X: L.chainSel = 5; break;
       case Module::Mod: L.chainSel = 6; break;
       case Module::Delay: L.chainSel = 7; break;
@@ -780,15 +821,29 @@ void PanelModel::Rebuild() {
       if (slot >= 1 && slot <= 8) L.slotName = kSlotName[slot];
       const uint32_t rgb = type ? m_fw->typeScreenColor(type) : 0;
       L.tint = rgb > 1 ? rgb : 0;
+    } else if (m_open == Module::Stack) {
+      const std::string mic = str("Stack/Cabinet/MicTypeTag");
+      L.title = L.slotName = ViewIdFor(m_open);
+      L.note = stackMuted ? "Off" : mic.empty() ? "" : "Mic: " + mic;
+      if (m_page == 0) {
+        L.knobLabel = {{"Amplifier", "by", "Cabinet", "by"}};
+        L.knobValue = {{str("Stack/Amp/NameTag"), str("Stack/Amp/AuthorTag"), str("Stack/Cabinet/NameTag"), str("Stack/Cabinet/AuthorTag")}};
+      }
+    } else if (L.chainSel == 4) {
+      const std::string part = m_open == Module::Cab ? "Cabinet" : "Amp", author = str(("Stack/" + part + "/AuthorTag").c_str());
+      L.slotName = ViewIdFor(m_open);
+      L.title = str(("Stack/" + part + "/NameTag").c_str());
+      if (L.title.empty()) L.title = L.slotName;
+      L.note = !ModuleOn(m_open) ? "Off" : author.empty() ? "" : "Author: " + author;
     } else {
-      L.title = m_open == Module::Eq ? std::string("EQ") : ViewIdFor(m_open);
+      L.title = ViewIdFor(m_open);
     }
     std::vector<const ViewItem*> knobs, buttons;
     int pages = 1;
     CollectPage(knobs, buttons, pages);
     m_page = std::min(m_page, pages - 1);
     L.subtitle = std::to_string(m_page + 1) + "/" + std::to_string(pages);
-    if (m_open == Module::Input || m_open == Module::Output || m_open == Module::Rig || m_open == Module::System || m_open == Module::Performance) {
+    if (m_open == Module::Input || m_open == Module::Output || m_open == Module::Rig || m_open == Module::System || m_open == Module::Performance || m_open == Module::Scales) {
       // as on the device: no signal chain (but on the Morph page), "OUTPUT Section" small over the page's name in the dark box
       std::string sec = ViewIdFor(m_open);
       for (auto& ch : sec) ch = (char)std::toupper((unsigned char)ch);
@@ -810,7 +865,7 @@ void PanelModel::Rebuild() {
         const int n = m_fw->nrpnFor(path);
         L.knobLabel[(size_t)k] = knobs[ki]->text.empty() ? path.substr(path.rfind('/') + 1) : knobs[ki]->text;
         bool exact = true;
-        L.knobValue[(size_t)k] = n >= 0 ? m_fw->formatValue(path, ShownValue(n), &exact) : "?";
+        L.knobValue[(size_t)k] = n >= 0 ? Format(path, ShownValue(n), &exact) : "?";
         // values whose display rule needs the ARM's value tables are an approximation: mark them
         if (n >= 0 && !exact) L.knobValue[(size_t)k] = "~" + L.knobValue[(size_t)k];
         m_knobNrpn[(size_t)k] = n;

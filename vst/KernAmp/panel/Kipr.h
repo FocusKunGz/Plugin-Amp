@@ -26,6 +26,10 @@ class FirmwareUi;
 // Among a rig's values (PanelModel, WriteKipr), this + a parameter's number is that parameter's Morph value. -1 = not morphed.
 constexpr int kMorphId = 1 << 20;
 
+// Stack/Amp/Type, the amp model of a Liquid Profile (1, "Kemper Generic": it is none); Stack/Amp/Gain, its Generic Gain; AmpModelGain,
+// the same as the knob of that amp has it: the DSP works out each of the two from the other when that is written.
+constexpr int kAmpType = 1280, kGenericGain = 1284, kModelGain = 1300;
+
 // The fixed effects of the MK 2, a RIG page each, and where their units begin: Arm (it is in the DSP's graph), Mute (1 = it sounds,
 // despite the name), then its settings; the pitch of the Transpose is Patch/Transpose. The DSP starts with the Transpose on, the
 // others off, and keeps them over a rig change, so BuildRigStream sends them with every rig (MK 2): what the file has, or off --

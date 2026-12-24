@@ -28,6 +28,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -231,13 +232,14 @@ class RackEngine {
   // change). Returns the rig path it will have ("preview:<n>"), empty if `kipr` is not a rig.
   std::string PreviewRig(const std::vector<uint8_t>& kipr);
   // Amp / cabinet profiles of the rigs in the browse folder, one per distinct name (path of the first rig that has it), by name.
-  // SwapProfile(path, cab): the loaded rig takes over that rig's AMP or CABINET -- profile, names and settings, as COPY there and
+  // SwapProfile(path, m): the loaded rig takes over that rig's AMP, CABINET or STACK -- profile, names and settings, as COPY there and
   // PASTE here would do. An unsaved change of the rig (STORE, UNDO). 2026-12-19, with the settings since 2026-12-23.
   std::vector<std::pair<std::string, std::string>> ProfileChoices(bool cab) const;   // (name, rig path)
-  bool SwapProfile(const std::string& srcPath, bool cab);
-  // Presets of the open module -- an effect slot, AMP or CABINET: the user's own (<rig folder>/Presets), then those of the
-  // firmware (the tables of its F/factory.db), by name. An effect slot has them for one effect type after the other, each under
-  // a heading, the type's default settings. Loading one is one step of UNDO. False: not possible (Error()).
+  bool SwapProfile(const std::string& srcPath, Module m);
+  // Presets of the open module (or m) -- an effect slot, AMP, CABINET, STACK (both), INPUT, OUTPUT or the user scales: the user's
+  // own (<rig folder>/Presets), then those of the firmware (the tables of its F/factory.db), by name. An effect slot has them for
+  // one effect type after the other, each under a heading, the type's default settings. Loading one is one step of UNDO. False:
+  // not possible (Error()).
   struct Preset {
     int type = 0;                        // effects
     std::string name, file;              // file: one of the user's own, a rig file
@@ -245,8 +247,8 @@ class RackEngine {
     bool loaded = false;                 // the one loaded last, if the slot still has that effect
     bool isDefault() const { return file.empty() && rig.empty(); }
   };
-  std::vector<Preset> Presets();
-  bool LoadPreset(const Preset& p);
+  std::vector<Preset> Presets(Module m = Module::Count);
+  bool LoadPreset(const Preset& p, Module m = Module::Count);
   bool CanStorePreset() const;           // there is something in the open module that can be a preset
   bool StorePreset(const std::string& name);   // it becomes a new one of the user's
   const PerformanceLibrary& Performances();
@@ -282,14 +284,12 @@ class RackEngine {
   bool TakeRedraw() { const bool r = m_redraw; m_redraw = false; return r; }   // panel state changed in Idle
   int BrowsePos() const { return m_browsePos; }
 
-  // Rack controls -> model. HandleKnob/HandleButton return false for controls the host owns (GAIN and
-  // VOLUME are host parameters in the plugin), which the caller handles itself.
-  bool HandleKnob(RackKnob k, double delta);
+  // Rack controls -> model.
+  void HandleKnob(RackKnob k, double delta);
   // Double-click on a knob (2026-11-20, owner's request): its parameter back to the value of the loaded rig (as loaded or
-  // last stored; an undoable edit), or for a device setting without one, the firmware's default. False for the knobs
-  // the plug-in owns (GAIN, VOLUME: host parameters); TYPE / BROWSE have nothing to reset (true, nothing done).
-  bool ResetKnob(RackKnob k);
-  bool KnobValue(RackKnob k, double& v01) const;
+  // last stored; an undoable edit), or for a device setting without one, the firmware's default.
+  void ResetKnob(RackKnob k);
+  double KnobValue(RackKnob k) const;   // 0..1
   void HandleButton(RackButton b);                   // what a key does at once; a module's key opens and closes its page
   // The keys of the panel as they go down and up (manual 14.2 p. 22-38): a module's key switches the module, held it opens the
   // page; RIG held makes the rig a favourite, TAP held is the beat scanner; LOCK waits for the keys of the modules to lock.
@@ -335,6 +335,8 @@ class RackEngine {
   bool TunerAtVolume0() const { return m_panel.Value(nrpn("Global/Volume0TunerEnable"), 1) != 0; }
   int MorphPosition() const { return m_morphPos; }
   bool EditMorphTarget(int nrpn, double delta01);   // UI: Option + soft knob in the Rig Manager: moves the parameter's Morph value
+  // The amp's "Restore Gain", "Restore Model", "Restore EQ" and "Burn", a cabinet's "Restore Reso." (manual 14.2 p. 103)
+  void RestoreProfile(const std::string& what);
   void SetMorphPosition(int p) { m_morphRamp.on = false; setMorph(p); }   // UI: the Rig Manager's morph bar   // 0 = the rig's sound, 16383 = its morph sound
   // Pedal links (SYSTEM page; the firmware's System/MIDI/VolumePedal_to_Wah, PitchPedal_to_Wah, Morph_to_Wah,
   // Morph_to_Pitch). As a 4-digit string for the config ("0011" = the firmware's defaults); "" = defaults.
@@ -389,6 +391,13 @@ class RackEngine {
   bool ProfilingFromRemote(int nrpn, int value, bool& refused);
   // Audio thread: whether this block routes the Return input and the Send output (PROFILER mode).
   bool ProfilingIo() const { return Mode() == 4; }
+  // What the plug-in's outputs carry (Settings...; kept with the device's settings): 0 Main Out, 1 Monitor Out, 2 Direct Out,
+  // 3 the headphones. Audio thread: the DSP's output slots for that (KemperCore::setOutputSlots), left * 8 + right; and
+  // whether INPUT's Source is the Alternative Input -- the plug-in's other input.
+  int PlugOutput() const { return m_own.at(kPlugOutput); }
+  void SetPlugOutput(int out) { m_own[kPlugOutput] = out; syncJacks(); }
+  int OutputSlots() const { return m_outSlots.load(std::memory_order_relaxed); }
+  bool AlternativeInput() const { return m_altInput.load(std::memory_order_relaxed); }
   // Audio thread, after every renderBlock: the bytes the DSP queued for the ARM, handed to the UI thread
   // (Idle decodes them).
   void AfterRender(KemperCore& core);
@@ -492,6 +501,7 @@ class RackEngine {
   Cmd m_ring[kRingSize];
   std::atomic<uint32_t> m_head{0}, m_tail{0};
   std::map<int, int> m_unsent;                // UI side: last value per NRPN waiting for ring space
+  std::set<int> m_inserted;                   // of insertsFirst: sent since the rig was loaded
   int m_frame = 0;                            // ...as one change (isOneChange): 1 = 16000 = 1 goes first, 2 = it has gone, 16000 = 0 goes last
   // What the engine has been told on top of its rig stream, so a new engine for the same rig can be told
   // again (Release; see warm()). m_dspWrites: UI side, the last value per NRPN queued for the DSP since the
@@ -522,6 +532,10 @@ class RackEngine {
   int m_lastPage = 0;
   void autoAssign();
   bool isFavorite() const { return m_haveRig && ownersTag(rigTag(5)); }
+  const char* knobPath(RackKnob k) const;
+  int editId(int nrpn);
+  bool turnKnob(int nrpn, double delta);
+  bool burnKey(RackButton b) const;           // the soft key "Burn": it wants to be held
   void toggleFavorite();
   // The keys of the RIG pages that are no parameters: what they do, and how they look (PanelModel::keyLook)
   void softAction(const std::string& a);
@@ -553,12 +567,14 @@ class RackEngine {
   int fxParam(int index, const char* what, int target = 0) const;   // ModMatrix/Slot<n>/[Target<t>/]<what> NRPN
   void updateFxPage();
   std::vector<int> fxTargets(int index) const;
+  int fxAction(int nrpn) const;
   bool fxUnused() const { return fxTargets(0).empty() && fxTargets(1).empty() && fxTargets(2).empty() && fxTargets(3).empty(); }
   std::vector<std::pair<int, int>> fxWrites(int index, const std::vector<std::pair<int, int>>& set) const;
   void fxSetTargets(int index, const std::vector<std::pair<int, int>>& set);
   void fxToggleTarget(int index, int nrpn);
   bool fxPageButton(RackButton b);   // a key while the assignment page is open; true if it was used
   std::string fxTargetName(int nrpn) const;
+  std::string groupName(int nrpn) const;
   // The morph button (CC 80; CC 50-54 on the slot / rig already loaded): the rig's Patch/MorphSwitchMode (16658)
   // On = momentary (held = morph sound), Off = each press toggles.
   void morphButton(bool press);
@@ -608,10 +624,13 @@ class RackEngine {
   // the volumes 16256.. MASTER VOLUME moves; all, as the device comes), Performance/Direct Select Enable ("Perf.Load": what
   // CC 48 / 49 do in PERFORM; 0 Pending, 1 Keep Slot, 2 Slot 1), Global/MidiOutPortA, B (+ 4: their MIDI channels): whether the
   // two external devices get the program changes of the performance slots, Store/StoreSetsFavouritFlag ("Auto Favorite") and
-  // Global/InOutLedsBlue
-  static constexpr int kOutLink = 100501, kPerfLoad = 100900, kMidiOut = 102000, kAutoFavorite = 200009, kLedsBlue = 200120;
+  // Global/InOutLedsBlue. PlugOutput() is not of the device.
+  static constexpr int kOutLink = 100501, kPerfLoad = 100900, kMidiOut = 102000, kAutoFavorite = 200009, kLedsBlue = 200120, kPlugOutput = 300000;
   std::map<int, int> m_own = {{kOutLink, 1}, {kOutLink + 1, 1}, {kOutLink + 2, 1}, {kOutLink + 3, 1}, {kOutLink + 4, 1}, {kPerfLoad, 0},
-                              {kMidiOut, 0}, {kMidiOut + 1, 0}, {kMidiOut + 4, 0}, {kMidiOut + 5, 0}, {kAutoFavorite, 0}, {kLedsBlue, 0}};
+                              {kMidiOut, 0}, {kMidiOut + 1, 0}, {kMidiOut + 4, 0}, {kMidiOut + 5, 0}, {kAutoFavorite, 0}, {kLedsBlue, 0}, {kPlugOutput, 0}};
+  std::atomic<int> m_outSlots{2 * 8 + 3};
+  std::atomic<bool> m_altInput{false};
+  void syncJacks();                  // these two, from the settings
   void initGlobals();                // SYSTEM's "Init Globals": all device settings as the device comes
   void syncLinksToModel();           // these, the links and the pedals: the model forgets them with every rig
   bool linkWrite(int nrpn, int v);   // Flush: one of these changed on a page, or a pedal's knob turned; true if it was one
@@ -703,7 +722,8 @@ class RackEngine {
 
   // The windows of the BROWSE and TYPE knobs and the rig page's first two keys (manual 14.2 p. 23-28, 37). Rigs: the browser's
   // list; in PERFORM the rig goes into the slot. Perfs: the performances. Views / Sorting: the browser's filter and order.
-  // Effects: category, type and preset for the open effect slot. Parts: presets for the open AMP or CABINET, or the rigs to take it from.
+  // Effects: category, type and preset for the open effect slot. Parts: presets for whatever else is open, or (AMP, CABINET, STACK)
+  // the rigs to take it from.
   // And the lists behind PERFORM's keys Edit (PerfTags: the names in the performance, and its slots) and Arrange, behind RIG's
   // Rig Tags and Snapshots, and behind SYSTEM's Edit Owner (Names).
   enum class List { None, Rigs, Perfs, Views, Sorting, Effects, Parts, Arrange, PerfTags, RigTags, Names, Snapshots };
@@ -719,14 +739,17 @@ class RackEngine {
   const std::vector<uint8_t>* changedRig(int slot) const;   // another rig in that slot of the selected performance, not stored yet
   std::vector<std::string> m_rigs;       // Rigs, Parts from rigs, Snapshots: the files
   std::vector<Preset> m_presets;         // Effects, Parts
-  std::map<int, std::vector<Preset>> m_factory;   // the firmware's, by ClipKind
+  std::map<int, std::vector<Preset>> m_factory;   // the firmware's, by the number of their name
   std::string m_factoryDir;
+  const std::vector<Preset>& factoryPresets(Module m);
+  Module presetModule() const;           // the open module; EQ is the amplifier's
+  bool fromRigs() const;
   std::chrono::steady_clock::time_point m_listAt;   // the last turn: soon after it the entry is loaded, later a rig list closes
   bool m_listTurned = false;             // the entry under the cursor is not loaded yet
   bool m_listUndo = false;               // this window has changed the module / slot: what is tried next takes the place of that (one step of UNDO)
   int m_listChanges = 0;                 // PanelModel::Changes() then: more by now = something else was changed since, and that stays
   bool m_byType = false;                 // the last turn was TYPE's: only the type changes, the settings stay
-  bool m_byCategory = false, m_autoType = true, m_autoPreset = true, m_fromRigs = false;   // the windows' soft keys
+  bool m_byCategory = false, m_autoType = false, m_autoPreset = true, m_fromRigs = false;   // the windows' soft keys
   void turnList(bool type, int dir);
   void openList(List l);
   void closeList();
@@ -783,7 +806,7 @@ class RackEngine {
   uint64_t m_snapFrames = 0, m_snapInstr = 0;
   bool m_blockActive = false;
 
-  enum class ClipKind { None, Stomp, Amp, Eq, Cab, Input, Rig };
+  enum class ClipKind { None, Stomp, Amp, Eq, Cab, Stack, Input, Rig };
   static ClipKind kindOf(Module m);
   // A module, for the clipboard and the locks: its parameters in unit order, each followed by its Morph value (-1 = none), and
   // for AMP and CABINET the profile (blobs) and the names that belong to it.
@@ -805,6 +828,7 @@ class RackEngine {
   std::vector<Module> m_relock;         // stepRig: to be locked when that rig is loaded
   static size_t lockSet(const std::string& rigPath) { return IsPerfPath(rigPath) ? 1 : 0; }
   std::map<Module, Part> locksNow(bool set) const;
+  void lockButtons(std::map<Module, Part>& locks) const;
   void keepLocks() { const bool set = lockSet(m_loadedPath); m_lock[set] = locksNow(set); m_locksKept = true; }
   void takeSession(const std::string& text);
   bool m_newDevice = false;                   // a new session: the INPUT lock (manual 14.2 p. 38) takes the first rig's settings

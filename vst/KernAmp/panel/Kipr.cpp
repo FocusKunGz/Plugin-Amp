@@ -59,38 +59,26 @@ Msg encSingle(int id, int value, int slot = 0, int func = 0x0B) {
           (uint8_t)((value >> 7) & 0x7F), (uint8_t)(value & 0x7F), 0xF7};
 }
 
-// kipr2stream.py: _apply_amp_copy_rules. Only what the file does not have: rigs store 17, 22 or 24 of these values. Until 2026-12-24
-// the rules also replaced the ones it has, so a Liquid Profile played without its Gain Pot Reference and BrightCap Intensity.
-std::vector<int> ampCopyRules(const std::vector<int>& vals, int target) {
-  std::vector<int> out(vals);
-  out.resize((size_t)target, 0);
-  auto missing = [&](size_t i, int v) { if (i >= vals.size() && i < out.size()) out[i] = v; };
-  missing(17, vals.size() > 0 ? vals[0] : 1);      // AmpModelOriginal = Type
-  missing(20, vals.size() > 4 ? vals[4] : 8192);   // AmpModelGain = Gain
-  missing(21, 16383);                              // BrightCabIntensity
-  return out;
-}
-
-// kipr2stream.py: _PARAM_DEFAULTS (fill values for missing tail params, keyed by ProfMIDI name)
-int paramDefault(const std::string& name) {
-  static const std::map<std::string, int> d = {
-      {"BassOriginal", 8192}, {"MiddleOriginal", 8192}, {"TrebleOriginal", 8192}, {"PresenceOriginal", 8192},
-      {"TonestackPositionOriginal", 0}, {"ImprintSelectRig", 127}, {"CabLowCut", 0}, {"CabHighCut", 16383},
-      {"CabinetResonanceFrequency", 0}, {"CabinetResonanceQFactor", 8192},
-      {"CabinetResonanceFrequencyOriginal", 0}, {"CabinetResonanceQFactorOriginal", 0}};
-  auto it = d.find(name);
-  return it == d.end() ? 0 : it->second;
+// kipr2stream.py: _apply_amp_copy_rules, _PARAM_DEFAULTS. A parameter the file does not have, as its unit is shorter there (`file`: that
+// unit's values): rigs store 17, 22 or 24 of the amp's. Until 2026-12-24 the amp's rules also replaced the ones it has, so a Liquid
+// Profile played without its Gain Pot Reference and BrightCap Intensity.
+int missingValue(int id, const std::vector<int>& file) {
+  switch (id) {
+    case 1297: return file.empty() ? 1 : file[0];             // AmpModelOriginal = Type
+    case kModelGain: return file.size() > 4 ? file[4] : 8192; // = Gain
+    case 1301: case 1546: return 16383;                       // BrightCabIntensity, CabHighCut
+    case 1417: case 1418: case 1419: case 1420: return 8192;  // BassOriginal .. PresenceOriginal
+    case 1544: return 127;                                    // ImprintSelectRig
+    case 1548: return 8192;                                   // CabinetResonanceQFactor
+    default: return 0;
+  }
 }
 
 std::vector<int> padValues(int nrpnbase, const std::vector<int>& vals, const FirmwareUi& fw) {
   const int size = fw.unitSize(nrpnbase);
-  const int target = size > 0 ? size : (int)vals.size();
-  if (nrpnbase == 1280) return ampCopyRules(vals, target);
-  if ((int)vals.size() >= target) return std::vector<int>(vals.begin(), vals.begin() + target);
   std::vector<int> out(vals);
-  const auto* names = fw.unitParams(nrpnbase);
-  for (int i = (int)vals.size(); i < target; ++i)
-    out.push_back(names && i < (int)names->size() ? paramDefault((*names)[(size_t)i]) : 0);
+  if (size > 0) out.resize((size_t)size);
+  for (size_t i = vals.size(); i < out.size(); ++i) out[i] = missingValue(nrpnbase + (int)i, vals);
   return out;
 }
 
@@ -368,10 +356,15 @@ bool WriteKipr(const std::vector<uint8_t>& b, const std::map<int, int>& values,
         const size_t half = func == 8 && nVals % 2 == 0 ? nVals / 2 : 0;   // where the morph values start, 0 = none
         auto old = [&](size_t k) { return p[9 + 2 * k] * 128 + p[10 + 2 * k]; };
         auto edited = [&](int id, int v) { auto it = values.find(id); return it == values.end() ? v : std::min(16383, it->second); };
-        std::vector<int> own, morph;
-        bool changed = false;
-        for (size_t k = 0; k < (half ? half : nVals); ++k) {
-          const int id = base + (int)k, a = old(k), b = old(half + k);
+        // An older file's amp, EQ or cabinet unit is shorter than today's: it gets the rest when one of those values was edited -- and
+        // the amp model before it is changed for good, which would be the original one when the rig is loaded again.
+        const size_t have = half ? half : nVals, full = base == kAmpType ? 24 : base == 1408 ? 14 : base == 1536 ? 15 : 0;
+        const bool grow = have < full && (touched(base + (int)have, (int)(full - have)) || (have < 18 && base == kAmpType && touched(base, 1)));
+        std::vector<int> file, own, morph;
+        for (size_t k = 0; k < have; ++k) file.push_back(old(k));
+        bool changed = grow;
+        for (size_t k = 0; k < (grow ? full : have); ++k) {
+          const int id = base + (int)k, a = k < have ? file[k] : missingValue(id, file), b = k < have ? old(half + k) : a;
           own.push_back(std::max(0, edited(id, a)));
           const int m = edited(kMorphId + id, a == b ? -1 : b);
           morph.push_back(m < 0 ? own[k] : m);

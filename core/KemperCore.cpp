@@ -80,6 +80,7 @@ struct KemperCore::Impl {
     size_t         rxLen = 0;          // samples available at rxBuf
     int32_t*       txBufL = nullptr;
     int32_t*       txBufR = nullptr;
+    uint32_t       outSlotL = 2, outSlotR = 3;   // setOutputSlots
     const int32_t* retBuf = nullptr;   // setProfilingIo: Return input -> RX slot 2
     int32_t*       sendBuf = nullptr;  // setProfilingIo: TX slot 0 (Send) capture
     uint32_t       armReadPos = ~0u;   // readDspToArm: our read pointer into the SHI transmit ring
@@ -198,9 +199,10 @@ void KemperCore::Impl::installEsaiCallbacks()
         // for, so past its end the input is silence. Before 2026-11-18 it read on past the caller's buffer and fed
         // that memory to the DSP as input (seen in the raw RX ring at Y:$39000 during boot).
         int32_t v24 = rxBuf ? (rxPos < rxLen ? rxBuf[rxPos] : 0) : nextRxSample;
-        // Profiling Return (setProfilingIo): RX slot 2, measured 2026-11-19 -- only slot 2 lets the firmware's
-        // return level search succeed (slot 3's role is unknown; it stays silent)
+        // Return (setProfilingIo): RX slot 2, measured 2026-11-19 -- only slot 2 lets the firmware's return level
+        // search succeed. Slot 3 is the ALTERNATIVE INPUT (measured 2026-12-24), silent while profiling.
         const TWord ret = (TWord)((retBuf && rxBuf && rxPos < rxLen ? retBuf[rxPos] : 0) & 0xffffff);
+        const TWord alt = sendBuf ? 0 : ret;
         rxPos++;
         const TWord v = (TWord)(v24 & 0xffffff);
         if (f.size() < 8) f.resize(8);
@@ -215,7 +217,7 @@ void KemperCore::Impl::installEsaiCallbacks()
         const TWord v1 = (TWord)((v24 >> 4) & 0xffffff);
         for (uint32_t sl = 0; sl < f.size(); ++sl)
             for (uint32_t r = 0; r < Audio::RxRegisterCount; ++r)
-                f[sl][r] = sl == 0 ? v : sl == 1 ? v1 : sl == 2 ? ret : 0;
+                f[sl][r] = sl == 0 ? v : sl == 1 ? v1 : sl == 2 ? ret : sl == 3 ? alt : 0;
     });
 
     // TX callback: capture stereo output (slot2=L, slot3=R) and fire hook.
@@ -227,8 +229,8 @@ void KemperCore::Impl::installEsaiCallbacks()
     // matching real hardware's factory default) lives on slot2/slot3.
     esai.setWriteTxCallback([this](uint64_t&, const Audio::TxFrame& f) {
         currentFrame++;
-        int32_t outL = f.size() > 2 ? sext24(f[2][2]) : 0;  // slot2, TX2
-        int32_t outR = f.size() > 3 ? sext24(f[3][2]) : 0;  // slot3, TX2
+        int32_t outL = f.size() > outSlotL ? sext24(f[outSlotL][2]) : 0;  // slot2, TX2 (setOutputSlots)
+        int32_t outR = f.size() > outSlotR ? sext24(f[outSlotR][2]) : 0;  // slot3, TX2
         if (const size_t la = cfg.outputLookahead) {
             // the frame playing now was handed out `la` frames ago: was it final then?
             auto& h = laHist[(currentFrame - 1) % kLookaheadHist];
@@ -329,8 +331,8 @@ bool KemperCore::Impl::tapRing(size_t n, int32_t& l, int32_t& r)
     const TWord off = r7 - base;
     if (off >= size || (off & 15)) return false;
     const TWord at = base + (off + size - 16 + TWord(16 * (n % (size / 16)))) % size;
-    l = sext24(mem.get(MemArea_Y, at + 4));   // slot 2 TX word
-    r = sext24(mem.get(MemArea_Y, at + 6));   // slot 3 TX word
+    l = sext24(mem.get(MemArea_Y, at + 2 * outSlotL));   // slot 2 TX word (setOutputSlots)
+    r = sext24(mem.get(MemArea_Y, at + 2 * outSlotR));   // slot 3 TX word
     return true;
 }
 
@@ -955,6 +957,13 @@ uint32_t KemperCore::getEsaiRemainingForSync(bool polarity) const {
 void KemperCore::setProfilingIo(const int32_t* ret, int32_t* send) {
     m_impl->retBuf = ret;
     m_impl->sendBuf = send;
+}
+
+void KemperCore::setOutputSlots(uint32_t l, uint32_t r) {
+    if (l == m_impl->outSlotL && r == m_impl->outSlotR) return;
+    m_impl->outSlotL = l;
+    m_impl->outSlotR = r;
+    for (auto& h : m_impl->laHist) h.valid = false;   // what was handed out early came from the other slots
 }
 
 size_t KemperCore::readDspToArm(uint8_t* out, size_t max) {

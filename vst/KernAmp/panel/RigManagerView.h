@@ -76,6 +76,7 @@ class RigManagerView : public iplug::igraphics::IControl {
   bool morphEdit(int idx, double d01, bool remove = false);
   void setMorphFrom(float x);
   void chooseMore();
+  bool chooseEntry(int index);
   void onPage(int idx, const std::function<void(int)>& f);   // act on knob / switch idx of the open module (all of it is one page here)
   void openCell(int value);                                  // the module of that block of the chain: its key + 100 x the part of RIG
   void chooseEffect();                                       // menu: what the open module can be instead

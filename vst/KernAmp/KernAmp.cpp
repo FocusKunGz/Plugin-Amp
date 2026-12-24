@@ -510,7 +510,7 @@ void KernAmp::ApplySettingsFromConfig()
 
 // Settings... menu. One flat list (a popup's sub-menus report their choice differently on each platform): item tags
 // 100 + n = MIDI channel n (0 = omni), 200 / 201 = input 1 / 2 is the guitar, 400 / 401 = MIDI pedal momentary / latching,
-// 300 = audio / MIDI devices (standalone).
+// 500 + n = the plug-in's output (RackEngine::PlugOutput), 300 = audio / MIDI devices (standalone).
 void KernAmp::ShowSettingsMenu(IControl* caller)
 {
   using Item = IPopupMenu::Item;
@@ -524,6 +524,11 @@ void KernAmp::ShowSettingsMenu(IControl* caller)
   mSettingsMenu.AddItem(new Item("Guitar input", Item::kTitle, -1));
   mSettingsMenu.AddItem(new Item("Input 1 (L)", sel == 0 ? Item::kChecked : Item::kNoFlags, 200));
   mSettingsMenu.AddItem(new Item("Input 2 (R)", sel == 1 ? Item::kChecked : Item::kNoFlags, 201));
+  mSettingsMenu.AddSeparator();
+  mSettingsMenu.AddItem(new Item("Plug-in output", Item::kTitle, -1));
+  const char* const jack[] = {"Main Out", "Monitor Out", "Direct Out / Send", "Headphones"};
+  for (int n = 0; n < 4; ++n)
+    mSettingsMenu.AddItem(new Item(jack[n], mRack.PlugOutput() == n ? Item::kChecked : Item::kNoFlags, 500 + n));
   const bool latch = mConfig.latchPedal == "1";
   mSettingsMenu.AddSeparator();
   mSettingsMenu.AddItem(new Item("MIDI pedal: Morph / slots / buttons I-IIII", Item::kTitle, -1));
@@ -540,6 +545,11 @@ void KernAmp::ShowSettingsMenu(IControl* caller)
     if (tag >= 100 && tag <= 116) mConfig.midiChannel = std::to_string(tag - 100);
     else if (tag == 200 || tag == 201) mConfig.inputChannel = tag == 200 ? "1" : "2";
     else if (tag == 400 || tag == 401) mConfig.latchPedal = tag == 401 ? "1" : "0";
+    else if (tag >= 500 && tag <= 503)   // of this instance, in the project
+    {
+      mRack.SetPlugOutput(tag - 500);
+      return;
+    }
 #if defined(APP_API)
     else if (tag == 300)
     {
@@ -911,53 +921,20 @@ void KernAmp::SyncPanelFromParams()
 
 double KernAmp::KnobValue(kernamp::RackKnob k) const
 {
-  double v = 0.0;
-  if (mRack.KnobValue(k, v)) return v;
-  int mv;   // the rig's Morph moves these too: the knob follows the morphed value (the host parameter keeps the rig's)
-  if (k == kernamp::RackKnob::Gain) return mRack.Model().MorphShown(kParamNRPN[kGain], mv) ? mv / 16383.0 : GetParam(kGain)->GetNormalized();
-  if (k == kernamp::RackKnob::Volume) return mRack.Model().MorphShown(kParamNRPN[kRigVol], mv) ? mv / 16383.0 : GetParam(kRigVol)->GetNormalized();
-  return 0.0;
+  return mRack.KnobValue(k);
 }
 
+// GAIN, VOLUME and others are host parameters too: they follow (MirrorWrite)
 void KernAmp::KnobMoved(kernamp::RackKnob k, double delta)
 {
-  if (!mRack.HandleKnob(k, delta))
-  {
-    // host-owned knobs: GAIN (mirrors Stack/Amp/Gain) and VOLUME (mirrors Patch/Volume, the rig volume, as on
-    // the device; until 2026-11-19 it was the plugin's output trim, which is not part of the rig and so never
-    // followed it -- that one is the host parameter "Output" now)
-    const int p = k == kernamp::RackKnob::Gain ? kGain : k == kernamp::RackKnob::Volume ? kRigVol : -1;
-    if (p >= 0)
-    {
-      const double v = std::clamp(GetParam(p)->GetNormalized() + delta, 0.0, 1.0);
-      GetParam(p)->SetNormalized(v);
-      SendParameterValueFromUI(p, v);
-      SyncPanelFromParams();
-      if (p == kGain) mRack.ShowKnobValue("Gain", mRack.FormatValue("Stack/Amp/Gain", (int)std::lround(v * 16383.0)));
-      else mRack.ShowKnobValue("Rig Volume", mRack.FormatValue("Patch/Volume", (int)std::lround(v * 16383.0)));
-    }
-  }
+  mRack.HandleKnob(k, delta);
   FlushPanelWrites();
 }
 
-// Double-click on a knob: back to the loaded rig's value (RackEngine::ResetKnob). GAIN and VOLUME are host parameters
-// mirroring Stack/Amp/Gain and Patch/Volume: the rig's value of those, set like a turn of the knob (the host sees it).
+// Double-click on a knob: back to the loaded rig's value
 void KernAmp::KnobReset(kernamp::RackKnob k)
 {
-  if (!mRack.ResetKnob(k))
-  {
-    const int p = k == kernamp::RackKnob::Gain ? kGain : k == kernamp::RackKnob::Volume ? kRigVol : -1;
-    const int v = p >= 0 ? mRack.Model().LoadedValue(kParamNRPN[p], -1) : -1;
-    if (v >= 0)
-    {
-      const double norm = v / 16383.0;
-      GetParam(p)->SetNormalized(norm);
-      SendParameterValueFromUI(p, norm);
-      SyncPanelFromParams();
-      if (p == kGain) mRack.ShowKnobValue("Gain", mRack.FormatValue("Stack/Amp/Gain", v));
-      else mRack.ShowKnobValue("Rig Volume", mRack.FormatValue("Patch/Volume", v));
-    }
-  }
+  mRack.ResetKnob(k);
   FlushPanelWrites();
 }
 
@@ -1189,9 +1166,8 @@ void KernAmp::ProcessMidiMsg(const IMidiMsg& msg)
 }
 
 // A Control Change from a floorboard / the host (UI thread, in order). The device's CC map (RackEngine::HandleMidiCC),
-// its NRPN (CC 99/98 address, then 6 + 38, or 119 with a 7-bit value), and the two that are the plug-in's: 31 opens /
-// closes the tuner (the mode knob), 72 is GAIN (a host parameter, so the host sees it move). All MIDI channels (the
-// device's default, OMNI).
+// its NRPN (CC 99/98 address, then 6 + 38, or 119 with a 7-bit value), and the one that is the plug-in's: 31 opens /
+// closes the tuner (the mode knob). All MIDI channels (the device's default, OMNI).
 void KernAmp::HandleMidiCC(int cc, int v)
 {
   mRack.MidiSeen(false);
@@ -1213,15 +1189,7 @@ void KernAmp::HandleMidiCC(int cc, int v)
       else if (v != 0 && mTunerByVolume) { mTunerByVolume = false; if (Mode() == 1) SetMode(mModeBeforeTuner); }
       mRack.HandleMidiCC(cc, v);
       break;
-    case 72:
-    {
-      const double norm = kernamp::RackEngine::Midi7To14(v) / 16383.0;
-      GetParam(kGain)->SetNormalized(norm);
-      SendParameterValueFromUI(kGain, norm);
-      SyncPanelFromParams();
-      mRack.ShowKnobValue("Gain", mRack.FormatValue("Stack/Amp/Gain", (int)std::lround(norm * 16383.0)));
-      break;
-    }
+
     default:
       if (!mRack.HandleMidiCC(cc, v)) return;
       break;
@@ -1235,10 +1203,10 @@ void KernAmp::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
   const int nOut = NOutChansConnected();
   const int nIn = NInChansConnected();
 
-  // Settings > Guitar input: input 2 as the guitar swaps the two inputs (the other becomes the PROFILER-mode Return).
-  // A local pointer pair: the host's own array is not ours to change.
+  // Settings > Guitar input: input 2 as the guitar swaps the two inputs, and so does INPUT's Source = Alternative Input (the
+  // other one is the RETURN and the ALTERNATIVE INPUT). A local pointer pair: the host's own array is not ours to change.
   sample* selIn[2];
-  if (nIn > 1 && inputs && mInputSel.load(std::memory_order_relaxed) == 1)
+  if (nIn > 1 && inputs && (mInputSel.load(std::memory_order_relaxed) == 1) != mRack.AlternativeInput())
   {
     selIn[0] = inputs[1];
     selIn[1] = inputs[0];
@@ -1290,6 +1258,8 @@ void KernAmp::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
 
   // Live mode: the main output 64 frames early, switched at once (RackEngine::SetLiveMode)
   core->setOutputLookahead(GetParam(kLiveMode)->Bool() ? kernamp::RackEngine::kLiveLookahead : 0);
+  const int slots = mRack.OutputSlots();   // Settings > Plug-in output
+  core->setOutputSlots(slots / 8, slots % 8);
 
   // Push any changed knob/automation values + queued panel NRPNs into the engine (live).
   SyncChangedParams(*core);
@@ -1305,14 +1275,15 @@ void KernAmp::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
 #else
   const double outGain = DBToAmp(GetParam(kOutputGain)->Value());
 #endif
-  // PROFILER mode: input R is the Return from the reference amp, output R the Send to it (stereo I/O kept:
-  // an extra bus would change the plug-in's layout in existing projects)
+  // Input R is the RETURN: heard when INPUT's Source, a loop effect, the sidechain compressor or OUTPUT's Aux volumes use it
+  // (the sound is bit-identical otherwise, 2026-12-24). PROFILER mode: it comes from the reference amp, and output R is the
+  // Send to it (stereo I/O kept: an extra bus would change the plug-in's layout in existing projects)
   const bool profIo = mRack.ProfilingIo();
   // KERNAMP_PROFLOOP (test driver): the Send of the previous block comes back as the Return -- a perfect
   // cable from output R to input R, through the host-rate path (resampling included)
   static const bool kProfLoop = getenv("KERNAMP_PROFLOOP") != nullptr;
   if ((int)mLoopBuf.size() < nFrames) mLoopBuf.assign((size_t)nFrames, (sample)0);
-  const sample* retIn = !profIo ? nullptr : kProfLoop ? mLoopBuf.data() : (nIn > 1 ? inputs[1] : nullptr);
+  const sample* retIn = profIo && kProfLoop ? mLoopBuf.data() : (nIn > 1 ? inputs[1] : nullptr);
   const bool native = std::fabs(mHostSampleRate - kDspSampleRate) < 1.0;
 
   if (native)
@@ -1320,11 +1291,10 @@ void KernAmp::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
     // 1:1 fast path (the tested configuration).
     for (int s = 0; s < nFrames; ++s)
       mDspIn[s] = ToDsp24(nIn > 0 ? inputs[0][s] : (sample)0);
-    if (profIo)
-      for (int s = 0; s < nFrames; ++s)
-        mDspRet[s] = ToDsp24(retIn ? retIn[s] : (sample)0);
+    for (int s = 0; s < nFrames; ++s)
+      mDspRet[s] = ToDsp24(retIn ? retIn[s] : (sample)0);
 
-    core->setProfilingIo(profIo ? mDspRet.data() : nullptr, profIo ? mDspSend.data() : nullptr);
+    core->setProfilingIo(mDspRet.data(), profIo ? mDspSend.data() : nullptr);
     core->renderBlock(mDspIn.data(), mDspOutL.data(), mDspOutR.data(), (size_t)nFrames);
     mRack.AfterRender(*core);
     if (profIo) mRack.MeterProfilingIo(mDspSend.data(), mDspRet.data(), (size_t)nFrames);
@@ -1356,7 +1326,7 @@ void KernAmp::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
     for (int s = 0; s < nFrames; ++s)
     {
       mHrIn0[(size_t)s] = nIn > 0 ? (double)inputs[0][s] : 0.0;
-      mHrIn1[(size_t)s] = (profIo && retIn) ? (double)retIn[s] : 0.0;
+      mHrIn1[(size_t)s] = retIn ? (double)retIn[s] : 0.0;
     }
     auto render = [&](const double* i0, const double* i1, int k, double* o0, double* o1, double* o2)
     {
@@ -1364,9 +1334,9 @@ void KernAmp::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
       for (int j = 0; j < k; ++j)
       {
         mDspIn[(size_t)j] = ToDsp24(i0[j]);
-        if (profIo) mDspRet[(size_t)j] = ToDsp24(i1[j]);
+        mDspRet[(size_t)j] = ToDsp24(i1[j]);
       }
-      core->setProfilingIo(profIo ? mDspRet.data() : nullptr, profIo ? mDspSend.data() : nullptr);
+      core->setProfilingIo(mDspRet.data(), profIo ? mDspSend.data() : nullptr);
       if (k > 0) core->renderBlock(mDspIn.data(), mDspOutL.data(), mDspOutR.data(), (size_t)k);   // k can be 0 for a tiny host block
       mRack.AfterRender(*core);
       if (profIo && k > 0) mRack.MeterProfilingIo(mDspSend.data(), mDspRet.data(), (size_t)k);
@@ -1416,15 +1386,12 @@ void KernAmp::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
     const sample a = nIn > 0 ? inputs[0][i0] : (sample)0;
     const sample b = nIn > 0 ? inputs[0][i1] : (sample)0;
     mDspIn[j] = ToDsp24(a + (b - a) * frac);
-    if (profIo)
-    {
-      const sample ra = retIn ? retIn[i0] : (sample)0;
-      const sample rb = retIn ? retIn[i1] : (sample)0;
-      mDspRet[j] = ToDsp24(ra + (rb - ra) * frac);
-    }
+    const sample ra = retIn ? retIn[i0] : (sample)0;
+    const sample rb = retIn ? retIn[i1] : (sample)0;
+    mDspRet[j] = ToDsp24(ra + (rb - ra) * frac);
   }
 
-  core->setProfilingIo(profIo ? mDspRet.data() : nullptr, profIo ? mDspSend.data() : nullptr);
+  core->setProfilingIo(mDspRet.data(), profIo ? mDspSend.data() : nullptr);
   core->renderBlock(mDspIn.data(), mDspOutL.data(), mDspOutR.data(), (size_t)k);
   mRack.AfterRender(*core);
   if (profIo) mRack.MeterProfilingIo(mDspSend.data(), mDspRet.data(), (size_t)k);
@@ -1539,13 +1506,13 @@ void KernAmp::DumpUiTestState(const std::string& name)
   for (int i = 0; i < 4; ++i) o << "lcd.soft" << i << " " << L.softButton[(size_t)i] << (L.softButtonOn[(size_t)i] ? " [on]" : "") << "\n";
   for (int i = 0; i < 9; ++i) o << "lcd.chain" << i << " " << L.chainTag[(size_t)i] << (L.chainOn[(size_t)i] ? " [on]" : "") << "\n";
   for (int i = 0; i < 4; ++i) o << "lcd.knob" << i << " " << L.knobLabel[(size_t)i] << " = " << L.knobValue[(size_t)i] << "\n";
-  static const char* mods[] = {"input", "a", "b", "c", "d", "amp", "eq", "cab", "x", "mod", "delay", "reverb", "output", "rig", "system", "quick"};
-  for (int m = 0; m < (int)kernamp::Module::Count; ++m)
+  static const char* mods[] = {"input", "a", "b", "c", "d", "amp", "eq", "cab", "x", "mod", "delay", "reverb", "output", "rig", "system"};
+  for (int m = 0; m < 15; ++m)
     if (st.moduleLed[(size_t)m].on) { char c[16]; snprintf(c, sizeof c, "%06X", st.moduleLed[(size_t)m].rgb); o << "led " << mods[m] << " " << c << "\n"; }
   for (int k = 0; k < (int)kernamp::RackKnob::Count; ++k) o << "knob" << k << " " << KnobValue((kernamp::RackKnob)k) << "\n";
   o << "mode " << Mode() << "\n";
   o << "gain.model " << mRack.Model().Value(kParamNRPN[kGain], -1) << "\ngain.param " << std::lround(GetParam(kGain)->GetNormalized() * 16383.0)
-    << "\ngain.led " << st.gain << "\n";
+    << "\ngain.led " << KnobValue(kernamp::RackKnob::Gain) << "\n";
   o << "audio.frames " << dn << "\naudio.rms_db " << (dn > 0 ? 10.0 * std::log10(de / dn + 1e-30) : -999.0) << "\n";
   o << "nrpn.sent " << mNrpnSent.load() << "\nnrpn.last " << mLastNrpn.load() << " " << mLastNrpnValue.load() << "\n";
 }

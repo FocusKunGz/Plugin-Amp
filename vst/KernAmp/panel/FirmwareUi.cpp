@@ -87,7 +87,7 @@ bool loadCbor(const std::string& path, CborDoc& doc, std::string& err) {
     }
   }
   if (doc.strings.empty()) { err = "no string table in " + path; return false; }
-  collect(doc.items.back(), doc.elements);
+  for (size_t i = std::min<size_t>(3, doc.items.size() - 1); i < doc.items.size(); ++i) collect(doc.items[i], doc.elements);   // Stack.xml has several trees
   return true;
 }
 
@@ -251,10 +251,72 @@ void FirmwareUi::addPanelViews() {
     {"Double Tracker", {{1, "Patch/FixedDoubleTrackerMute", "On/Off", mk2}, {5, "Patch/FixedDoubleTrackerLooseness", "Looseness", mk2},
                         {6, "Patch/FixedDoubleTrackerStereo", "Stereo", mk2}}},
   });
+  // The amplifier and the cabinet on the display (the update file's pages are the Rig Manager's: ampKnobs below). EQ opens the third
+  // page. Some amp models have no Middle, Presence or bright cap, a fixed place for the EQ, or call the Presence "Cut".
+  static const char* const liquid = "Stack/Amp/AmpTypeIsSet";
+  static const char* const native = "Stack/Cabinet/Is Native Profile";
+  add("LCD Amplifier", {
+    {"", {{0, "@RigTags", "Amp Tags"}, {4, "Stack/Amp/Definition", "Definition"}, {5, "Stack/Amp/PowerSagging", "Power Sagging"},
+          {6, "Stack/Amp/Pick", "Pick"}, {7, "Stack/Amp/Compressor", "Compressor"}}},
+    {"", {{0, "@RigTags", "Amp Tags"}, {4, "Stack/Amp/Clarity", "Clarity"}, {5, "Stack/Amp/TubeShape", "Tube Shape"},
+          {6, "Stack/Amp/TubeBias", "Tube Bias"}, {7, "Stack/Amp/DirectMix", "Direct Mix"}}},
+    {"", {{0, "Stack/Tonestack/TonestackPosition", "=EQ:", "!Stack/Amp/NoEQposSet"}, {2, "@Restore EQ", "Restore EQ", liquid},
+          {4, "Stack/Tonestack/Bass", "Bass"}, {5, "Stack/Tonestack/Middle", "Middle", "!Stack/Amp/NoMiddleSet"}, {6, "Stack/Tonestack/Treble", "Treble"},
+          {7, "Stack/Tonestack/Presence", "Presence", "!Stack/Amp/NoPresenceSet&!Stack/Amp/VoxTypeSet"}, {7, "Stack/Tonestack/Presence", "Cut", "Stack/Amp/VoxTypeSet"}}},
+    {"", {{0, "@Restore Gain", "Restore Gain"}, {1, "@Restore Model", "Restore Model"}, {2, "@Restore EQ", "Restore EQ"}, {3, "@Burn", "Burn (hold)"},
+          {4, "Stack/Amp/Gain", "Generic Gain"}, {5, "Stack/Amp/Type", "Amp Model"},
+          {6, "Stack/Amp/BrightCabIntensity", "BrightCap Int.", "!Stack/Amp/NoBrightCabSet"}, {7, "Stack/Amp/AmpModelGainReference", "Gain Pot Ref."}}},
+    {"", {{0, "@RigTags", "Amp Tags"}, {4, "Stack/Amp/CleanGain", "Clean Comp."}, {7, "Stack/Amp/Volume", "Volume"}}},
+  });
+  add("LCD Cabinet", {
+    {"", {{0, "@RigTags", "Cabinet Tags"}, {4, "Stack/Cabinet/HighShift", "High Shift"}, {5, "Stack/Cabinet/LowShift", "Low Shift"},
+          {6, "Stack/Cabinet/Charakter", "Character"}, {7, "Stack/Cabinet/PureCabinetRig", "Pure Cabinet"}}},
+    {"", {{2, "@Restore Reso.", "Restore Reso.", native}, {4, "Stack/Cabinet/CabLowCut", "Low Cut"}, {5, "Stack/Cabinet/CabHighCut", "High Cut"},
+          {6, "Stack/Cabinet/CabinetResonanceFrequency", "Reso. Freq.", native}, {7, "Stack/Cabinet/CabinetResonanceQFactor", "Reso. Intensity", native}}},
+  });
+  // What the file's own pages lack
+  auto more = [&](const char* id, bool front, const std::vector<Item>& items) {
+    const auto at = m_viewIndex.find(id);
+    if (at == m_viewIndex.end()) return;
+    std::vector<ViewItem> n;
+    for (const Item& d : items) {
+      ViewItem it;
+      it.kind = d.label[0] == '=' ? "modeselection" : "knob";
+      it.param = d.param;
+      it.text = d.label + (d.label[0] == '=');
+      it.visible = d.visible;
+      if (nrpnFor(it.param) >= 0) n.push_back(it);
+    }
+    auto& all = m_views[at->second].items;
+    all.insert(front ? all.begin() : all.end(), n.begin(), n.end());
+  };
+  more("Amplifier", true, {{0, "Stack/Amp/Gain", "Gain", "!Stack/Amp/AmpTypeIsSet"}, {0, "Stack/Amp/AmpModelGain", "Gain", liquid}});
+  more("Amplifier", false, {{0, "Stack/Amp/CleanGain", "Clean Comp."}, {0, "Stack/Amp/Gain", "Generic Gain", liquid}, {0, "Stack/Amp/AmpModelGainReference", "Gain Pot Ref."},
+                            {0, "Stack/Amp/BrightCabIntensity", "BrightCap Int.", "!Stack/Amp/NoBrightCabSet"}, {0, "Stack/Amp/Type", "=Amp Model"}});
+  more("Cabinet", false, {{0, "Stack/Cabinet/CabLowCut", "Low Cut"}, {0, "Stack/Cabinet/CabHighCut", "High Cut"},
+                          {0, "Stack/Cabinet/CabinetResonanceFrequency", "Reso. Freq.", native}, {0, "Stack/Cabinet/CabinetResonanceQFactor", "Reso. Intensity", native}});
   add("Input", {
     {"Input", {{4, "Input/NoiseGate Intensity", "Noise Gate"}, {5, "Input/InputCleanSense", "Clean Sens"},
                {6, "Input/InputDistortedSense", "Dist. Sens"}, {7, "Global/InputSource", "Input Source"}}},
+    {"Input", {{4, "Global/InputReampVolume", "Reamp Sens", "Global/InputReampVolumeActive"}}},
   });
+  add("Stack", {   // the first page: the names (PanelModel::Rebuild)
+    {"Stack", {}},
+    {"Stack", {{1, "Stack/Amp/[EnableParam]", "Amplifier"}, {2, "Stack/Cabinet/[EnableParam]", "Cabinet"}}},
+  });
+  std::vector<Page> scales;
+  std::string step[24], title[6];
+  for (int p = 0; p < 6; ++p) {
+    title[p] = "Scale " + std::to_string(p / 3 + 1) + ": Step " + std::to_string(p % 3 * 4) + "-" + std::to_string(p % 3 * 4 + 3);
+    scales.push_back({title[p].c_str(), {{0, "@User Scale 1", "Edit Scale 1"}, {1, "@User Scale 2", "Edit Scale 2"}}});
+    for (int k = 0; k < 4; ++k) {
+      const int n = p % 3 * 4 + k;
+      step[p * 4 + k] = "Effects/StompEffects/UserScale " + std::to_string(p / 3 + 1) + "/Step" + (n < 10 ? "0" : "") + std::to_string(n);
+      static const char* const kStep[12] = {"Step 0", "Step 1", "Step 2", "Step 3", "Step 4", "Step 5", "Step 6", "Step 7", "Step 8", "Step 9", "Step 10", "Step 11"};
+      scales.back().items.push_back({4 + k, step[p * 4 + k].c_str(), kStep[n]});
+    }
+  }
+  add("User Scales", scales);
   add("Output", {
     {"Output Source", {{0, "Global/MainOutputPadSwitch", "Main Out -12 dB"}, {1, "Global/MonitorCabinetOff", "Monitor Cab Off"},
                        {2, "Global/MonitorStereoEnable", "Monitor Stereo"}, {3, "Global/PureCabinetEnable", "Pure Cabinet"},
@@ -498,7 +560,8 @@ void FirmwareUi::addLcdViews() {
       flange = "|m4Mix,m5Ducking,s4StereoSpread,s5Mix,s6Ducking,7Volume",
       phase = "|4ModulationFeedback,5ModulationSpread,6ModulationStages,s7StereoSpread|4Mix,5Ducking,7Volume",
       mixes = "|4VoiceMix,5Mix2,m6Ducking,m7Volume,s6DelayStereoSpread|s4Ducking,s7Volume",
-      pedal = "3System/MIDI/PitchPedal_to_Wah=WahPedal >Pitch";
+      pedal = "3System/MIDI/PitchPedal_to_Wah=WahPedal >Pitch",
+      userScales = "0@User Scale 1=Edit Scale 1,1@User Scale 2=Edit Scale 2";
   const std::pair<const char*, std::string> table[] = {
       {"DistortionSet1", "4DistortionDrive,5CompressorDrive{DistortionRecti},6Ducking{DistortionRecti},6Mix{DistortionSetWithMix},7Volume"},
       {"DistortionSet2", "0FullOCSwitchLPHP{Full OC},4DistortionDrive,5DistortionTone,m6Volume,m7Mix{DistortionSetWithMix},s6Mix{DistortionSetWithMix},s7Volume"},
@@ -541,7 +604,7 @@ void FirmwareUi::addLcdViews() {
       {"PedalPitch", "0FreezeFormants=Freeze Formants,1SmoothChords=Smooth Chords,2PureTuning," + pedal + "*4Voice2Pitch,5Voice1Pitch,7Mix|4Ducking,7Volume"},
       {"PedalVinylStop", "0FreezeFormants=Freeze Formants," + pedal + ",4Mix,7Volume"},
       {"ChromaticPitch", "0SmoothChords=Smooth Chords,1PureTuning,3FreezeFormants=Formant Shift*4Voice1Pitch,5Voice2Pitch,6Detune_cent,7FormantOffset" + mixes},
-      {"HarmonicPitch", "2PureTuning,3FreezeFormants=Formant Shift*4Voice1Interval,5Voice2Interval,6Key,7FormantOffset" + mixes},
+      {"HarmonicPitch", userScales + ",2PureTuning,3FreezeFormants=Formant Shift*4Voice1Interval,5Voice2Interval,6Key,7FormantOffset" + mixes},
       {"Octaver", "4VoiceMix,5Mix2,6ModulationLowCut,s7StereoSpread|4Ducking,7Volume"},
       {"LegacyDelay", "0ToTempo=To Tempo,4DelayMix,5DelayTime1,5DelayNoteValue1,6DelayRatio2,6DelayNoteValue2,7Feedback|4CompressorAttack,5CompressorSquash,"
                       "6DelayModulation,7Ducking"},
@@ -561,7 +624,7 @@ void FirmwareUi::addLcdViews() {
       {"DelayQuadChromatic", quad + voices + volPan + formant + "|4PedalTouchBoost,5FlutterIntensity,6FlutterShape" + duck},
       {"DelayQuadHarmonic", quad + intervals + volPan + formantKey + "|4PedalTouchBoost,5FlutterIntensity,6FlutterShape" + duck},
       {"DualChromatic", dual2 + "|0SmoothChords=Smooth Chords,1PureTuning,3FreezeFormants=Formant Shift,4Voice1Pitch,5Voice2Pitch,6Detune_cent,7FormantOffset" + dualEnd},
-      {"DualHarmonic", dual2 + "|2PureTuning,3FreezeFormants=Formant Shift,4Voice1Interval,5Voice2Interval,6Key,7FormantOffset" + dualEnd},
+      {"DualHarmonic", dual2 + "|" + userScales + ",2PureTuning,3FreezeFormants=Formant Shift,4Voice1Interval,5Voice2Interval,6Key,7FormantOffset" + dualEnd},
       {"DualCrystal", dual2 + "|2PureTuning,4Mix2_Percent,5Voice1Pitch,6Voice2Pitch,7Detune_cent" + dualEnd},
       {"DualLoopPitch", dual2 + "|2PureTuning,4Mix2_Percent,5Voice1Pitch,6Voice2Pitch,7Detune_cent" + dualEnd},
       {"LegacyReverb", "4DelayMix,5DecayTime,6LegacyReverbType,7Predelay|4ReverbHighDecay,5CompressorAttack,6CompressorSquash,7Ducking"},
@@ -600,6 +663,13 @@ void FirmwareUi::addLcdViews() {
       const std::string param = t.substr(1, std::min(eq, brace) - 1);
       it.param = param.find('/') == std::string::npos ? ns + param : param;
       it.place = page * 8 + (t[0] - '0');
+      if (param[0] == '@') {   // a key that opens what it is the condition for
+        it.kind = "action";
+        it.param = it.visible = param.substr(1);
+        it.text = t.substr(eq + 1);
+        v.items.push_back(it);
+        continue;
+      }
       const ViewItem* file = named(id, it.param, false);
       if (!file) file = named(id, it.param, true);
       if (!file) file = named("", it.param, false);
@@ -892,7 +962,11 @@ void FirmwareUi::loadFormatsCbor(const std::string& path) {
         const cbor::Value& val = e.a.size() > 2 && e.a[2].isInt() ? e.a[2] : e.a.back();
         if (!val.isInt()) continue;
         const int v = e.a.size() > 2 ? (int)val.i : (int)ordered.size();
-        if (const std::string* t = doc.str(e.a[1])) { entries[v] = *t; ordered.emplace_back(v, *t); }
+        if (const std::string* t = doc.str(e.a[1])) {
+          const std::string s = t->substr(0, t->find_last_not_of(' ') + 1);   // "User Scale1        "
+          entries[v] = s;
+          ordered.emplace_back(v, s);
+        }
       }
       if (!entries.empty()) {
         std::string q;
@@ -930,8 +1004,15 @@ void FirmwareUi::loadFormatsCbor(const std::string& path) {
           if (const std::string* t = doc.str(a[k])) if (!t->empty()) e.strings.push_back(*t);
       m_fmt[*name].push_back(std::move(e));
     }
-    for (size_t k = 1; k < a.size(); ++k)
-      if (a[k].isArray()) for (const auto& c : a[k].a) walk(c, chain);
+    for (size_t k = 1; k < a.size(); ++k) {
+      if (!a[k].isArray()) continue;
+      const std::string* alias = nullptr;   // one with flag 16 has its display rule after it, not in it (the scales of the amp models, Stack.xml)
+      for (const auto& c : a[k].a) {
+        if (const std::string* rule = alias && c.isInt() ? doc.str(c) : nullptr) m_fmt[*alias].back().strings.push_back(*rule);
+        walk(c, chain);
+        alias = isElement(c) && c.a[0].i == kAlias && c.a.size() > 3 ? doc.str(c.a[1]) : nullptr;
+      }
+    }
     if (pushed) chain.pop_back();
   };
   for (size_t i = 3; i < doc.items.size(); ++i) {
@@ -1019,6 +1100,21 @@ void FirmwareUi::resolveFormats() {
         else if (t == "Profiler/Global/Morph") e.f.morph = true;
         else if (m_lists.count(t)) e.f.list = t;
       }
+  // The amp models (Stack.xml): Stack/Amp/Type and AmpModelOriginal are templates, "Amp [AmpTypeFeature]/...". Of its two lists the
+  // device has "Release" (manual 14.2 p. 100). Rigs from before Liquid Profiles can have 0, the same as the first, "Kemper Generic".
+  static const char* const kModels = "Amp Release/amptypelist";
+  if (auto l = m_lists.find(kModels); l != m_lists.end()) {
+    l->second.emplace(0, l->second.begin()->second);
+    for (const char* p : {"Type", "AmpModelOriginal"}) {
+      auto& all = m_fmt[p];
+      auto in = [&all](const std::vector<std::string>& chain) { return std::find_if(all.begin(), all.end(), [&](const FmtEntry& e) { return e.chain == chain; }); };
+      const auto def = in({"Amp Release"}), amp = in({"Stack", "Amp"});
+      if (def == all.end() || amp == all.end()) continue;
+      amp->f = def->f;
+      amp->f.list = kModels;
+      amp->hasRange = true;
+    }
+  }
   for (const auto& s : m_shift)
     for (auto& e : m_fmt[s.first]) {
       e.f.shift = s.second;
@@ -1092,6 +1188,20 @@ const FirmwareUi::FmtEntry* FirmwareUi::findFmt(const std::string& path) const {
   return findFmt(path.substr(0, path.rfind('/', leaf - 1)) + path.substr(leaf));
 }
 
+// The gain and the tone stack of a Liquid Profile read like the reference amp's own knobs (1..10, 0..11, ...): the firmware's name
+// of `path` with the scale of that amp model.
+std::string FirmwareUi::ampScale(const std::string& path, int ampType) const {
+  static const char* const kScales[][4] = {{"ScaleFanSet", "UniFan", "AmpModelFenGain", "AmpGainRefFen"},
+                                           {"ScaleBMSet", "UniBM", "AmpModelBMGain", "AmpGainRefBM"},
+                                           {"ScaleSoldSet", "UniSold", "AmpModelSoldGain", "AmpGainRefSold"}};
+  const std::string eq = "Stack/Tonestack/", name = path.substr(path.rfind('/') + 1);
+  const bool gain = path == "Stack/Amp/AmpModelGain", ref = path == "Stack/Amp/AmpModelGainReference";
+  if (ampType < 2 || !(gain || ref || (path == eq + name && (name == "Bass" || name == "Middle" || name == "Treble" || name == "Presence")))) return path;
+  for (const auto& s : kScales)
+    if (typeInSet(ampType, s[0])) return gain || ref ? std::string("Stack/Amp/") + s[gain ? 2 : 3] : path + s[1];
+  return gain || ref ? path : path + "Uni";
+}
+
 const ParamFormat* FirmwareUi::paramFormat(const std::string& path) const {
   const FmtEntry* e = findFmt(path);
   return e ? &e->f : nullptr;
@@ -1110,7 +1220,7 @@ std::string FirmwareUi::formatValue(const std::string& path, int v, bool* exact)
       if (e != l->second.end()) return e->second;
     }
     v <<= f.shift;
-  }
+  } else if (f.display.empty() && (f.max == 1 || path == "Effects/Mute" || path.find("[EnableParam]") != std::string::npos)) return v ? "On" : "Off";
   std::string out;
   if (pf && m_arm.format(f, v, out)) return out;
   // no rule we can reproduce (or its tables are not loaded): a 0..10 / -5..+5 approximation

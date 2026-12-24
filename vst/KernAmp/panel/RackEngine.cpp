@@ -235,10 +235,9 @@ void RackEngine::Release() {
   // old one had been sent through the ring (m_replay, handed over like m_stream: no warm-up runs now).
   // Configure (another rig, or the same one reloaded) starts from the file on purpose and clears this.
   m_replay.clear();
-  const bool frame = isOneChange(m_dspWrites);
-  if (frame) m_replay.push_back({16000, 1});
+  m_replay.push_back({16000, 1});   // one frame: see insertsFirst
   for (const auto& kv : m_dspWrites) m_replay.push_back({(uint16_t)kv.first, (uint16_t)kv.second});
-  if (frame) m_replay.push_back({16000, 0});
+  m_replay.push_back({16000, 0});
   // What still waits in the ring / m_unsent is in m_replay with its latest value. Left there it would reach the
   // new engine after the replay -- and with the ring full (more than 64 writes no block drained), its newest
   // entry for an NRPN is older than the replay's, the correction waiting in m_unsent for an Idle that need not
@@ -405,6 +404,7 @@ void RackEngine::rigChanged() {
   // the knob went back to the default and the next turn started from there (2026-12-17). Show what the DSP holds.
   for (const auto& kv : m_dspWrites)
     if (kv.first >= 16000) m_panel.Receive(kv.first, kv.second, false);
+  m_inserted.clear();
   if (m_fxPage >= 0) updateFxPage();   // the new rig's effect-button assignments
   for (auto& w : m_fxBtnWas) w.clear();   // a button held across the change has nothing to put back in the new rig
   // morph: the rig's own sound (its stream carries the parameters, not morphed)
@@ -412,6 +412,7 @@ void RackEngine::rigChanged() {
   m_morphPos = 0;
   m_morphRamp.on = false;
   syncLinksToModel();   // SetRig cleared the model's values, the SYSTEM page shows these
+  syncJacks();
   {   // Patch/Tempo for the audio thread's host tempo (it never reads m_fw)
     const int n = nrpn("Patch/Tempo");
     const ParamFormat* pf = n >= 0 ? m_fw.paramFormat("Patch/Tempo") : nullptr;
@@ -435,7 +436,7 @@ void RackEngine::rigChanged() {
     ToggleLock(Module::Input);
   }
   showLocks();
-  if (isOneChange(m_late)) m_frame = 1;
+  if (!m_late.empty()) m_frame = 1;
   for (const auto& nv : m_late) queueDsp(nv.first, nv.second);
   m_unsaved.erase(m_settings.rigPath);   // it is the loaded rig now
   m_dropChanges = m_locksKept = m_keepSteps = false;
@@ -450,18 +451,23 @@ void RackEngine::rigChanged() {
   }
 }
 
+// The profile's half (STACK: both) a blob, or a string of the rig, belongs to
+static bool isProfilePart(Module m, bool cab) { return m == Module::Stack || m == (cab ? Module::Cab : Module::Amp); }
+static bool hasProfile(Module m) { return isProfilePart(m, false) || isProfilePart(m, true); }
+
 bool RackEngine::isProfilePart(Module m, const std::string& stringPath) const {
-  const std::string pre = m == Module::Amp ? "Stack/Amp/" : "Stack/Cabinet/";
-  return stringPath.compare(0, pre.size(), pre) == 0;
+  const bool cab = stringPath.compare(0, 14, "Stack/Cabinet/") == 0;
+  return (cab || stringPath.compare(0, 10, "Stack/Amp/") == 0) && kernamp::isProfilePart(m, cab);
 }
 
 bool RackEngine::takePart(Module m, const PanelModel& from, const KiprRig& rig, Part& p) const {
   p = Part();
   for (int n : from.ModuleUnit(m)) { p.values.push_back(from.Value(n)); p.values.push_back(from.Value(kMorphId + n, -1)); }
-  if (m != Module::Amp && m != Module::Cab) return !p.values.empty();
+  if (!hasProfile(m)) return !p.values.empty();
   // which blobs follow which half (rigs sharing a cabinet share 0x31 + 0x41, rigs sharing an amp share 0x11 + 0x21; 363 factory-style rigs)
   const bool loaded = &from == &m_panel;   // with a new profile / names that are not stored yet
-  for (int bank : {m == Module::Amp ? 0x11 : 0x31, m == Module::Amp ? 0x21 : 0x41}) {
+  for (int bank : {0x11, 0x21, 0x31, 0x41}) {
+    if (!kernamp::isProfilePart(m, bank > 0x30)) continue;
     const auto b = rig.blobs.find(bank), fresh = m_prof.blobs.find(bank);
     if (b != rig.blobs.end()) p.blobs[bank] = loaded && fresh != m_prof.blobs.end() ? fresh->second : b->second;
   }
@@ -498,6 +504,7 @@ std::map<Module, RackEngine::Part> RackEngine::locksNow(bool set) const {
       Part p;
       if (takePart(kv.first, p) && p.blobs.size() == kv.second.blobs.size()) kv.second = p;   // else this rig had no place for it (applyLocks)
     }
+  if (m_haveRig && set == lockSet(m_loadedPath)) lockButtons(locks);
   return locks;
 }
 
@@ -537,6 +544,16 @@ void RackEngine::replaceRig(RigState s, Module changed, const Part* part) {
     m_panel.AddRigStep(m_rigStep);
   }
   if (part && locks.count(changed)) locks[changed] = *part;   // put into a locked module: that is what is locked now
+  if (part && changed == Module::Stack)
+    for (Module half : {Module::Amp, Module::Cab})
+      if (locks.count(half)) {
+        const auto cut = part->values.begin() + (long)m_panel.ModuleUnit(Module::Amp).size() * 2;
+        Part p;
+        p.values.assign(half == Module::Amp ? part->values.begin() : cut, half == Module::Amp ? cut : part->values.end());
+        for (const auto& b : part->blobs) if (kernamp::isProfilePart(half, b.first > 0x30)) p.blobs.insert(b);
+        for (const auto& t : part->tags) if (isProfilePart(half, m_fw.stringParam(t.first))) p.tags.insert(t);
+        locks[half] = p;
+      }
   loadChanged(std::move(s));
 }
 
@@ -574,6 +591,7 @@ RackEngine::ClipKind RackEngine::kindOf(Module m) {
     case Module::Amp: return ClipKind::Amp;
     case Module::Eq: return ClipKind::Eq;
     case Module::Cab: return ClipKind::Cab;
+    case Module::Stack: return ClipKind::Stack;
     case Module::Input: return ClipKind::Input;
     default: return ClipKind::None;
   }
@@ -666,14 +684,15 @@ void RackEngine::ToggleLock() {
   std::vector<Module> modules;
   const int part = m_panel.RigPart();
   for (int k = part == 1 ? 0 : 6; part && k < (part == 1 ? 6 : 8); ++k) modules.push_back((Module)((int)Module::FixedFx + k));
-  if (!part) modules.push_back(m_panel.OpenModule());
+  if (!part && m_panel.OpenModule() == Module::Stack) modules = lockModules(RackButton::Stack);
+  else if (!part) modules.push_back(m_panel.OpenModule());
   const bool lock = !allLocked(modules);
   for (Module m : modules) if (IsLocked(m) != lock) ToggleLock(m);
 }
 
 void RackEngine::ToggleLock(Module m) {
   if (m == Module::Eq) m = Module::Amp;   // one lock for both (the firmware's ProfMIDI: the EQ's own is gone since 7.3)
-  if (m_panel.ModuleUnit(m).empty() || !m_haveRig) return;
+  if (m == Module::Output || m_panel.ModuleUnit(m).empty() || !m_haveRig) return;
   auto& locks = m_lock[lockSet(m_settings.rigPath)];
   Part p;
   if (const int t = perfTempo(); m == Module::Tempo && t >= 0) m_panel.SetGlobal(512, t);   // what plays is locked
@@ -684,6 +703,7 @@ void RackEngine::ToggleLock(Module m) {
   }
   else if (takePart(m, p)) locks[m] = p;
   else { notice("Lock", "not possible: a profile in the old format"); return; }
+  lockButtons(locks);
   showLocks();
   if (m != Module::Tempo) return;
   queueDsp(512, m_panel.Value(512, 120 * 64));   // unlocked: a performance's own tempo counts again
@@ -693,6 +713,7 @@ void RackEngine::ToggleLock(Module m) {
 void RackEngine::showLocks() {
   std::array<bool, (size_t)Module::Count> flags{};
   for (size_t m = 0; m < flags.size(); ++m) flags[m] = IsLocked((Module)m);
+  flags[(size_t)Module::Stack] = IsLocked(Module::Amp) && IsLocked(Module::Cab);
   m_panel.SetLocked(flags);
   m_panel.Receive(nrpn("UI/LockStateTempo"), flags[(size_t)Module::Tempo], false);
   m_panel.Receive(nrpn("UI/LockStateVolumePedal"), flags[(size_t)Module::VolumePedal], false);
@@ -980,11 +1001,17 @@ void RackEngine::pushUnsent() {
   if (m_frame == 2 && pushRing(16000, 0)) m_frame = 0;
 }
 
+// Clarity and the cabinet's Low Cut / High Cut: the first value sent on its own after a rig was loaded only puts them into the
+// DSP's signal path, with the value they had; from the second on it counts (measured 2026-12-24: Clarity 0 -> 8.3, the cuts from
+// any value). In a frame the first one counts too.
+static bool insertsFirst(int n) { return n == 1287 || n == 1545 || n == 1546; }
+
 void RackEngine::Flush(const Mirror& mirror) {
   // NRPNs >= 16384 are ARM-side settings the DSP never sees: they stay in the model only.
   bool morph = false;
   const auto writes = m_panel.TakePendingWrites();
   if (!m_frame && isOneChange(writes)) m_frame = 1;
+  for (const auto& w : writes) if (insertsFirst(w.first) && m_inserted.insert(w.first).second && !m_frame) m_frame = 1;
   for (const auto& w : writes) {
     if (w.first >= kMorphId) {   // a Morph value: sendMorph; one taken away: the parameter's own value again
       if (w.second < 0) queueDsp(w.first - kMorphId, m_panel.Value(w.first - kMorphId));
@@ -1049,13 +1076,37 @@ void RackEngine::ShowKnobValue(const std::string& label, const std::string& valu
   m_popupUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
 }
 
+void RackEngine::RestoreProfile(const std::string& what) {
+  // The DSP can do these too; written as values they are edits like any other, with UNDO (and sound the same, measured 2026-12-24)
+  std::vector<std::pair<int, int>> w;
+  auto copy = [&](int to, int from, int count = 1) { for (int i = 0; i < count; ++i) w.emplace_back(to + i, m_panel.Value(from + i)); };
+  if (what == "Restore Gain") { copy(kGenericGain, 1293); copy(1286, 1294); }   // the Definition as well
+  else if (what == "Restore Model") w = {{kAmpType, std::max(1, m_panel.Value(1297))}, {1299, m_panel.Value(1298)}};   // with its Gain Pot Reference
+  else if (what == "Restore EQ") copy(1412, 1417, 5);
+  else if (what == "Restore Reso.") copy(1547, 1549, 2);
+  else {
+    copy(1297, kAmpType);
+    if (!m_panel.Value(1296)) { copy(1298, 1299); copy(1417, 1412, 5); }   // a protected profile keeps its gain and EQ
+  }
+  const bool changed = m_panel.ApplyValues(w, true);
+  ShowKnobValue(what, changed ? "done" : "nothing to change");
+}
+
 std::string RackEngine::FormatValue(const char* path, int value) const {
   if (!m_fw.loaded()) return std::to_string(value);
-  std::string s = m_fw.formatValue(path, value);
+  std::string s = m_panel.Format(path, value);
   return s.empty() ? std::to_string(value) : s;
 }
 
+void RackEngine::syncJacks() {
+  static const int slots[] = {2 * 8 + 3, 1 * 8 + 1, 0, 6 * 8 + 7};
+  const int out = Mode() == 4 ? 0 : PlugOutput();
+  m_outSlots.store(out == 1 && m_panel.Value(16284) ? 1 * 8 + 0 : slots[out & 3], std::memory_order_relaxed);   // Global/MonitorStereoEnable
+  m_altInput.store(m_panel.Value(16300) == 1, std::memory_order_relaxed);                                      // Global/InputSource
+}
+
 bool RackEngine::Idle(int settleMs) {
+  syncJacks();
   if (m_perfScroll.on) {   // CC 48 / 49 held in performance mode
     const auto now = std::chrono::steady_clock::now();
     if (Mode() != 3) m_perfScroll.on = false;
@@ -1337,37 +1388,65 @@ int RackEngine::listSize() const {
     case List::Perfs: case List::Arrange: return (int)m_perfLib.size();
     case List::PerfTags: case List::RigTags: case List::Names: return (int)m_tags.size();
     case List::Views: case List::Sorting: return (int)choices(m_list).size();
-    case List::Parts: return (int)(m_fromRigs ? m_rigs.size() : m_presets.size());
+    case List::Parts: return (int)(fromRigs() ? m_rigs.size() : m_presets.size());
     default: return (int)m_presets.size();
   }
 }
 
+// What a module's presets are called and where they are: the table of the user's F/factory.db with the firmware's, the string with
+// a preset's name in it (for an effect also the number of its type), the folder of the user's own. table = nullptr: it has none.
+namespace {
+bool isStomp(Module m) { return (m >= Module::StompA && m <= Module::StompD) || (m >= Module::X && m <= Module::Reverb); }
+struct PresetKind { const char* title; const char* table = nullptr; int name = 0; const char* folder = nullptr; };
+PresetKind presetKind(Module m) {
+  switch (m) {
+    case Module::Amp: return {"Amplifier", "amps", 1280, "Amplifiers"};
+    case Module::Cab: return {"Cabinet", "cabs", 1536, "Cabinets"};
+    case Module::Stack: return {"Stack", "stacks", 577, "Stacks"};
+    case Module::Input: return {"Input", "inputs", 1152, "Inputs"};
+    case Module::Output: return {"Output", "outputs", 16268, "Outputs"};
+    case Module::Scales: return {"User Scales", "scales", 579, "User Scales"};
+    default: return {"", isStomp(m) ? "stomps" : nullptr, 6400, "Effects"};
+  }
+}
+}  // namespace
+
+Module RackEngine::presetModule() const { return m_panel.OpenModule() == Module::Eq ? Module::Amp : m_panel.OpenModule(); }
+bool RackEngine::fromRigs() const { return m_fromRigs && hasProfile(presetModule()); }
+
 std::string RackEngine::presetFolder(Module m) const {
   const std::string dir = browseFolder();
-  return dir.empty() ? dir : dir + "/Presets/" + (m == Module::Amp ? "Amplifiers" : m == Module::Cab ? "Cabinets" : "Effects");
+  return dir.empty() ? dir : dir + "/Presets/" + presetKind(m).folder;
 }
 
-std::vector<RackEngine::Preset> RackEngine::Presets() {
-  const Module m = m_panel.OpenModule();
-  const bool fx = kindOf(m) == ClipKind::Stomp;
-  std::vector<Preset> out;
-  if (!fx && m != Module::Amp && m != Module::Cab) return out;
-  const int name = m == Module::Amp ? 1280 : m == Module::Cab ? 1536 : 6400;   // the string with a preset's name; for an effect also its type
-  std::string err;
+const std::vector<RackEngine::Preset>& RackEngine::factoryPresets(Module m) {
+  const PresetKind kind = presetKind(m);
   if (m_factoryDir != m_settings.fwDir) { m_factoryDir = m_settings.fwDir; m_factory.clear(); }
-  std::vector<Preset>& factory = m_factory[(int)kindOf(m)];
+  std::vector<Preset>& factory = m_factory[kind.name];
+  std::string err;
   MiniSqlite db;
   if (factory.empty() && db.open(m_settings.fwDir + "/F/factory.db", err))
-    db.scan(m == Module::Amp ? "amps" : m == Module::Cab ? "cabs" : "stomps", [&](int64_t, const std::vector<SqlValue>& c) {
+    db.scan(kind.table, [&](int64_t, const std::vector<SqlValue>& c) {
       Preset p;
       KiprRig r;
       if (c.size() < 4) return;   // id, two dates, the events
       p.rig = PerformanceLibrary::WrapRigTrack(c[3].b.data(), c[3].b.size());
       if (!ParseKipr(p.rig, r, err)) return;
-      p.name = r.strings[name];
-      if (fx) r.value(name, p.type);
+      p.name = r.strings[kind.name];
+      if (isStomp(m)) r.value(kind.name, p.type);
       factory.push_back(std::move(p));
     });
+  return factory;
+}
+
+std::vector<RackEngine::Preset> RackEngine::Presets(Module m) {
+  if (m == Module::Count) m = presetModule();
+  const bool fx = kindOf(m) == ClipKind::Stomp;
+  std::vector<Preset> out;
+  if (!presetKind(m).table) return out;
+  const int name = presetKind(m).name;
+  std::string err;
+  const std::vector<Preset>& factory = factoryPresets(m);
   std::vector<Preset> found;
   for (const std::string& f : listRigFiles(presetFolder(m))) {
     Preset p;
@@ -1412,13 +1491,13 @@ void RackEngine::openList(List l) {
   m_listUndo = m_listTurned = m_byType = m_moving = false;
   m_listAt = std::chrono::steady_clock::now();
   m_rigs.clear();
-  m_presets = l == List::Effects || (l == List::Parts && !m_fromRigs) ? Presets() : std::vector<Preset>();
+  m_presets = l == List::Effects || (l == List::Parts && !fromRigs()) ? Presets() : std::vector<Preset>();
   m_cursor = 0;
   auto find = [this](const auto& list, const auto& is) {
     for (size_t i = 0; i < list.size(); ++i) if (is(list[i])) { m_cursor = (int)i; return true; }
     return false;
   };
-  if (l == List::Rigs || (l == List::Parts && m_fromRigs)) {
+  if (l == List::Rigs || (l == List::Parts && fromRigs())) {
     m_rigs = BrowseList();
     const std::string at = IsFilePath(m_pendingRig) ? m_pendingRig : m_settings.rigPath, name = RigName();
     if (!find(m_rigs, [&](const std::string& f) { return f == at; }) && !find(m_rigs, [&](const std::string& f) { return rigInfo(f).name == name; }))
@@ -1428,7 +1507,11 @@ void RackEngine::openList(List l) {
     m_cursor = m_perfIndex;
   } else if (tagList()) {
     m_tags = l == List::PerfTags ? kPerfTags : l == List::RigTags ? kRigTags : std::vector<std::pair<int, std::string>>{{200001, "Owner Name"}, {200000, "Device Name"}};
-    if (l == List::RigTags) m_tags.erase(std::remove_if(m_tags.begin(), m_tags.end(), [this](const auto& t) { return !m_rig.strings.count(t.first); }), m_tags.end());
+    if (l == List::RigTags) {   // from RIG all of them, from AMP and CABINET their own
+      const Module m = m_panel.OpenModule();
+      const int from = m == Module::Cab ? 32 : m == Module::Amp || m == Module::Eq ? 16 : 0, to = from ? from + 16 : 48;
+      m_tags.erase(std::remove_if(m_tags.begin(), m_tags.end(), [&](const auto& t) { return t.first < from || t.first >= to || !m_rig.strings.count(t.first); }), m_tags.end());
+    }
     else if (l == List::PerfTags) m_cursor = 3 + m_perfSlot;
   } else if (l == List::Views || l == List::Sorting) {
     find(choices(l), [&](const auto& e) { return e.first == (l == List::Views ? m_filter : m_sort); });
@@ -1495,7 +1578,7 @@ void RackEngine::turnList(bool type, int dir) {
   if (m_list == List::Views || m_list == List::Sorting || m_list >= List::Arrange) l = m_list;   // opened by a key: either knob
   else if (open == Module::Count) l = !type ? List::Rigs : Mode() == 3 ? List::Perfs : List::Views;
   else if (kindOf(open) == ClipKind::Stomp) l = List::Effects;
-  else if (!type && (open == Module::Amp || open == Module::Cab)) l = List::Parts;
+  else if (!type && presetKind(presetModule()).table) l = List::Parts;
   if (l == List::None) return;
   if (l != m_list) openList(l);
   else if (type && l == List::Effects) moveType(dir, m_byCategory);
@@ -1509,7 +1592,7 @@ void RackEngine::showList() {
   const int n = listSize(), page = m_cursor / 8 * 8;
   auto box = [](bool on) { return (uint8_t)(on ? 4 : 3); };
   auto name = [this](int i) -> Row {
-    if (m_list == List::Rigs || m_list == List::Snapshots || (m_list == List::Parts && m_fromRigs)) return {rigInfo(m_rigs[(size_t)i]).name};
+    if (m_list == List::Rigs || m_list == List::Snapshots || (m_list == List::Parts && fromRigs())) return {rigInfo(m_rigs[(size_t)i]).name};
     if (m_list == List::Perfs || m_list == List::Arrange) return {std::to_string(i + 1) + "  " + m_perfLib.at((size_t)i).name};
     if (tagList()) return {m_tags[(size_t)i].second + ": " + tagText(m_tags[(size_t)i].first)};
     const Preset& p = m_presets[(size_t)i];
@@ -1527,7 +1610,8 @@ void RackEngine::showList() {
     return;
   }
   const bool parts = m_list == List::Parts, waits = m_listTurned && !listAutoload();
-  const Preset* p = m_list == List::Effects || (parts && !m_fromRigs) ? (m_cursor < (int)m_presets.size() ? &m_presets[(size_t)m_cursor] : nullptr) : nullptr;
+  const Module pm = presetModule();
+  const Preset* p = m_list == List::Effects || (parts && !fromRigs()) ? (m_cursor < (int)m_presets.size() ? &m_presets[(size_t)m_cursor] : nullptr) : nullptr;
   if (m_list == List::Effects) {
     v.kind = ListView::Columns;
     v.sel = 1;   // the marked entry stays there, the columns move
@@ -1560,7 +1644,9 @@ void RackEngine::showList() {
     for (int i = page; i < std::min(n, page + 8); ++i) v.rows[0].push_back(name(i));
     if (tagList()) {
       const int slot = m_list == List::PerfTags ? m_cursor - 3 : -1;
-      v.title = m_list == List::RigTags ? "Rig Tags" : m_list == List::Names ? "Edit Owner" : "Edit Performance";
+      const Module m = m_panel.OpenModule();
+      v.title = m_list == List::RigTags ? (m == Module::Cab ? "Cabinet Tags" : m == Module::Amp || m == Module::Eq ? "Amp Tags" : "Rig Tags")
+                : m_list == List::Names ? "Edit Owner" : "Edit Performance";
       v.soft = {{slot < 0 ? "Edit" : "Rename Slot", {}, {}, {}}};
       if (slot >= 0) v.soft = {{v.soft[0], "Use Rig Name", "Move Slot", slot ? "Slot Enabled" : ""}};
       v.softOn[2] = m_moving;
@@ -1579,19 +1665,21 @@ void RackEngine::showList() {
         return;
       }
     } else {
-      v.title = parts ? std::string(m_panel.OpenModule() == Module::Amp ? "Amplifier" : "Cabinet") + (m_fromRigs ? " From Rigs" : " Presets")
+      v.title = parts ? presetKind(pm).title + std::string(fromRigs() ? " From Rigs" : pm == Module::Scales ? "" : " Presets")
                       : m_list == List::Snapshots ? "Browse Snapshots" : "Browse Rigs";
-      if (p) {   // what the preset says about its amplifier / cabinet
+      if (parts && !fromRigs() && !n) v.info = {{"none yet", true}, {"STORE makes one"}};
+      if (p && hasProfile(pm)) {   // what the preset says about its amplifier / cabinet
         std::vector<uint8_t> file;
         KiprRig k;
         std::string err;
-        const bool amp = m_panel.OpenModule() == Module::Amp;
+        const bool amp = pm != Module::Cab;
         const int tag = amp ? 16 : 32;   // its first string: the name; then author, date; manufacturer and model
         if (!p->file.empty()) readFile(p->file, file);
         ParseKipr(p->file.empty() ? p->rig : file, k, err);
         v.info = {{"Author", true}, {k.strings[tag + 1]}, {"Date", true}, {k.strings[tag + 2]},
                   {amp ? "Amplifier" : "Cabinet", true}, {k.strings[tag + 5]}, {k.strings[tag + (amp ? 8 : 10)]}};
-      } else if (n) {
+        if (pm == Module::Stack) v.info = {{"Author", true}, {k.strings[17]}, {"Amp/Cab", true}, {k.strings[16]}, {k.strings[32]}};
+      } else if (n && !p) {
         const std::string& f = m_rigs[(size_t)m_cursor];
         const RigInfo& r = rigInfo(f);
         const bool snap = m_list == List::Snapshots;
@@ -1604,7 +1692,7 @@ void RackEngine::showList() {
     if (rigs) {
       v.soft = {{m_fw.listText("FilterList", m_filter), m_fw.listText("SortList", m_sort), n ? m_fw.uiText(T::Delete) : std::string(), {}}};
       v.icon = {{1, 2, 0, 0}};
-    } else if (parts) {
+    } else if (parts && hasProfile(pm)) {
       v.soft = {{"Presets", "From Rigs", {}, {}}};
       v.softOn = {{!m_fromRigs, m_fromRigs, false, false}};
     } else if (m_list == List::Snapshots && n) {
@@ -1636,8 +1724,12 @@ void RackEngine::loadEntry() {
       m_listUndo = true;
     } else PreviewRig(b);     // a snapshot is no rig of the browser: played, STORE makes it one
   } else if (m_list == List::Parts) {
-    if (m_fromRigs ? SwapProfile(m_rigs[at], m == Module::Cab) : LoadPreset(m_presets[at])) m_listUndo = true;
-    else notice("Load", m_error);
+    const bool values = !hasProfile(presetModule());
+    if (values && m_listUndo) m_panel.Undo();
+    m_error.clear();
+    const bool ok = fromRigs() ? SwapProfile(m_rigs[at], presetModule()) : LoadPreset(m_presets[at]);
+    m_listUndo = ok || (m_listUndo && !values);
+    if (!m_error.empty()) notice("Load", m_error);
   } else if (m_list == List::Effects) {
     if (m_listUndo) m_panel.Undo();
     m_listUndo = m_byType ? m_panel.SetType(m_presets[at].type, true) : LoadPreset(m_presets[at]);
@@ -1647,8 +1739,8 @@ void RackEngine::loadEntry() {
   showList();
 }
 
-bool RackEngine::LoadPreset(const Preset& p) {
-  const Module m = m_panel.OpenModule();
+bool RackEngine::LoadPreset(const Preset& p, Module m) {
+  if (m == Module::Count) m = presetModule();
   if (p.isDefault()) {
     m_preset.erase(m);
     return m_panel.SetType(p.type);
@@ -1656,11 +1748,12 @@ bool RackEngine::LoadPreset(const Preset& p) {
   std::vector<uint8_t> file;
   Part part;
   if (!p.file.empty()) readFile(p.file, file);
-  const bool half = m == Module::Amp || m == Module::Cab;
-  if (!takePart(half ? m : Module::StompA, p.file.empty() ? p.rig : file, part)) { m_error = "cannot read the preset"; return false; }
-  if (half && !putPart(m, part)) { m_error = "not possible: the rig's profile is in the old format"; return false; }
+  if (!takePart(isStomp(m) ? Module::StompA : m, p.file.empty() ? p.rig : file, part)) { m_error = "cannot read the preset"; return false; }
+  if (!part.blobs.empty() && !putPart(m, part)) { m_error = "not possible: the rig's profile is in the old format"; return false; }
+  if (m == Module::Stack) { m_preset.erase(Module::Amp); m_preset.erase(Module::Cab); }
+  else if (hasProfile(m)) m_preset.erase(Module::Stack);
   m_preset[m] = p;
-  return half || m_panel.ApplyValues(partValues(m, part), true);
+  return !part.blobs.empty() || m_panel.ApplyValues(partValues(m, part), true);
 }
 
 std::string RackEngine::tagText(int id) const {
@@ -1892,11 +1985,13 @@ std::vector<std::pair<std::string, std::string>> RackEngine::ProfileChoices(bool
   return out;
 }
 
-bool RackEngine::SwapProfile(const std::string& srcPath, bool cab) {
-  const Module m = cab ? Module::Cab : Module::Amp;
+bool RackEngine::SwapProfile(const std::string& srcPath, Module m) {
   std::vector<uint8_t> bytes;
   Part p;
-  if (m_haveRig && readFile(srcPath, bytes) && takePart(m, bytes, p) && putPart(m, p)) return true;
+  if (m_haveRig && readFile(srcPath, bytes) && takePart(m, bytes, p) && putPart(m, p)) {
+    for (Module half : {Module::Amp, Module::Cab, Module::Stack}) if (half == m || half == Module::Stack || m == Module::Stack) m_preset.erase(half);
+    return true;
+  }
   m_error = "not possible: a profile in the old format";
   return false;
 }
@@ -2642,11 +2737,11 @@ void RackEngine::notice(const std::string& title, const std::string& text) {
 // STORE (manual 14.2 p. 39), with the device's questions. EXIT cancels.
 void RackEngine::showStore(Dlg d) {
   using T = ArmDisplay::UiText;
-  const Module m = m_panel.OpenModule();
+  const Module m = presetModule();
   const std::string ask = "Please select an option:", title = m_panel.State().lcd.title, module = m_panel.State().lcd.slotName;
   m_dlg = d;
   if (d == Dlg::StoreWhat) {
-    m_panel.ShowDialog(title, "Please select what to store:", {(m == Module::Amp ? "Amplifier" : m == Module::Cab ? "Cabinet" : module) + " Preset",
+    m_panel.ShowDialog(title, "Please select what to store:", {(isStomp(m) ? module : presetKind(m).title) + " Preset",
                                                                CanStoreSlot() ? "Entire Perf." : "Entire Rig", {}, {}});
   } else if (d == Dlg::StorePreset) {
     const auto p = m_preset.find(m);
@@ -2678,7 +2773,7 @@ void RackEngine::showName() {
 
 void RackEngine::finishName() {
   using T = ArmDisplay::UiText;
-  const Module m = m_panel.OpenModule();
+  const Module m = presetModule();
   std::string path, dir, name, ext;
   bool ok = false;
   if (m_naming == Naming::Rig) { RenameRig(m_typed); return; }   // says itself how it went
@@ -2693,13 +2788,13 @@ void RackEngine::finishName() {
 }
 
 bool RackEngine::CanStorePreset() const {
-  const Module m = m_panel.OpenModule();
+  const Module m = presetModule();
   if (!m_haveRig || browseFolder().empty()) return false;
-  return m == Module::Amp || m == Module::Cab || (kindOf(m) == ClipKind::Stomp && m_panel.Value(m_panel.StompTypeNrpn(), 0) != 0);
+  return presetKind(m).table && (!isStomp(m) || m_panel.Value(m_panel.StompTypeNrpn(), 0) != 0);
 }
 
 std::string RackEngine::newPreset(const std::string& name) {
-  const std::string dir = presetFolder(m_panel.OpenModule());
+  const std::string dir = presetFolder(presetModule());
   makeDir(browseFolder() + "/Presets");
   makeDir(dir);
   return uniquePath(dir, safeName(name), ".kipr");
@@ -2707,27 +2802,29 @@ std::string RackEngine::newPreset(const std::string& name) {
 
 bool RackEngine::StorePreset(const std::string& name) { return CanStorePreset() && storePreset(newPreset(name)); }
 
-// The open module as a preset of the user's: a rig file whose AMP / CABINET it is, or with the effect in slot A of the
-// firmware's initialized rig
+// The open module as a preset of the user's: a rig file whose AMP / CABINET it is, or with the effect in slot A, the input or the
+// scales of the firmware's initialized rig. No rig has the output's settings: the firmware's first output preset is the form
 bool RackEngine::storePreset(const std::string& path) {
-  const Module m = m_panel.OpenModule();
+  const Module m = presetModule();
   std::vector<uint8_t> init, out;
   std::string dir, name, ext, err;
   splitPath(path, dir, name, ext);
   Part p;
   bool ok;
-  if (kindOf(m) == ClipKind::Stomp) {
+  if (!hasProfile(m)) {
     std::map<int, int> values;
     takePart(m, p);
-    for (const auto& nv : partValues(Module::StompA, p)) values[nv.first] = nv.second;
-    ok = readFile(m_settings.fwDir + "/F/init.kipr", init) && WriteKipr(init, values, {{1, name}}, out, err);
+    for (const auto& nv : partValues(isStomp(m) ? Module::StompA : m, p)) values[nv.first] = nv.second;
+    if (m != Module::Output) readFile(m_settings.fwDir + "/F/init.kipr", init);
+    else if (!factoryPresets(m).empty()) init = factoryPresets(m)[0].rig;
+    ok = WriteKipr(init, values, {{m == Module::Output ? presetKind(m).name : 1, name}}, out, err);
   } else {
     auto strings = m_stringEdits;
     strings[1] = name;
     ok = WriteKipr(m_rigBytes, m_panel.Edits(), strings, out, err, m_prof.blobs);
   }
   if (!ok || !writeFile(path, out)) { m_error = "cannot write " + path; return false; }
-  m_preset[m] = {m_panel.Value(m_panel.StompTypeNrpn(), 0), name, path, {}};
+  m_preset[m] = {isStomp(m) ? m_panel.Value(m_panel.StompTypeNrpn(), 0) : 0, name, path, {}};
   return true;
 }
 
@@ -2769,7 +2866,7 @@ void RackEngine::handleDialog(RackButton b) {
   m_panel.CloseDialog();
   std::string path;
   auto fileName = [](const std::string& p) { const size_t s = p.find_last_of("\\/"); return s == std::string::npos ? p : p.substr(s + 1); };
-  const Module open = m_panel.OpenModule();
+  const Module open = presetModule();
   if (d == Dlg::StoreWhat && b == B::Soft1) { showStore(Dlg::StorePreset); return; }
   if (d == Dlg::StoreWhat && b == B::Soft2) { showStore(CanStore() ? Dlg::StoreRig : Dlg::StoreSlot); return; }
   if (d == Dlg::Name && b == B::Soft1) finishName();
@@ -2778,7 +2875,8 @@ void RackEngine::handleDialog(RackButton b) {
     const bool rig = d == Dlg::StoreRig, as = b == B::Soft2;
     const auto p = m_preset.find(open);
     askName(rig ? (as ? Naming::RigAs : Naming::Rig) : as ? Naming::PresetAs : Naming::Preset,
-            rig ? RigName() : p != m_preset.end() ? p->second.name : open == Module::Amp || open == Module::Cab ? m_rig.strings[open == Module::Amp ? 16 : 32] : m_panel.State().lcd.title);
+            rig ? RigName() : p != m_preset.end() ? p->second.name : isStomp(open) ? m_panel.State().lcd.title
+                : hasProfile(open) ? m_rig.strings[open == Module::Cab ? 32 : 16] : presetKind(open).title);
     return;
   } else if (d == Dlg::StorePreset && b == B::Soft1) {
     const Preset p = m_preset[open];
@@ -2825,6 +2923,8 @@ void RackEngine::handleDialog(RackButton b) {
 namespace {
 const char* knobLabel(RackKnob k) {   // as engraved on the front panel
   switch (k) {
+    case RackKnob::Gain: return "Gain";
+    case RackKnob::Volume: return "Rig Volume";
     case RackKnob::NoiseGate: return "Noise Gate";
     case RackKnob::MasterVolume: return "Master Volume";
     case RackKnob::DelayFeedback: return "Delay Feedback";
@@ -2835,8 +2935,13 @@ const char* knobLabel(RackKnob k) {   // as engraved on the front panel
   }
 }
 
-const char* knobPath(RackKnob k) {
+}  // namespace
+
+// What a knob shows. The GAIN of a Liquid Profile is the one of its amp model (manual 14.2 p. 41); turnKnob has what it turns.
+const char* RackEngine::knobPath(RackKnob k) const {
   switch (k) {
+    case RackKnob::Gain: return m_panel.Liquid() ? "Stack/Amp/AmpModelGain" : "Stack/Amp/Gain";
+    case RackKnob::Volume: return "Patch/Volume";
     case RackKnob::NoiseGate: return "Input/NoiseGate Intensity";
     case RackKnob::MasterVolume: return "Global/Main Volume";
     case RackKnob::DelayFeedback: return "Effects/StompEffects/Stomp 7/Feedback";
@@ -2846,23 +2951,19 @@ const char* knobPath(RackKnob k) {
     default: return nullptr;
   }
 }
-}  // namespace
 
-bool RackEngine::KnobValue(RackKnob k, double& v) const {
+double RackEngine::KnobValue(RackKnob k) const {
   if (const char* p = knobPath(k)) {
     const int n = nrpn(p);
-    v = n < 0 ? 0.0 : m_panel.ShownValue(n) / 16383.0;
-    return true;
+    return m_panel.Knob01(n);
   }
   switch (k) {
     case RackKnob::Soft1: case RackKnob::Soft2: case RackKnob::Soft3: case RackKnob::Soft4:
       // PROFILER page: soft knob 1 is the Return Level, the others have nothing
-      if (m_prof.phase != ProfPhase::Off) { v = k == RackKnob::Soft1 ? m_panel.Value(16077, 0) / 16383.0 : 0.0; return true; }
-      v = m_panel.SoftKnobValue01((int)k - (int)RackKnob::Soft1);
-      return true;
-    case RackKnob::Browse: v = (m_browsePos % 24 + 24) % 24 / 24.0; return true;
-    case RackKnob::Type: v = 0.0; return true;
-    default: return false;   // GAIN, VOLUME: host parameters
+      if (m_prof.phase != ProfPhase::Off) return k == RackKnob::Soft1 ? m_panel.Value(16077, 0) / 16383.0 : 0.0;
+      return m_panel.SoftKnobValue01((int)k - (int)RackKnob::Soft1);
+    case RackKnob::Browse: return (m_browsePos % 24 + 24) % 24 / 24.0;
+    default: return 0.0;   // TYPE
   }
 }
 
@@ -3045,19 +3146,16 @@ void RackEngine::setMorph(int pos) {
 }
 
 // Option + soft knob: move the Morph value of a parameter, from its own value if it has none, in the knob's own range and
-// steps (PanelModel::TurnSoftKnob). An edit of the rig like a knob turn. False: the device cannot morph this parameter,
-// or the rig file has no place for it.
+// steps (PanelModel::TurnSoftKnob). An edit of the rig like a knob turn. False: the device cannot morph this parameter.
 bool RackEngine::EditMorphTarget(int n, double d01) {
-  int own = 0;
-  if (!m_panel.CanMorph(n) || !m_rig.value(n, own)) return false;
+  if (!m_panel.CanMorph(n)) return false;
   const ParamFormat* steps = m_panel.SemitoneFormat(n);
   const int lo = m_fw.paramFormat(m_fw.pathFor(n))->min, hi = steps ? steps->max : 16383, step = steps ? 1 << steps->shift : 1;
   m_morphAcc += d01 * (double)(steps ? hi - lo : 16383) / step;
   const int d = (int)m_morphAcc * step;
   m_morphAcc -= (int)m_morphAcc;
   if (!d) return true;
-  own = m_panel.Value(n);
-  const int was = m_panel.Value(kMorphId + n, -1), v = std::max(lo, std::min(hi, (was < 0 ? own : was) + d));
+  const int own = m_panel.Value(n), was = m_panel.Value(kMorphId + n, -1), v = std::max(lo, std::min(hi, (was < 0 ? own : was) + d));
   m_panel.SetValue(kMorphId + n, v == own ? -1 : v);
   return true;
 }
@@ -3209,16 +3307,16 @@ bool RackEngine::HandleMidiCC(int cc, int v) {
       }
       return true;
     }
-    case 10: case 68: case 69: case 70: case 71: case 73: {
+    case 10: case 68: case 69: case 70: case 71: case 72: case 73: {   // 72: of a Liquid Profile the Generic Gain as well (the device: the amp model's)
       const char* path = cc == 10 ? "Patch/Panorama" : cc == 68 ? knobPath(RackKnob::DelayMix) : cc == 69 ? knobPath(RackKnob::DelayFeedback)
-                       : cc == 70 ? knobPath(RackKnob::ReverbMix) : cc == 71 ? knobPath(RackKnob::ReverbTime) : "Global/MonitorOutputVolume";
+                       : cc == 70 ? knobPath(RackKnob::ReverbMix) : cc == 71 ? knobPath(RackKnob::ReverbTime) : cc == 72 ? "Stack/Amp/Gain" : "Global/MonitorOutputVolume";
       const int n = nrpn(path);
       if (n < 0) return true;
       const int value = Midi7To14(v);
       if (cc == 73) m_panel.SetGlobal(n, value);   // a device setting (MIDI-only monitor volume, NRPN 16285)
       else m_panel.SetValue(n, value);
       const char* label = cc == 10 ? "Panorama" : cc == 68 ? "Delay Mix" : cc == 69 ? "Delay Feedback" : cc == 70 ? "Reverb Mix"
-                        : cc == 71 ? "Reverb Time" : "Monitor Volume";
+                        : cc == 71 ? "Reverb Time" : cc == 72 ? (m_panel.Liquid() ? "Generic Gain" : "Gain") : "Monitor Volume";
       ShowKnobValue(label, FormatValue(path, value));
       return true;
     }
@@ -3239,6 +3337,38 @@ void RackEngine::HandleMidiNrpn(int n, int v) {
   else m_panel.SetGlobal(n, v);
 }
 
+// What a knob turned by hand edits: the rig's own value, or with the Morph sound on that one's (kMorphId + n). On the way there the
+// device allows no edits, as they could be for either (manual 14.2 p. 175): -1, and the display says so.
+int RackEngine::editId(int n) {
+  if ((!m_morphPos && !m_morphRamp.on) || !m_panel.CanMorph(n)) return n;
+  if (m_morphPos == 16383 && !m_morphRamp.on) return kMorphId + n;
+  ShowKnobValue("Morph", "no edits half way");
+  return -1;
+}
+
+// GAIN, VOLUME ... and a knob of the open page. The gain of an amp model (kModelGain) follows the Generic Gain, which is what a rig
+// keeps, so that is the one to turn; the model's only goes as far as that amp's own. False: not possible now (editId).
+bool RackEngine::turnKnob(int n, double delta) {
+  if (n == kModelGain) {
+    if (delta > 0 && m_panel.Value(n) >= 16383) return true;
+    if (!m_ready.load(std::memory_order_relaxed)) m_panel.Receive(n, std::max(0, std::min(16383, m_panel.Value(n) + (int)std::lround(delta * 16383.0))), false);   // no DSP to say it
+    n = kGenericGain;
+  }
+  const int id = editId(n), was = m_panel.Value(n), morph = m_panel.Value(kMorphId + n, -1);
+  if (id < 0) return false;
+  if (id != n) {
+    EditMorphTarget(n, delta);
+    sendMorph();
+    return true;
+  }
+  int soft = 0;
+  while (soft < 4 && m_panel.SoftKnobNrpn(soft) != n) ++soft;
+  if (soft < 4) m_panel.TurnSoftKnob(soft, delta);
+  else m_panel.SetValue(n, was + (int)std::lround(delta * 16383.0));
+  if (morph >= 0 && (was - morph) * (m_panel.Value(n) - morph) <= 0) m_panel.SetValue(kMorphId + n, -1);   // past its Morph value: not morphed any more (p. 176)
+  return true;
+}
+
 // MASTER VOLUME counts 0..10 on the device, without dB (manual 14.2 p. 35)
 std::string RackEngine::knobText(RackKnob k, int value) const {
   if (k != RackKnob::MasterVolume) return FormatValue(knobPath(k), value);
@@ -3247,8 +3377,8 @@ std::string RackEngine::knobText(RackKnob k, int value) const {
   return t;
 }
 
-bool RackEngine::ResetKnob(RackKnob k) {
-  if (Mode() == 0) return true;   // the device is off; true = dealt with, also GAIN and VOLUME
+void RackEngine::ResetKnob(RackKnob k) {
+  if (Mode() == 0) return;   // the device is off
   int n = -1;
   std::string path, label;
   if (const char* p = knobPath(k)) {
@@ -3256,39 +3386,52 @@ bool RackEngine::ResetKnob(RackKnob k) {
     label = knobLabel(k);
     n = nrpn(p);
   } else if (k >= RackKnob::Soft1 && k <= RackKnob::Soft4) {
-    if (m_prof.phase != ProfPhase::Off) return true;   // PROFILER page: Return Level, a measurement setting
+    if (m_prof.phase != ProfPhase::Off) return;   // PROFILER page: Return Level, a measurement setting
     const int i = (int)k - (int)RackKnob::Soft1;
     n = m_panel.SoftKnobNrpn(i);
     path = n >= 0 ? m_fw.pathFor(n) : std::string();
     label = m_panel.State().lcd.knobLabel[(size_t)i];
   } else {
-    return k == RackKnob::Type || k == RackKnob::Browse;
+    return;
   }
-  if (n < 0) return true;
-  int target = m_panel.LoadedValue(n, -1);
-  if (target < 0) {
-    const ParamFormat* f = path.empty() ? nullptr : m_fw.paramFormat(path);
-    if (!f || f->def < 0) return true;
-    target = f->def;
+  if (n == kModelGain) {   // turnKnob
+    m_panel.Receive(n, m_panel.LoadedValue(n, 0), false);
+    n = kGenericGain;
   }
-  constexpr int kFirstGlobal = 16256;   // rig units below (an edit), device settings from here
-  if (n < kFirstGlobal) m_panel.SetValue(n, target);
-  else m_panel.SetGlobal(n, target);
+  const int id = n < 0 ? -1 : editId(n);
+  if (id < 0) return;
+  int target = m_panel.LoadedValue(id, -1);
+  if (id != n) {   // the Morph sound: as morphed in the rig, or not at all
+    m_panel.SetValue(id, target);
+    sendMorph();
+    target = m_panel.ShownValue(n);
+  } else {
+    if (target < 0) {
+      const ParamFormat* f = path.empty() ? nullptr : m_fw.paramFormat(path);
+      if (!f || f->def < 0) return;
+      target = f->def;
+    }
+    constexpr int kFirstGlobal = 16256;   // rig units below (an edit), device settings from here
+    if (n < kFirstGlobal) m_panel.SetValue(n, target);
+    else m_panel.SetGlobal(n, target);
+  }
+  if (nrpn(path.c_str()) == kModelGain) target = m_panel.Value(kModelGain);
   ShowKnobValue(label.empty() ? path : label, knobPath(k) ? knobText(k, target) : FormatValue(path.c_str(), target));
-  return true;
 }
 
-bool RackEngine::HandleKnob(RackKnob k, double delta) {
-  if (Mode() == 0) return true;
+void RackEngine::HandleKnob(RackKnob k, double delta) {
+  if (Mode() == 0) return;
   if (const char* p = knobPath(k)) {
     const int n = nrpn(p), d = (int)std::lround(delta * 16383.0);
-    if (n < 0) return true;
-    if (k != RackKnob::MasterVolume) m_panel.SetValue(n, m_panel.Value(n) + d);
-    else
+    if (n < 0) return;
+    if (k != RackKnob::MasterVolume) {
+      if (!turnKnob(n, delta)) return;
+    } else {
       for (int i = 0; i < 5; ++i)   // every linked output (manual 14.2 p. 131)
         if (m_own[kOutLink + i]) m_panel.SetGlobal(n + i, m_panel.Value(n + i, 8192) + d);
-    ShowKnobValue(knobLabel(k), k == RackKnob::MasterVolume && !m_own[kOutLink] ? "Main Out is not linked" : knobText(k, m_panel.Value(n)));
-    return true;
+    }
+    ShowKnobValue(knobLabel(k), k == RackKnob::MasterVolume && !m_own[kOutLink] ? "Main Out is not linked" : knobText(k, m_panel.ShownValue(n)));
+    return;
   }
   switch (k) {
     case RackKnob::Soft1: case RackKnob::Soft2: case RackKnob::Soft3: case RackKnob::Soft4: {
@@ -3307,7 +3450,7 @@ bool RackEngine::HandleKnob(RackKnob k, double delta) {
           idx = std::max(0, std::min((int)list.size() - 1, idx + steps));
           fxSetTargets(m_fxPage, {{i + 1, list[(size_t)idx].first}});
         }
-        return true;
+        return;
       }
       if (m_prof.phase != ProfPhase::Off) {   // PROFILER: soft knob 1 is the Return Level (the DSP sets it too)
         if (i == 0) {
@@ -3316,14 +3459,14 @@ bool RackEngine::HandleKnob(RackKnob k, double delta) {
           ShowKnobValue("Return Level", FormatValue("Profiling/Return Level", m_panel.Value(n, 0)));
           updateProfilingView();
         }
-        return true;
+        return;
       }
       {   // [value] in the popup = the value before this turn began (kept while the popup stays up)
         const LcdState& L0 = m_panel.State().lcd;
         if (!(m_panel.PopupOpen() && L0.popupLabel == L0.knobLabel[(size_t)i])) m_touchOrig = L0.knobValue[(size_t)i];
       }
       if (m_panel.SoftKnobNrpn(i) == nrpn("Patch/Tempo") && !HostTempoActive()) enableRigTempo();   // like TAP (manual 14.2 p. 82)
-      m_panel.TurnSoftKnob(i, delta);
+      if (m_panel.SoftKnobNrpn(i) < 0 || !turnKnob(m_panel.SoftKnobNrpn(i), delta)) return;
       // An edit page shows each soft knob's value under its name; the rig page shows only the names
       // (Bass / Middle / Treble / Presence), so there the value pops up like the front knobs'.
       const LcdState& L = m_panel.State().lcd;
@@ -3332,12 +3475,12 @@ bool RackEngine::HandleKnob(RackKnob k, double delta) {
       else if (!L.home && m_panel.SoftKnobNrpn(i) >= 0 && !L.knobValue[(size_t)i].empty()) {   // edit page: value, stored value, bar
         ShowKnobValue(L.knobLabel[(size_t)i], L.knobValue[(size_t)i], m_touchOrig, (float)m_panel.SoftKnobValue01(i));
       }
-      return true;
+      return;
     }
     case RackKnob::Browse: case RackKnob::Type:   // one detent per call
       turnList(k == RackKnob::Type, delta > 0 ? 1 : -1);
-      return true;
-    default: return false;
+      break;
+    default: break;
   }
 }
 
@@ -3418,12 +3561,16 @@ void RackEngine::HandleButton(RackButton b) {
         break;
       }
       if (n < 0) break;
+      const bool group = m_panel.StepIsGroup(b == B::Undo);
       if (b == B::Undo) m_panel.Undo(); else m_panel.Redo();
+      if (const std::string what = group ? groupName(n) : std::string(); !what.empty()) { ShowKnobValue(b == B::Undo ? "Undo" : "Redo", what); break; }
       const bool morph = n >= kMorphId;
       const int v = m_panel.Value(n, morph ? -1 : 0);
       const std::string path = m_fw.pathFor(morph ? n - kMorphId : n);
-      const std::string name = fxTargetName(morph ? n - kMorphId : n) + (morph ? " Morph" : "");
-      ShowKnobValue(b == B::Undo ? "Undo" : "Redo", name + ": " + (v < 0 ? "Off" : FormatValue(path.c_str(), v)));
+      std::string name = fxTargetName(morph ? n - kMorphId : n) + (morph ? " Morph" : "");
+      if (const size_t at = name.find(": on/off"); at != std::string::npos) name.resize(at);   // "A: Off", not "A: on/off: Off"
+      const int fx = nrpn("ModMatrix/Slot1/Source"), slot = fx < 0 || n < fx || n >= fx + 128 ? -1 : (n - fx) / 32;
+      ShowKnobValue(b == B::Undo ? "Undo" : "Redo", slot >= 0 ? std::string("Effect Button ") + kRoman[slot] : name + ": " + (v < 0 ? "Off" : FormatValue(path.c_str(), v)));
       break;
     }
     case B::Exit: m_panel.PressExit(); break;
@@ -3467,9 +3614,25 @@ const char* moduleName(Module m) {   // of the modules that have a key to switch
   if (m == Module::Input) return "Input";
   if (m == Module::Amp) return "Amplifier";
   if (m == Module::Cab) return "Cabinet";
+  if (m == Module::Output) return "Output";
+  if (m == Module::Scales) return "User Scales";
   return kCcModuleName[m <= Module::StompD ? (int)m - (int)Module::StompA + 1 : (int)m - (int)Module::X + 5];
 }
 }  // namespace
+
+// What a step of several values (a preset, a pasted or new effect) was about; `n` is one of them.
+std::string RackEngine::groupName(int n) const {
+  using M = Module;
+  if (n >= kMorphId) return "Morphing";
+  for (M m : {M::StompA, M::StompB, M::StompC, M::StompD, M::X, M::Mod, M::Delay, M::Reverb, M::Input, M::Amp, M::Cab, M::Output, M::Scales}) {
+    const auto unit = m_panel.ModuleUnit(m);
+    if (std::find(unit.begin(), unit.end(), n) == unit.end()) continue;
+    if (!isStomp(m)) return moduleName(m);
+    const int type = m_panel.Value(unit[0], 0);
+    return std::string(moduleName(m)) + ": " + (type ? m_fw.typeName(type) : "empty");
+  }
+  return {};
+}
 
 // TUNER and PROFILER have a screen of their own: the keys that only open a page, or work on the open one, do nothing there
 bool RackEngine::deadKey(RackButton b) const {
@@ -3480,6 +3643,10 @@ bool RackEngine::deadKey(RackButton b) const {
     case B::PageLeft: case B::PageRight: return true;
     default: return Mode() == 0;   // switched off
   }
+}
+
+bool RackEngine::burnKey(RackButton b) const {
+  return b >= RackButton::Soft1 && b <= RackButton::Soft4 && m_dlg == Dlg::None && m_list == List::None && m_panel.SoftAction((int)b - (int)RackButton::Soft1) == "Burn";
 }
 
 void RackEngine::KeyDown(RackButton b) {
@@ -3495,8 +3662,8 @@ void RackEngine::KeyDown(RackButton b) {
   m_key = b;
   m_keyAt = std::chrono::steady_clock::now();
   const ClipKind kind = kindOf(ModuleOfButton(b));
-  m_keyWaits = m_fxPage < 0 && (kind == ClipKind::Stomp || kind == ClipKind::Amp || kind == ClipKind::Cab ||
-                                (b == B::Rig && Mode() == 2 && m_panel.State().lcd.home));
+  m_keyWaits = m_fxPage < 0 && (kind == ClipKind::Stomp || kind == ClipKind::Amp || kind == ClipKind::Cab || (b == B::Stack && !deadKey(B::Input)) ||
+                                (b == B::Rig && Mode() == 2 && m_panel.State().lcd.home) || burnKey(b));
   if (!m_keyWaits) HandleButton(b);
   else if (m_dlg != Dlg::None) handleDialog(b);   // a dialog closes with any key
   if (b == B::Tap) {
@@ -3512,7 +3679,11 @@ void RackEngine::keyHeld() {
   m_keyWaits = false;
   if (m_key == B::Tap) dspTap(true);
   else if (m_key == B::Rig) toggleFavorite();
-  else if (!deadKey(B::Input) && m_panel.OpenModule() != ModuleOfButton(m_key)) HandleButton(m_key);
+  else if (burnKey(m_key)) RestoreProfile("Burn");
+  else if (m_key == B::Stack) {
+    closeList();
+    if (m_panel.OpenModule() != Module::Stack) m_panel.PressModule(Module::Stack);
+  } else if (!deadKey(B::Input) && m_panel.OpenModule() != ModuleOfButton(m_key)) HandleButton(m_key);
   m_redraw = true;
 }
 
@@ -3526,6 +3697,7 @@ void RackEngine::KeyUp() {
   if (b == B::Tap) m_tapRelease = true;
   if (m_morphHeld) { m_morphHeld = false; morphButton(false); }
   if (!waits || b == B::Tap) return;
+  if (burnKey(b)) { ShowKnobValue("Burn", "hold the key"); return; }
   // a click switches the module: its light and its box on the display show it, no message (as on the device). RIG and an empty
   // slot have nothing to switch: the page, there to choose an effect
   if ((b == B::Rig || !m_panel.ToggleModule(ModuleOfButton(b))) && !deadKey(B::Input)) HandleButton(b);
@@ -3594,6 +3766,7 @@ PanelModel::KeyLook RackEngine::keyLook(const std::string& what) const {
     k.text = Mode() == 3 ? "not in PERFORM mode" : !a.present ? "none assigned: the n-th rig" : rig.empty() ? "not assigned" : rig.substr(0, rig.find_last_of('.'));
   }
   else if (what == "Favorite") k.icon = isFavorite() ? 4 : 3;
+  else if (what.compare(0, 11, "User Scale ") == 0) k.on = m_panel.OpenModule() == Module::Scales && (m_panel.Page() < 3) == (what.back() == '1');
   else if (what == "ClearModule") k.on = m_clearMorph;
   else if (what == "MorphButton") k.on = (m_morphRamp.on ? m_morphRamp.to : m_morphPos) >= 8192;
   else if (what == "Morph") {
@@ -3629,6 +3802,8 @@ void RackEngine::softAction(const std::string& a) {
     if (a == "PerfTags") { m_cursor = 0; showList(); }
   }
   else if (a == "RigTags") openList(List::RigTags);
+  else if (a == "Burn" || a.compare(0, 7, "Restore") == 0) { RestoreProfile(a); return; }
+  else if (a.compare(0, 11, "User Scale ") == 0) { m_panel.OpenScales(a.back() == '1' ? 0 : 3); return; }
   else if (a == "EditOwner") openList(List::Names);
   else if (a == "InitGlobals") {
     m_dlg = Dlg::ConfirmInit;
@@ -3790,13 +3965,7 @@ void RackEngine::effectButton(int i, bool press, bool latch) {
   if (!press && now - m_fxBtnAt[i] < std::chrono::seconds(1)) was.clear();
   // freeze / infinity / rotary speed are playing controls (not rig edits), as with CC 33-35; the rest (module and
   // fixed-effect switches) are edits, as the module keys
-  auto isControl = [&](int n) {
-    for (int st = 1; st <= 8; ++st) {
-      const int base = ccSlotBase(st);
-      if (base >= 0 && (n == base + kCcRotarySpeed || n == base + kCcInfinity || n == nrpn(ccStomp(st, "Freeze").c_str()))) return true;
-    }
-    return false;
-  };
+
   if (!fxTargets(i).empty()) {   // assigned in the rig
     int flip = -1;   // invert the Toggle targets? The first one decides
     for (int t = 1; t <= 4; ++t) {
@@ -3812,7 +3981,7 @@ void RackEngine::effectButton(int i, bool press, bool latch) {
         if (!latch) was[n] = cur;
       } else if (was.count(n)) val = was[n];
       else continue;
-      if (isControl(n)) m_panel.SetGlobal(n, val ? m_panel.OnValue(n) : 0);
+      if (fxAction(n)) m_panel.SetGlobal(n, val ? m_panel.OnValue(n) : 0);
       else m_panel.SetValue(n, val);
     }
   } else if (const int st = i + 1, base = ccSlotBase(st), en = nrpn(ccStomp(st, "[EnableParam]").c_str());
@@ -3836,7 +4005,8 @@ int RackEngine::fxParam(int index, const char* what, int target) const {
 
 std::string RackEngine::fxTargetName(int n) const {
   for (const auto& t : m_fw.matrixTargets()) if (t.first == n) return t.second;   // the firmware's name ("DLY: Freeze")
-  const std::string p = m_fw.pathFor(n);
+  std::string p = m_fw.pathFor(n);
+  for (const char* sw : {"/[EnableParam]", "/Mute"}) if (const size_t at = p.rfind(sw); at != std::string::npos) p.resize(at);   // "Stack/Cabinet"
   return p.empty() ? std::to_string(n) : p.substr(p.rfind('/') + 1);
 }
 
@@ -3871,6 +4041,34 @@ void RackEngine::updateFxPage() {
     }
   }
   m_panel.SetCustomPage(cp);
+}
+
+// The effect slot (1..8) this is an action of -- Rotary Speed, Infinity, Freeze -- or 0
+int RackEngine::fxAction(int n) const {
+  for (int st = 1; st <= 8; ++st) {
+    const int base = ccSlotBase(st);
+    if (base >= 0 && (n == base + kCcRotarySpeed || n == base + kCcInfinity || n == nrpn(ccStomp(st, "Freeze").c_str()))) return st;
+  }
+  return 0;
+}
+
+// An effect button that switches one module only is locked with that module (manual 14.2 p. 337).
+void RackEngine::lockButtons(std::map<Module, Part>& locks) const {
+  auto moduleOf = [this](int n) {
+    for (int k = 0; k < 8; ++k) {
+      if (n == nrpn(ccStomp(k + 1, "[EnableParam]").c_str()) || fxAction(n) == k + 1) return (Module)(k + (int)(k < 4 ? Module::StompA : Module::X) - (k < 4 ? 0 : 4));
+      if (n == kFixedFx[k] + 1) return (Module)((int)Module::FixedFx + k);
+    }
+    return Module::Count;
+  };
+  for (int i = 0; i < 4; ++i) {
+    const Module button = (Module)((int)Module::EffectButton + i);
+    std::set<Module> to;
+    for (int n : fxTargets(i)) to.insert(moduleOf(n));
+    Part p;
+    locks.erase(button);
+    if (to.size() == 1 && locks.count(*to.begin()) && takePart(button, p)) locks[button] = p;
+  }
 }
 
 // What the rig has on an effect button: the NRPNs its targets switch, in order; empty = nothing assigned
@@ -3999,7 +4197,7 @@ RackEngine::FxLed RackEngine::EffectButtonLed(int i) const {
       const int base = ccSlotBase(st);
       if (base < 0) continue;
       const bool en = n == nrpn(ccStomp(st, "[EnableParam]").c_str());
-      if (en || n == base + kCcRotarySpeed || n == base + kCcInfinity || n == nrpn(ccStomp(st, "Freeze").c_str())) {
+      if (en || fxAction(n) == st) {
         const int typeId = m_panel.Value(base, 0);
         if (en && typeId == 0) r.on = false;   // an empty slot
         if (const uint32_t c = m_fw.typeScreenColor(typeId)) if (c > 1) r.rgb = c;
@@ -4173,6 +4371,10 @@ void RackEngine::onDspValue(int id, int v) {
   // writes them), or what the DSP reports in passing (Return Level, LEDs, AmpModelGain...): the model only.
   const bool edit = id < 16000 && m_prof.phase == ProfPhase::Collecting;
   m_panel.Receive(id, v, edit);
+  if (id == kModelGain) {   // GAIN is being turned: that is how far it is
+    m_redraw = true;
+    if (m_panel.PopupOpen() && m_panel.State().lcd.popupLabel == knobLabel(RackKnob::Gain)) m_panel.ShowPopup(knobLabel(RackKnob::Gain), FormatValue(knobPath(RackKnob::Gain), m_panel.Value(m_panel.Liquid() ? id : kGenericGain)));
+  }
   if (edit) m_prof.changed = true;
   if (id == 16077 && m_prof.phase != ProfPhase::Off) updateProfilingView();
 }
@@ -4404,8 +4606,8 @@ float RackEngine::ButtonLight(RackButton b) const {
   }
   // the key of the open module: its light pulses while the module is on and blinks while it is off, as the device's
   // (PanelLogic.xml: 75 / 100 % and 0 / 75 %; how fast is a guess)
-  const Module m = ModuleOfButton(b) == Module::Eq ? Module::Amp : ModuleOfButton(b);
-  if (fw && m != Module::Count && m == (m_panel.OpenModule() == Module::Eq ? Module::Amp : m_panel.OpenModule())) {
+  const Module m = b == B::Stack ? Module::Stack : ModuleOfButton(b) == Module::Eq ? Module::Amp : ModuleOfButton(b);
+  if (fw && m != Module::Count && m == presetModule()) {
     const bool beat = std::chrono::steady_clock::now().time_since_epoch() / std::chrono::milliseconds(250) % 2;
     return m_panel.ModuleOn(m) ? (beat ? 1.f : 0.75f) : beat ? 0.75f : 0.f;
   }

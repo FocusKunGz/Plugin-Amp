@@ -918,7 +918,10 @@ void RigManagerView::OnMouseDown(float x, float y, const IMouseMod& mod) {
           if (m_engine.Model().OpenModule() != ModuleOfButton((RackButton)h.value)) m_engine.HandleButton((RackButton)h.value);
           m_engine.HandleButton(RackButton::OnOff);
           break;
-        case 11: onPage(h.value, [&](int k) { m_engine.HandleButton((RackButton)((int)RackButton::Soft1 + k)); }); break;
+        case 11:
+          if (chooseEntry(h.value)) return;
+          onPage(h.value, [&](int k) { m_engine.HandleButton((RackButton)((int)RackButton::Soft1 + k)); });
+          break;
         case 12: {
           const auto now = std::chrono::steady_clock::now();
           if (m_knobClick == h.value && now - m_knobClickAt < std::chrono::milliseconds(400)) {
@@ -1286,7 +1289,31 @@ void RigManagerView::chooseMore() {
       edit(3, 0, m_modName);
     });
   }
+  std::vector<PanelModel::ModuleControl> ks, sw;
+  m_engine.Model().ModuleControls(ks, sw);
+  const bool amp = m_engine.Model().OpenModule() == Module::Amp;
+  if (amp || std::any_of(ks.begin(), ks.end(), [](const auto& c) { return c.nrpn == 1547; })) {   // a cabinet's Reso. Freq.
+    m_menu.AddSeparator();
+    for (const char* what : amp ? std::vector<const char*>{"Restore Gain", "Restore Model", "Restore EQ", "Burn"} : std::vector<const char*>{"Restore Reso."})
+      addItem(m_menu, what, 0, [=] { m_engine.RestoreProfile(what); });
+  }
   showMenu();
+}
+
+// A choice out of many (the amp model): its list as a menu. False: a switch, or a short list, which a click steps through
+bool RigManagerView::chooseEntry(int idx) {
+  std::vector<PanelModel::ModuleControl> ks, sw;
+  m_engine.Model().ModuleControls(ks, sw);
+  const auto c = std::find_if(sw.begin(), sw.end(), [&](const auto& s) { return s.index == idx; });
+  if (c == sw.end() || c->value.empty()) return false;
+  const FirmwareUi& fw = m_engine.Firmware();
+  const ParamFormat* f = fw.paramFormat(fw.pathFor(c->nrpn));
+  const auto* list = f ? fw.listEntries(f->list) : nullptr;
+  if (!list || list->size() < 6) return false;
+  clearMenu();
+  for (const auto& e : *list) addItem(m_menu, e.second.c_str(), e.second == c->value ? IPopupMenu::Item::kChecked : 0, [this, n = c->nrpn, v = e.first] { m_engine.Model().SetValue(n, v); });
+  showMenu();
+  return true;
 }
 
 // With altKey() a soft knob edits that parameter's Morph value instead of its own; `remove`: it is not morphed any more
@@ -1367,7 +1394,8 @@ void RigManagerView::OnTextEntryCompletion(const char* str, int valIdx) {
 
 // What the open module can be instead: right-click on its block, or the list icon of its page. An effect: category > effect > its
 // presets (owner, 2026-12-24), its default settings first; what leaves no choice has no level of its own ("-empty-", an effect
-// without presets). AMP and CABINET: presets, or those of the rigs in the folder -- they replace only that half of the rig.
+// without presets). AMP and CABINET: presets, or those of the rigs in the folder -- they replace only that half of the rig --, or
+// both together (the device's stack presets; there is no STACK block here). INPUT and OUTPUT: their presets.
 void RigManagerView::chooseEffect() {
   using Item = IPopupMenu::Item;
   const PanelModel& pm = m_engine.Model();
@@ -1390,13 +1418,19 @@ void RigManagerView::chooseEffect() {
       addItem(m_menu, s.label, s.on ? Item::kChecked : 0, [this, k = s.index] { onPage(k, [&](int i) { m_engine.HandleButton((RackButton)((int)RackButton::Soft1 + i)); }); });
   } else if (pm.StompTypeNrpn() < 0) {
     const Module open = pm.OpenModule();
-    const auto rigs = open == Module::Amp || open == Module::Cab ? m_engine.ProfileChoices(open == Module::Cab) : std::vector<std::pair<std::string, std::string>>();
-    if (all->empty() && rigs.empty()) return;   // Rig, Input, Output
-    auto *own = new IPopupMenu(), *others = new IPopupMenu();
-    m_menu.AddItem("Presets", own);
-    m_menu.AddItem("From Rigs", others);
-    presets(*own, 0);
-    for (const auto& r : rigs) addItem(*others, r.first, 0, [=] { said(m_engine.SwapProfile(r.second, open == Module::Cab), ""); });
+    if (open == Module::Amp || open == Module::Cab) {
+      const auto stacks = std::make_shared<const std::vector<RackEngine::Preset>>(m_engine.Presets(Module::Stack));
+      auto *own = new IPopupMenu(), *others = new IPopupMenu(), *both = new IPopupMenu();
+      m_menu.AddItem("Presets", own);
+      m_menu.AddItem("From Rigs", others);
+      m_menu.AddItem("Amp + Cabinet", both);
+      presets(*own, 0);
+      for (const auto& r : m_engine.ProfileChoices(open == Module::Cab)) addItem(*others, r.first, 0, [=] { said(m_engine.SwapProfile(r.second, open), ""); });
+      for (size_t i = 0; i < stacks->size(); ++i)
+        addItem(*both, (*stacks)[i].name, (*stacks)[i].loaded ? Item::kChecked : 0, [=] { said(m_engine.LoadPreset((*stacks)[i], Module::Stack), ""); });
+    } else if (open != Module::Input && open != Module::Output) return;   // Rig
+    else if (all->empty()) addItem(m_menu, "No presets yet", Item::kDisabled, [] {});
+    else presets(m_menu, 0);
   } else {
     const int cur = pm.Value(pm.StompTypeNrpn(), 0);
     std::vector<std::string> cats;                       // in the order the firmware's list reaches them

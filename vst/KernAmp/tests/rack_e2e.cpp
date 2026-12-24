@@ -450,7 +450,7 @@ int main(int argc, char** argv) {
 
   // EQ page: Bass to minimum and maximum
   e.HandleButton(RackButton::Eq);
-  check(!L.home && L.title == "EQ" && L.knobLabel[0] == "Bass", "EQ key opens the EQ page", L.title + " / " + L.knobLabel[0]);
+  check(!L.home && L.subtitle == "3/5" && L.knobLabel[0] == "Bass", "EQ key opens the amplifier's EQ page", L.title + " " + L.subtitle + " / " + L.knobLabel[0]);
   auto r = act(R, [&] { e.HandleKnob(RackKnob::Soft1, -1.0); });
   check(L.knobValue[0] == "-5.0", "Bass min shows -5.0", L.knobValue[0]);
   check(sent(fw.nrpnFor("Stack/Tonestack/Bass")) == 0, "Bass min reached the DSP (1412=0)");
@@ -1088,7 +1088,7 @@ int main(int argc, char** argv) {
     e.HandleKnob(RackKnob::DelayMix, 0.1);
     check(L.popup && L.popupLabel == "Delay Mix", "DELAY MIX shows its value", L.popupLabel + " = " + L.popupValue);
     e.HandleButton(RackButton::Eq);
-    check(!L.home && L.title == "EQ", "a key works while the value shows", L.title);
+    check(!L.home && L.knobLabel[0] == "Bass", "a key works while the value shows", L.title);
     e.HandleButton(RackButton::Exit);
     e.Idle();
     check(L.popup, "value still shown right after turning");
@@ -1281,9 +1281,14 @@ int main(int argc, char** argv) {
       e.HandleMidiNrpn(16383 - 7, 1);   // not a parameter of this firmware (or a global): no crash, model sane
       // double-click reset: back to the rig's value
       e.HandleKnob(RackKnob::DelayMix, +0.2);
-      check(e.ResetKnob(RackKnob::DelayMix) && e.Model().Value(nMix) == e.Model().LoadedValue(nMix), "double-click on DELAY MIX: back to the rig's value",
+      e.ResetKnob(RackKnob::DelayMix);
+      check(e.Model().Value(nMix) == e.Model().LoadedValue(nMix), "double-click on DELAY MIX: back to the rig's value",
             std::to_string(e.Model().Value(nMix)) + " (rig " + std::to_string(e.Model().LoadedValue(nMix)) + ", was " + std::to_string(mix0) + ")");
-      check(!e.ResetKnob(RackKnob::Gain), "GAIN / VOLUME: reset by the plug-in (host parameters)");
+      const int nVol = fw.nrpnFor("Patch/Volume");
+      e.HandleKnob(RackKnob::Volume, -0.2);
+      const int turned = e.Model().Value(nVol);
+      e.ResetKnob(RackKnob::Volume);
+      check(turned != e.Model().LoadedValue(nVol) && e.Model().Value(nVol) == e.Model().LoadedValue(nVol), "double-click on VOLUME: back to the rig's value");
       e.HandleMidiNrpn(nPan, pan0);
       e.Flush(nullptr);
     }

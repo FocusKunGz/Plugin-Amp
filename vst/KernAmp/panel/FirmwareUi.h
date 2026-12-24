@@ -94,7 +94,8 @@ class FirmwareUi {
   // ---- effect types and colours ----
   std::string typeName(int typeId) const;               // "" if unknown
   std::string typeAbbrev(int typeId) const;             // 4-letter LCD tag, "" if unknown
-  bool typeInSet(int typeId, const std::string& set) const;
+  bool typeInSet(int typeId, const std::string& set) const;   // also the sets of amp models (Stack.xml) with an amp's type
+  std::string ampScale(const std::string& path, int ampType) const;
   std::string typeFamily(int typeId) const;             // its category, e.g. "Reverb"; "" for the empty slot
   uint32_t typeLedColor(int typeId) const;              // 0 if unknown (hardware LED drive value)
   uint32_t typeDisplayColor(int typeId) const;          // display backlight drive value
