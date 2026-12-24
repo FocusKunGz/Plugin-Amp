@@ -16,6 +16,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 #include <map>
 #include <memory>
@@ -305,11 +306,8 @@ void RigManagerView::drawSidebar(IGraphics& g) {
   const FirmwareUi& fw = m_engine.Firmware();
   row(0, 0, "All Rigs", m_nRigs, false, true, 2, 0);
   row(1, 14, "Local Library", m_nRigs, m_tab == 0, false, 2, 0);
-  if (const auto* l = fw.listEntries("FilterList"))   // the firmware's filter list, those this browser can evaluate
-    for (const auto& e : *l) {
-      if (!RackEngine::FilterSupported(e.first)) continue;
-      row(2, 30, e.second, -1, m_tab == 0 && m_engine.RigFilter() == e.first, false, 0, e.first);
-    }
+  if (const auto* l = fw.listEntries("FilterList"))   // the firmware's filter list
+    for (const auto& e : *l) row(2, 30, e.second, -1, m_tab == 0 && m_engine.RigFilter() == e.first, false, 0, e.first);
   row(0, 14, "Rig Exchange", -1, m_tab == 2, false, 2, 2);
   y += 8;
   row(0, 0, "All Performances", m_nPerfs, false, true, 2, 1);
@@ -899,7 +897,7 @@ void RigManagerView::OnMouseDown(float x, float y, const IMouseMod& mod) {
         }
         case 21: choosePerformance(); return;
         case 22: if (twice(h.kind, h.value)) edit(m_tab == 1 ? 2 : 1, h.value, h.r, detailRig(), shownPerf()); return;
-        case 23: setTag(detailRig(), 5, m_engine.Info(detailRig()).favourite ? "" : RackEngine::kOwner); break;
+        case 23: setTag(detailRig(), 5, m_engine.Info(detailRig()).favourite ? "" : m_engine.Owner()); break;
         case 24: storeMenu(); return;
         case 25: {
           const bool ok = m_engine.ToggleSlot(shownPerf(), h.value), on = m_engine.Performances().at((size_t)shownPerf()).slotOn[(size_t)h.value];
@@ -1138,7 +1136,8 @@ void RigManagerView::rigMenu(int row) {
   m_menu.AddItem("Store in Performance", st);
   storeItems(*st, path);
   addItem(m_menu, "Rename...", 0, [=] { edit(1, 1, cell, path); });
-  addItem(m_menu, "Favorite", fav ? IPopupMenu::Item::kChecked : 0, [=] { setTag(path, 5, fav ? "" : RackEngine::kOwner); });
+  addItem(m_menu, "Favorite", fav ? IPopupMenu::Item::kChecked : 0, [=] { setTag(path, 5, fav ? "" : m_engine.Owner()); });
+  addItem(m_menu, "Export...", 0, [=] { exportAs(m_engine.Info(path).name, "krig", [=](const std::string& to) { return m_engine.ExportRig(path, to); }); });
   addItem(m_menu, "Move to Trash", 0, [=] {
     said(m_engine.DeleteRig(nullptr, path), "moved to the Trash folder: " + baseName(path));
     m_selRig.clear();
@@ -1158,6 +1157,7 @@ void RigManagerView::perfMenu(int row) {
     said(to >= 0, "copied to position " + std::to_string(to + 1));
     if (to >= 0) { m_perf = to; refresh(); ensureVisible(selRow()); }
   });
+  addItem(m_menu, "Export...", enabled(used), [=] { exportAs(m_engine.Performances().at((size_t)pi).name, "kperformance", [=](const std::string& to) { return m_engine.ExportPerformance(pi, to); }); });
   addItem(m_menu, "Initialize", enabled(used && p.bankId > 0), [=] { said(m_engine.InitPerformance(pi), "position " + std::to_string(pi + 1) + " is empty again"); });
   showMenu();
 }
@@ -1222,6 +1222,14 @@ void RigManagerView::importPerformance() {
       if (lib.at((size_t)m_perfRows[(size_t)r]).bankId == id) { load(r); break; }
   }
   SetDirty(false);
+}
+
+void RigManagerView::exportAs(const std::string& name, const char* ext, const std::function<bool(const std::string&)>& write) {
+  std::string file = name + "." + ext;
+  for (char& c : file) if (std::strchr("\\/:*?\"<>|", c)) c = '-';
+  WDL_String to(file.c_str()), dir;
+  GetUI()->PromptForFile(to, dir, EFileAction::Save, ext);
+  if (to.GetLength()) said(write(to.Get()), "exported: " + baseName(to.Get()));
 }
 
 void RigManagerView::importRig() {

@@ -184,6 +184,7 @@ KernAmp::KernAmp(const InstanceInfo& info)
     rs.model = mConfig.model;
     rs.rigPath = mConfig.rigStream;
     mRack.SetPedalLinks(mConfig.pedalLinks);   // SYSTEM > pedal links, a device setting (config.json)
+    mRack.SetNames(mConfig.owner, mConfig.deviceName);
     std::string session;   // a project brings its own (UnserializeState)
 #if defined(APP_API)
     std::ifstream file(SessionPath(), std::ios::binary);
@@ -1153,6 +1154,12 @@ void KernAmp::OnIdle()
     mConfig.pedalLinks = mRack.PedalLinks();
     kernamp::SaveConfig(mConfig);
     RedrawPanel();   // the partner of the toggled link may have gone off
+  }
+  if (mRack.TakeNamesChanged())
+  {
+    mConfig.owner = mRack.Owner();
+    mConfig.deviceName = mRack.DeviceName();
+    kernamp::SaveConfig(mConfig);
   }
   if (mRack.TakeRedraw()) RedrawPanel();   // e.g. a notice on the LCD timed out
   if (mRack.TakeProfileChanged()) { SeedParamsFromModel(true); RedrawPanel(); }   // a new profile's amp values

@@ -41,6 +41,7 @@ struct Config {
     // "1" = the MIDI pedal's switches latch (127 on one press, 0 on the next): the value is on / off for morph and the
     // effect buttons I-IIII, each message is a press for the slots (RackEngine::SetLatchPedal)
     std::string latchPedal = "0";
+    std::string owner, deviceName;   // SYSTEM > Edit Owner, all instances (RackEngine::SetNames)
 };
 
 // Where the config file lives, per platform:

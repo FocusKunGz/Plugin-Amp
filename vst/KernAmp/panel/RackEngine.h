@@ -132,13 +132,18 @@ class RackEngine {
   int RigSort() const { return m_sort; }
   void CycleRigFilter();
   void CycleRigSort();
-  void SetRigFilter(int code);                      // ignored if the browser cannot evaluate it
+  void SetRigFilter(int code);
   void SetRigSort(int code);
-  static bool FilterSupported(int code);
   void SelectRig(const std::string& path, bool debounce = false);   // load this rig (rig manager); applied by Idle
 
-  // The PROFILER owner's name (towards Rig Manager too, net/RmDevice.h): a rig is a favourite when its tag names the owner
+  // The names of the PROFILER's owner and of the device (SYSTEM > Edit Owner; Rig Manager sees them too, net/RmDevice.h). A rig is
+  // a favourite when its tag names the owner -- or kOwner, what both are until they are typed -- and in the view My Rigs when he
+  // is its author.
   static constexpr const char* kOwner = "KernAmp";
+  void SetNames(const std::string& owner, const std::string& device);   // "": kOwner
+  const std::string& Owner() const { return m_owner; }
+  const std::string& DeviceName() const { return m_device; }
+  bool TakeNamesChanged() { const bool c = m_namesChanged; m_namesChanged = false; return c; }
   struct RigInfo {   // what the browser sorts and filters by, read from each rig file once
     std::string name, author, date, comment, amp, ampTag, cabTag;   // amp = "ampTag/cabTag" (the sort key)
     int gain = -1, category = 0;   // Stack/Amp/Gain, Patch/Category1 (1 guitar, 2 bass, 3 acoustic)
@@ -183,6 +188,9 @@ class RackEngine {
   std::string ExportSlot(int index, int slot);                // the slot's rig as a new file in the rig folder: its path
   int UnusedPerformance();                                    // the first position nobody uses, -1 = all 125 are used
   int DuplicatePerformance(int index);                        // into that one: its position
+  // A copy for someone else, where the user says: a rig's file, a performance as Rig Manager exports one (.kperformance)
+  bool ExportRig(const std::string& rig, const std::string& to);
+  bool ExportPerformance(int index, const std::string& to);
   bool InitPerformance(int index);                            // no rigs, name and settings as the device creates one
   bool MovePerformance(int from, int to);                     // the others move up (bank performances: the order is the bank's)
   bool SetPerformanceString(int index, int id, const std::string& text);   // 16384 name, 16385.. slot names, 16407 comment, 16408 author
@@ -513,7 +521,7 @@ class RackEngine {
   Module m_lastModule = Module::Count;        // the page that was open last
   int m_lastPage = 0;
   void autoAssign();
-  bool isFavorite() const { return m_haveRig && rigTag(5) == kOwner; }
+  bool isFavorite() const { return m_haveRig && ownersTag(rigTag(5)); }
   void toggleFavorite();
   // The keys of the RIG pages that are no parameters: what they do, and how they look (PanelModel::keyLook)
   void softAction(const std::string& a);
@@ -598,11 +606,13 @@ class RackEngine {
   int linkNrpn(int i) const;
   // Device settings the DSP has no part in: Master/Link MainOutput, Headphone, MonitorOutput, DirectOutput, SpdifOutput (which of
   // the volumes 16256.. MASTER VOLUME moves; all, as the device comes), Performance/Direct Select Enable ("Perf.Load": what
-  // CC 48 / 49 do in PERFORM; 0 Pending, 1 Keep Slot, 2 Slot 1) and Global/MidiOutPortA, B (+ 4: their MIDI channels): whether the
-  // two external devices get the program changes of the performance slots
-  static constexpr int kOutLink = 100501, kPerfLoad = 100900, kMidiOut = 102000;
+  // CC 48 / 49 do in PERFORM; 0 Pending, 1 Keep Slot, 2 Slot 1), Global/MidiOutPortA, B (+ 4: their MIDI channels): whether the
+  // two external devices get the program changes of the performance slots, Store/StoreSetsFavouritFlag ("Auto Favorite") and
+  // Global/InOutLedsBlue
+  static constexpr int kOutLink = 100501, kPerfLoad = 100900, kMidiOut = 102000, kAutoFavorite = 200009, kLedsBlue = 200120;
   std::map<int, int> m_own = {{kOutLink, 1}, {kOutLink + 1, 1}, {kOutLink + 2, 1}, {kOutLink + 3, 1}, {kOutLink + 4, 1}, {kPerfLoad, 0},
-                              {kMidiOut, 0}, {kMidiOut + 1, 0}, {kMidiOut + 4, 0}, {kMidiOut + 5, 0}};
+                              {kMidiOut, 0}, {kMidiOut + 1, 0}, {kMidiOut + 4, 0}, {kMidiOut + 5, 0}, {kAutoFavorite, 0}, {kLedsBlue, 0}};
+  void initGlobals();                // SYSTEM's "Init Globals": all device settings as the device comes
   void syncLinksToModel();           // these, the links and the pedals: the model forgets them with every rig
   bool linkWrite(int nrpn, int v);   // Flush: one of these changed on a page, or a pedal's knob turned; true if it was one
   int activeStompsOfKind(bool wah) const;   // Stomps.xml "PedalWahType Used" / "PedalPitchType Used", counted
@@ -684,6 +694,9 @@ class RackEngine {
   void updateBrowseTabs();
   mutable std::map<std::string, RigInfo> m_rigInfo;
   int m_filter = 0, m_sort = 1;   // all rigs, sorted by name
+  std::string m_owner = kOwner, m_device = kOwner;
+  bool m_namesChanged = false;
+  bool ownersTag(const std::string& favourite) const { return favourite == m_owner || favourite == kOwner; }
 
   std::string groupOf(const std::string& rig) const;   // in the browser's order: rigs with the same first letter, author, day, amp or gain
   int groupStart(const std::vector<std::string>& rigs, int at, int dir) const;
@@ -691,13 +704,14 @@ class RackEngine {
   // The windows of the BROWSE and TYPE knobs and the rig page's first two keys (manual 14.2 p. 23-28, 37). Rigs: the browser's
   // list; in PERFORM the rig goes into the slot. Perfs: the performances. Views / Sorting: the browser's filter and order.
   // Effects: category, type and preset for the open effect slot. Parts: presets for the open AMP or CABINET, or the rigs to take it from.
-  // And the lists behind PERFORM's keys Edit (PerfTags: the names in the performance, and its slots) and Arrange, and behind
-  // RIG's Rig Tags and Snapshots.
-  enum class List { None, Rigs, Perfs, Views, Sorting, Effects, Parts, Arrange, PerfTags, RigTags, Snapshots };
+  // And the lists behind PERFORM's keys Edit (PerfTags: the names in the performance, and its slots) and Arrange, behind RIG's
+  // Rig Tags and Snapshots, and behind SYSTEM's Edit Owner (Names).
+  enum class List { None, Rigs, Perfs, Views, Sorting, Effects, Parts, Arrange, PerfTags, RigTags, Names, Snapshots };
   List m_list = List::None;
+  bool tagList() const { return m_list == List::PerfTags || m_list == List::RigTags || m_list == List::Names; }
   int m_cursor = 0;
   bool m_moving = false;                 // Arrange, and PerfTags on a slot: the performance / slot under the cursor moves with it
-  std::vector<std::pair<int, std::string>> m_tags;   // PerfTags, RigTags: the string's number there, what it is
+  std::vector<std::pair<int, std::string>> m_tags;   // PerfTags, RigTags, Names: the string's number there, what it is
   std::string tagText(int id) const;
   std::string rigTag(int id) const;                  // a string of the loaded rig as it stands
   std::unique_ptr<Performance> m_perfClip;           // Arrange: COPY
@@ -730,7 +744,7 @@ class RackEngine {
   bool storePreset(const std::string& path);        // the open module into that file
 
   // STORE: what (StoreWhat, with a module open), then Replace / Store As / Rename for the preset, the rig or the performance slot
-  enum class Dlg { None, ConfirmDelete, StoreWhat, StorePreset, StoreRig, StoreSlot, PickSlot, Name, Notice };
+  enum class Dlg { None, ConfirmDelete, ConfirmInit, StoreWhat, StorePreset, StoreRig, StoreSlot, PickSlot, Name, Notice };
   std::string m_deletePath;             // ConfirmDelete: a rig, or a preset of the user's; "": all snapshots
   void showStore(Dlg d);
   bool exportRig(std::string& path);    // PERFORM: the loaded rig as it stands, as a new file in the rig folder

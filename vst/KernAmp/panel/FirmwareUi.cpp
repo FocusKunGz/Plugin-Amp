@@ -283,7 +283,9 @@ void FirmwareUi::addPanelViews() {
                      {7, "System/Sweetening", "Sweetening", "!Global/MonitorCabinetOff"}, {7, "System/Directivity", "Directivity", "Global/MonitorCabinetOff"}}},
   });
   add("System", {
+    {"LCD / HW Setup", {{0, "@EditOwner", "Edit Owner"}, {1, "@InitGlobals", "Init Globals"}, {7, "Global/Tuner/HumFrequency", "Line Freq."}}},
     {"User Interface", {{0, "System/RigBrowseAutoload", "Rig Autoload"}, {1, "System/RigKeyMorphBehaviour", "Rig Btn Morph"},
+                        {2, "Global/InOutLedsBlue", "Signal LEDs Blue"}, {3, "Global/Store/StoreSetsFavouritFlag", "Auto Favorite"},
                         {4, "System/QuickKeyFunction", "Quick Funct."}, {7, "Performance/Direct Select Enable", "Perf.Load"}}},
     // the DSP's looper (2026-11-21; MIDI CC 81 / 82, NRPN 125/88..94): its level and where it sits (Input = before the
     // rig, played through it; Output = after it, the default)

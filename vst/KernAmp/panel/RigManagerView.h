@@ -110,6 +110,7 @@ class RigManagerView : public iplug::igraphics::IControl {
   void importPerformance();
   void importFolder();
   void importRig();
+  void exportAs(const std::string& name, const char* ext, const std::function<bool(const std::string&)>& write);   // where the user says
   void playImported(const RackEngine::ImportResult& r, const std::string& file, const char* done);
   void showExchange();                              // Rig Exchange source: show / hide the site's page over the table
   void exchangeFile(const std::string& path);       // a file downloaded there ("" = failed): into the rig folder, and play it

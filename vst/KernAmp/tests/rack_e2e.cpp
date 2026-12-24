@@ -1103,8 +1103,11 @@ int main(int argc, char** argv) {
   // SYSTEM pages (put together from firmware parameters), QUICK, and the keys that show what they did
   {
     e.HandleButton(RackButton::System);
-    check(!L.home && L.title == "User Interface" && L.knobLabel[0] == "Quick Funct." && !L.knobValue[0].empty() && lit(RackButton::System),
-          "SYSTEM opens the system page", L.title + ": " + L.knobLabel[0] + " = " + L.knobValue[0]);
+    const std::string first = L.title + ": " + L.softButton[0] + ", " + L.knobLabel[3] + " = " + L.knobValue[3];
+    e.HandleButton(RackButton::PageRight);
+    check(!L.home && first == "LCD / HW Setup: Edit Owner, Line Freq. = 60 Hz (auto)" && L.title == "User Interface" && L.knobLabel[0] == "Quick Funct." && !L.knobValue[0].empty(),
+          "SYSTEM opens the system pages", first + " | " + L.title + ": " + L.knobLabel[0] + " = " + L.knobValue[0]);
+    e.HandleButton(RackButton::PageLeft);
     check(L.pages >= 2, "system page has more than one page", std::to_string(L.pages));
     {   // the pedal links are soft buttons there; MorphPedal > Wah pressed: off, pressed again: on (the defaults)
       e.SetPedalLinks("");
@@ -1884,6 +1887,9 @@ int main(int argc, char** argv) {
         got += std::to_string(x.imported) + std::to_string(x.skipped) + std::to_string(x.failed) + " " + x.last.substr(x.last.find_last_of('/') + 1) + ", ";
       }
       check(got == "100 One.kipr, 010 One.kipr, 100 One 2.kipr, 001 , ", "import one file: copied; again: already there; same name, another rig: next to it; not a rig: refused", got);
+      e4.SetRigFilter(5);
+      const auto last = e4.BrowseList();
+      check(last.size() == 1 && last[0] == dst + "/One 2.kipr" && before == 1, "the view Last Imported: that one", std::to_string(last.size()));
     }
     RackEngine e5;   // no rig folder yet: a clear error, nothing written
     check(!e5.ImportRigFolder(src).error.empty(), "without a rig folder: refused with a message");
@@ -2318,6 +2324,13 @@ int main(int argc, char** argv) {
               perf(p + 1).slots[2].rig.empty() && !perf(p + 1).slotOn[2], "a slot's rig copied into the rig folder, the slot emptied", exported);
         check(e.SetRigFileTag(other, 5, "Somebody", err) && !e.Info(other).favourite && e.SetRigFileTag(other, 5, RackEngine::kOwner, err) && e.Info(other).favourite,
               "a favourite is a rig with the owner's name in its favourite tag, not a rig pack author's");
+        e.SetNames("Some Body", "");
+        const bool star = e.Info(other).favourite, author = e.SetRigFileTag(other, 2, "Some Body", err);
+        e.SetRigFilter(3);
+        const auto mine = e.BrowseList();
+        e.SetRigFilter(0);
+        check(star && author && mine.size() == 1 && mine[0] == other, "the owner gets a name: stars from before stay, My Rigs are those with this author", std::to_string(mine.size()) + err);
+        e.SetNames("", "");
         auto unit = [&](Module m) {
           std::vector<int> v;
           for (int n : e.Model().ModuleUnit(m)) { v.push_back(e.Model().Value(n)); v.push_back(e.Model().Value(kMorphId + n, -1)); }

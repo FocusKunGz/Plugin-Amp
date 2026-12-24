@@ -103,6 +103,15 @@ RmLink::State RmLink::GetState() const {
 
 void RmLink::log(const std::string& s) { writeLog(s); }
 
+std::string RmLink::who(const RackEngine& rack) { return rack.Settings().model + '\n' + rack.DeviceName() + '\n' + rack.Owner(); }
+
+bool RmLink::identity(const RackEngine& rack, rmnet::RmIdentity& id, std::string& err) {
+  if (!rmnet::MakeIdentity(rack.Settings().model, rack.Firmware().versions(), id, err)) return false;
+  id.name = rack.DeviceName();
+  id.owner = rack.Owner();
+  return true;
+}
+
 void RmLink::tryStart(RackEngine& rack) {
   const auto now = std::chrono::steady_clock::now();
   if (now < m_nextTry) return;
@@ -114,7 +123,7 @@ void RmLink::tryStart(RackEngine& rack) {
   m_claimed = true;
   rmnet::RmServer::Options o;
   std::string err;
-  if (!rmnet::MakeIdentity(rack.Settings().model, rack.Firmware().versions(), o.identity, err)) {
+  if (!identity(rack, o.identity, err)) {
     if (err != m_startError) log("rig manager: " + err);
     m_startError = err;
     return;
@@ -131,7 +140,7 @@ void RmLink::tryStart(RackEngine& rack) {
     return;
   }
   m_startError.clear();
-  m_model = rack.Settings().model;
+  m_model = who(rack);
   log("rig manager: serving as " + o.identity.name + " (" + o.identity.serial + ")");
 }
 
@@ -246,14 +255,14 @@ bool RmLink::Idle(RackEngine& rack) {
     if (!m_server.Running()) return false;
   }
   const RackSettings& st = rack.Settings();
-  if (st.model != m_model) {   // MK1 / MK2 changed: RM sees a different device (serial, TYPE)
+  if (who(rack) != m_model) {   // MK1 / MK2 changed: RM sees a different device (serial, TYPE); or one of the names
     rmnet::RmIdentity id;
     std::string err;
-    if (rmnet::MakeIdentity(st.model, rack.Firmware().versions(), id, err)) {
+    if (identity(rack, id, err)) {
       m_server.SetIdentity(id);
       m_backend.SetNames(id.name, id.owner);
     }
-    m_model = st.model;
+    m_model = who(rack);
   }
   // The backend's paths are '/'-joined; on Windows RackEngine's are '\\'-joined (net/RmPortable.h):
   // every path handed to or compared with the backend goes through BackendPath, every one handed to the

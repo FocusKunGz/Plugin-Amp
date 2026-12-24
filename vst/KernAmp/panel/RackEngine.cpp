@@ -16,6 +16,7 @@
 #include <ctime>
 #include <fstream>
 #include <iterator>
+#include <set>
 #include <sstream>
 #ifdef _WIN32
 #include <windows.h>
@@ -181,7 +182,7 @@ std::string uniquePath(const std::string& dir, const std::string& stem, const st
 }
 
 // The device's own settings among the DSP's parameters: the tuner's mute; volumes, outputs, options (ProfMIDI.xml)
-bool isSetting(int n) { return n == 16081 || (n >= 16256 && n < 16384); }
+bool isSetting(int n) { return n == 16081 || n == 16083 || (n >= 16256 && n < 16384); }
 
 std::string toHex(const std::vector<uint8_t>& b) {
   std::string s;
@@ -1188,10 +1189,17 @@ namespace {
 // "My Rigs" (3) needs the device owner's name and "Last Imported" (5) an import history -- skipped.
 }  // namespace
 
-bool RackEngine::FilterSupported(int v) { return v == 0 || v == 1 || v == 2 || v == 4 || v == 6 || v == 7; }
+// The view Last Imported: the names of the files the last import brought (or found there already), one per line; without the
+// file, as after a restore on the device, all rigs.
+const char* const kLastImported = "/Last Imported.txt";
+
+void RackEngine::SetNames(const std::string& owner, const std::string& device) {
+  m_owner = owner.empty() ? kOwner : owner;
+  m_device = device.empty() ? kOwner : device;
+  m_rigInfo.clear();   // the favourites are the owner's
+}
 
 void RackEngine::SetRigFilter(int code) {
-  if (!FilterSupported(code)) return;
   m_filter = code;
   updateBrowseTabs();
 }
@@ -1230,7 +1238,7 @@ RackEngine::RigInfo RackEngine::InfoOf(const std::vector<uint8_t>& bytes) const 
       else if (p == "Patch/Tag/Author") info.author = kv.second;
       else if (p == "Patch/Tag/Date") info.date = kv.second;
       else if (p == "Patch/Tag/Comment") info.comment = kv.second;
-      else if (p == "Patch/Tag/Favourite") info.favourite = kv.second == kOwner;   // rig packs come with their author's name in it
+      else if (p == "Patch/Tag/Favourite") info.favourite = ownersTag(kv.second);   // rig packs come with their author's name in it
       else if (p == "Stack/Amp/NameTag") info.amp = kv.second;
       else if (p == "Stack/Cabinet/NameTag") cab = kv.second;
     }
@@ -1250,12 +1258,17 @@ std::vector<std::string> RackEngine::BrowseList() const {
   if (folder.empty()) return {};
   std::vector<std::string> files = listRigFiles(folder);
   const std::string author = lower(rigInfo(from).author);
+  std::set<std::string> imported;
+  std::ifstream last(folder + kLastImported, std::ios::binary);
+  for (std::string line; m_filter == 5 && std::getline(last, line);) imported.insert(folder + "/" + line);
   files.erase(std::remove_if(files.begin(), files.end(), [&](const std::string& f) {
     const RigInfo& r = rigInfo(f);
     switch (m_filter) {
       case 1: return !r.favourite;
       case 2: return r.favourite;
+      case 3: return r.author != m_owner;
       case 4: return lower(r.author) != author;
+      case 5: return !imported.empty() && !imported.count(f);
       case 6: return r.category != 2;
       case 7: return r.category != 3;
       default: return false;
@@ -1287,10 +1300,7 @@ void RackEngine::CycleRigFilter() {
   if (!l || l->empty()) return;
   size_t i = 0;
   while (i < l->size() && (*l)[i].first != m_filter) ++i;
-  for (size_t k = 1; k <= l->size(); ++k) {
-    const int v = (*l)[(i + k) % l->size()].first;
-    if (FilterSupported(v)) { m_filter = v; break; }
-  }
+  m_filter = (*l)[(i + 1) % l->size()].first;
   updateBrowseTabs();
 }
 
@@ -1318,7 +1328,6 @@ void RackEngine::updateBrowseTabs() {
 std::vector<std::pair<int, std::string>> RackEngine::choices(List l) const {
   std::vector<std::pair<int, std::string>> out;
   if (const auto* e = m_fw.listEntries(l == List::Views ? "FilterList" : "SortList")) out = *e;
-  if (l == List::Views) out.erase(std::remove_if(out.begin(), out.end(), [](const auto& e) { return !FilterSupported(e.first); }), out.end());
   return out;
 }
 
@@ -1326,7 +1335,7 @@ int RackEngine::listSize() const {
   switch (m_list) {
     case List::Rigs: case List::Snapshots: return (int)m_rigs.size();
     case List::Perfs: case List::Arrange: return (int)m_perfLib.size();
-    case List::PerfTags: case List::RigTags: return (int)m_tags.size();
+    case List::PerfTags: case List::RigTags: case List::Names: return (int)m_tags.size();
     case List::Views: case List::Sorting: return (int)choices(m_list).size();
     case List::Parts: return (int)(m_fromRigs ? m_rigs.size() : m_presets.size());
     default: return (int)m_presets.size();
@@ -1417,10 +1426,10 @@ void RackEngine::openList(List l) {
   } else if (l == List::Perfs || l == List::Arrange) {
     Performances();
     m_cursor = m_perfIndex;
-  } else if (l == List::PerfTags || l == List::RigTags) {
-    m_tags = l == List::PerfTags ? kPerfTags : kRigTags;
+  } else if (tagList()) {
+    m_tags = l == List::PerfTags ? kPerfTags : l == List::RigTags ? kRigTags : std::vector<std::pair<int, std::string>>{{200001, "Owner Name"}, {200000, "Device Name"}};
     if (l == List::RigTags) m_tags.erase(std::remove_if(m_tags.begin(), m_tags.end(), [this](const auto& t) { return !m_rig.strings.count(t.first); }), m_tags.end());
-    else m_cursor = 3 + m_perfSlot;
+    else if (l == List::PerfTags) m_cursor = 3 + m_perfSlot;
   } else if (l == List::Views || l == List::Sorting) {
     find(choices(l), [&](const auto& e) { return e.first == (l == List::Views ? m_filter : m_sort); });
   } else if (l == List::Snapshots) {
@@ -1502,7 +1511,7 @@ void RackEngine::showList() {
   auto name = [this](int i) -> Row {
     if (m_list == List::Rigs || m_list == List::Snapshots || (m_list == List::Parts && m_fromRigs)) return {rigInfo(m_rigs[(size_t)i]).name};
     if (m_list == List::Perfs || m_list == List::Arrange) return {std::to_string(i + 1) + "  " + m_perfLib.at((size_t)i).name};
-    if (m_list == List::PerfTags || m_list == List::RigTags) return {m_tags[(size_t)i].second + ": " + tagText(m_tags[(size_t)i].first)};
+    if (tagList()) return {m_tags[(size_t)i].second + ": " + tagText(m_tags[(size_t)i].first)};
     const Preset& p = m_presets[(size_t)i];
     return {p.name, p.isDefault(), !p.rig.empty()};
   };
@@ -1549,9 +1558,9 @@ void RackEngine::showList() {
     v.count = n ? std::to_string(m_cursor + 1) + " of " + std::to_string(n) : std::string();
     v.sel = n ? m_cursor - page : -1;
     for (int i = page; i < std::min(n, page + 8); ++i) v.rows[0].push_back(name(i));
-    if (m_list == List::PerfTags || m_list == List::RigTags) {
+    if (tagList()) {
       const int slot = m_list == List::PerfTags ? m_cursor - 3 : -1;
-      v.title = m_list == List::RigTags ? "Rig Tags" : "Edit Performance";
+      v.title = m_list == List::RigTags ? "Rig Tags" : m_list == List::Names ? "Edit Owner" : "Edit Performance";
       v.soft = {{slot < 0 ? "Edit" : "Rename Slot", {}, {}, {}}};
       if (slot >= 0) v.soft = {{v.soft[0], "Use Rig Name", "Move Slot", slot ? "Slot Enabled" : ""}};
       v.softOn[2] = m_moving;
@@ -1659,6 +1668,7 @@ std::string RackEngine::tagText(int id) const {
     if (id >= 16385 && id <= 16389) return m_panel.State().lcd.perfSlot[(size_t)id - 16385];
     return PerfBank::MetaString(m_perfLib.at((size_t)m_perfIndex).meta, id);
   }
+  if (m_list == List::Names) return id == 200001 ? m_owner : m_device;
   return rigTag(id);
 }
 
@@ -1678,9 +1688,15 @@ void RackEngine::TextEntered(const std::string& text) {
   if (m_dlg == Dlg::Name) {
     m_typed = text;
     showName();
-  } else if (m_list == List::PerfTags || m_list == List::RigTags) {   // written at once, a slot rig's kept for STORE (like RenameRig)
+  } else if (tagList()) {   // written at once, a slot rig's kept for STORE (like RenameRig)
     const int id = m_tags[(size_t)m_cursor].first;
     if (text == tagText(id)) return;
+    if (m_list == List::Names) {
+      SetNames(id == 200001 ? text : m_owner, id == 200001 ? m_device : text);
+      m_namesChanged = true;
+      showList();
+      return;
+    }
     const bool ok = m_list == List::PerfTags ? SetPerformanceString(m_perfIndex, id, text)
                     : IsFilePath(m_settings.rigPath) ? SetRigFileTag(m_settings.rigPath, id, text, m_error) : SetRigString(id, text);
     if (!ok) notice("not stored", m_error);
@@ -1694,7 +1710,7 @@ bool RackEngine::listButton(RackButton b) {
   if (m_list == List::None) return false;
   const bool box = m_list == List::Views || m_list == List::Sorting, fx = m_list == List::Effects, rigs = m_list == List::Rigs;
   const bool snaps = m_list == List::Snapshots;
-  const bool tags = m_list == List::PerfTags || m_list == List::RigTags, arrange = m_list == List::Arrange;
+  const bool tags = tagList(), arrange = m_list == List::Arrange;
   if (arrange && b == B::Copy) {
     m_perfClip.reset(new Performance(m_perfLib.at((size_t)m_cursor)));
     notice("Copy Performance", m_perfClip->name);
@@ -1834,7 +1850,7 @@ void RackEngine::updateLights() {
   auto level = [&](Module led, size_t green, bool clip) {
     auto part = [&](size_t i) { return dark ? 0u : (uint32_t)std::lround(255 * std::pow(m_dspLed[i] / 16383.0, 1 / 2.2)); };   // light -> sRGB
     const uint32_t g = clip ? 0 : part(green), r = clip ? 255 : part(green + 1);
-    if (m_panel.SetLevelLed(led, r << 16 | g << 8, std::max(r, g) > 64)) m_redraw = true;
+    if (m_panel.SetLevelLed(led, r << 16 | (m_own[kLedsBlue] ? g : g << 8), std::max(r, g) > 64)) m_redraw = true;
   };
   level(Module::Input, 4, !dark && now < m_clipUntil);
   level(Module::Output, 6, false);
@@ -2076,6 +2092,7 @@ RackEngine::ImportResult RackEngine::ImportRigFolder(const std::string& srcDir) 
   // shows). A file with the same name and the same bytes is already there: skipped. Same name, other bytes:
   // stored as "<name> 2" etc. The source folder is only read.
   ImportResult r;
+  std::string names;
   const std::string dst = browseFolder();
   if (dst.empty()) { r.error = "no rig folder yet: load a rig first (Rig... or Import kaos.bin...)"; return r; }
   std::vector<std::string> files;
@@ -2091,12 +2108,14 @@ RackEngine::ImportResult RackEngine::ImportRigFolder(const std::string& srcDir) 
     splitPath(f, dir, stem, ext);
     const std::string same = dst + "/" + stem + ext;
     std::vector<uint8_t> there;
-    if (readFile(same, there) && there == bytes) { ++r.skipped; r.last = same; continue; }
+    if (readFile(same, there) && there == bytes) { ++r.skipped; r.last = same; names += stem + ext + "\n"; continue; }
     const std::string path = uniquePath(dst, stem, ext);
     if (!writeFile(path, bytes)) { ++r.failed; continue; }
     ++r.imported;
     r.last = path;
+    names += path.substr(dst.size() + 1) + "\n";
   }
+  if (!names.empty()) writeFile(dst + kLastImported, {names.begin(), names.end()});
   return r;
 }
 
@@ -2211,7 +2230,7 @@ bool RackEngine::editPerf(int index, const std::function<void(PerfBank::Perf&)>&
       if (PerfBank::Unused(p)) {   // a new performance: the author and date of the placeholder are not its own
         std::string now = timestamp();
         now[13] = now[16] = ':';
-        p.meta = PerfBank::SetMetaString(PerfBank::SetMetaString(p.meta, 16406, now), 16408, kOwner);
+        p.meta = PerfBank::SetMetaString(PerfBank::SetMetaString(p.meta, 16406, now), 16408, m_owner);
       }
       edit(p);
     }, m_error);
@@ -2249,6 +2268,8 @@ bool RackEngine::StoreRig(bool asNew, std::string* written, const std::string& n
   std::string err;
   auto strings = m_stringEdits;
   if (!name.empty()) strings[1] = name;
+  if (m_own[kAutoFavorite]) strings[5] = m_owner;
+  if (!m_prof.blobs.empty()) strings.emplace(2, m_owner);   // a new profile: its author is the owner
   if (!WriteKipr(m_rigBytes, m_panel.Edits(), strings, out, err, m_prof.blobs)) { m_error = "store: " + err; return false; }
   std::string dir, stem, ext;
   splitPath(m_settings.rigPath, dir, stem, ext);
@@ -2471,6 +2492,24 @@ bool RackEngine::putPerformance(int index, const Performance& from) {
   for (int k = 0; ok && k < 5; ++k) m_unsaved.erase(slotPath(index, k));
   if (ok && index == LoadedPerformance()) reloadSlot();
   return ok;
+}
+
+bool RackEngine::ExportRig(const std::string& rig, const std::string& to) {
+  std::vector<uint8_t> b;
+  m_error = "cannot write " + to;
+  return readFile(rig, b) && writeFile(to, b);
+}
+
+bool RackEngine::ExportPerformance(int index, const std::string& to) {
+  storePerfSet();
+  const auto& lib = Performances();
+  if (index < 0 || (size_t)index >= lib.size()) return false;
+  const Performance& from = lib.at((size_t)index);
+  PerfBank::Perf p;
+  p.meta = from.meta;
+  for (size_t k = 0; k < 5; ++k) p.slots[k] = kiprTrack(from.slots[k].rig);
+  m_error = "cannot write " + to;
+  return writeFile(to, PerfBank::KipfFile(p));
 }
 
 bool RackEngine::MovePerformance(int from, int to) {
@@ -2760,6 +2799,8 @@ void RackEngine::handleDialog(RackButton b) {
       m_cursor = std::max(0, std::min(at, listSize() - 1));
       showList();
     }
+  } else if (d == Dlg::ConfirmInit && b == B::Soft1) {
+    initGlobals();
   } else if (d == Dlg::StoreRig && b == B::Soft1) {
     if (StoreRig(false, &path)) notice(m_fw.uiText(T::Replace), fileName(path));
     else notice("Store failed", m_error.empty() ? std::string("the rig was not written") : m_error);   // was silent: the rig just did not save
@@ -2869,6 +2910,22 @@ void RackEngine::syncLinksToModel() {
   for (int cc : {1, 4, 7}) m_panel.Receive(kPedalKnob + cc, Pedal(cc) >= 0 ? Pedal(cc) : cc == 7 ? 16383 : 0, false);   // not moved yet: the volume is up
   m_panel.Receive(kPedalKnob + 11, m_morphPos, false);
   m_panel.Receive(kPrgKnob, m_program, false);
+}
+
+// What the boot stream sets, which is what the engine gets when nothing was changed; the firmware's default for the rest
+void RackEngine::initGlobals() {
+  PanelModel boot;
+  boot.SetFirmware(&m_fw);
+  boot.SetRig(&m_rig, &m_stream);
+  const auto writes = m_dspWrites;
+  for (const auto& kv : writes) {
+    if (!isSetting(kv.first)) continue;
+    const ParamFormat* f = m_fw.paramFormat(m_fw.pathFor(kv.first));
+    m_panel.SetGlobal(kv.first, boot.Value(kv.first, f ? f->def : 0));
+  }
+  for (auto& kv : m_own) kv.second = kv.first < kPerfLoad;
+  SetPedalLinks({});
+  m_linksChanged = true;
 }
 
 void RackEngine::SetPedalLinks(const std::string& links) {
@@ -3520,7 +3577,8 @@ void RackEngine::toggleFavorite() {
   const bool on = !isFavorite();
   const std::string& path = m_settings.rigPath;
   m_error = "not possible for this rig";
-  if (!(IsFilePath(path) ? SetRigFileTag(path, 5, on ? kOwner : "", m_error) : SetRigString(5, on ? kOwner : ""))) notice("Favorite", m_error);
+  const std::string tag = on ? m_owner : "";
+  if (!(IsFilePath(path) ? SetRigFileTag(path, 5, tag, m_error) : SetRigString(5, tag))) notice("Favorite", m_error);
   else ShowKnobValue("Favorite", on ? "Yes" : "No");
 }
 
@@ -3571,6 +3629,12 @@ void RackEngine::softAction(const std::string& a) {
     if (a == "PerfTags") { m_cursor = 0; showList(); }
   }
   else if (a == "RigTags") openList(List::RigTags);
+  else if (a == "EditOwner") openList(List::Names);
+  else if (a == "InitGlobals") {
+    m_dlg = Dlg::ConfirmInit;
+    m_panel.ShowDialog("Init Globals", "all system and output settings", {m_fw.uiText(ArmDisplay::UiText::Yes), {}, {}, m_fw.uiText(ArmDisplay::UiText::No)});
+    return;
+  }
   else if (a == "Snapshots") openList(List::Snapshots);
   else if (a == "Favorite") toggleFavorite();
   else if (a == "ClearAll") clearMorph({});

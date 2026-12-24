@@ -337,7 +337,7 @@ cmake --build vst/KernAmp/build --config Release --target KernAmp-vst3
   `tests/uitest/panel_walkthrough.txt` 里的坐标。
 - 音色页顶部两个软键标签是音色浏览器的筛选和排序（`RackEngine::BrowseList`）：标签取自 `Repository.xml` 的 `FilterList` /
   `SortList`（`FirmwareUi::listEntries`，按文件里的顺序）。排序代码成对出现：代码 / 2 = 名称、作者、日期、箱头 / 箱体、增益，
-  偶数为降序。筛选里 My Rigs（需要机主名）和 Last Imported（需要导入记录）跳过。RIG 方向键和 BROWSE 按这个列表走（**2026-12-24 起** BROWSE 和这两个软键打开列表窗口，RIG 上 / 下按组走，见文末）。
+  偶数为降序。筛选里 My Rigs（需要机主名）和 Last Imported（需要导入记录）跳过（**2026-12-24 起**都有，见文末）。RIG 方向键和 BROWSE 按这个列表走（**2026-12-24 起** BROWSE 和这两个软键打开列表窗口，RIG 上 / 下按组走，见文末）。
   标签和效果链缩写用 m5x7 窄字体（CC0，`resources/fonts/m5x7*`），放不下时把空格压到 2 像素。
 - 音色文件操作（`RackEngine`）：`WriteKipr` 只改参数值和字符串标签，其余字节原样保留（`panel_probe --roundtrip` 校验）。
   （**STORE 菜单和 Delete 的位置已被文末 2026-12-24 一节取代**）STORE 键：Replace（旧文件移到 `<音色目录>/Trash`）或 Store New Rig；音色页软键 3 Delete（先确认，移到 Trash）、软键 4
@@ -1563,8 +1563,8 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - **效果链**：格子拖到另一个效果槽 = 交换（Option / Cmd = 复制，一步 UNDO），双击 = 开 / 关。旋钮：Shift = 微调（1/10），Cmd 和 Option 都是 Morph 值（手册用 Cmd / Ctrl）。macOS 上右键也可以是 Ctrl + 单击。
 - **规则照设备手册 14.2**：
   - 槽名只在它等于原来那个音色的名字（或为空）时才跟着新音色变，自己起的名字保留（出厂例子：槽 "Normal Drive" 里是 "AC Normal Drive"）。Rig Manager 网络端的 StoreRigToSlot 和面板 STORE 也走这条规则。
-  - 存进一个槽会把它的开关打开；槽 1 总是开的；清空的槽关掉。存进没用过的位置：演出先取音色的名字，作者 = KernAmp，日期 = 现在。
-  - **收藏（星）= 音色的收藏标签里写着主人的名字**（`RackEngine::kOwner` = "KernAmp"）。以前只要标签不空就算，所以显示的是音色包作者的收藏：所有者 403 个音色里有 181 个（M Britt 60、Uwe Bossert 54……），现在都不亮了，只有在插件里勾的才亮；Favorites 筛选同样。
+  - 存进一个槽会把它的开关打开；槽 1 总是开的；清空的槽关掉。存进没用过的位置：演出先取音色的名字，作者 = 机主名（没设时 KernAmp），日期 = 现在。
+  - **收藏（星）= 音色的收藏标签里写着主人的名字**（`RackEngine::Owner()`，没设时 "KernAmp"；2026-12-24 起可以改，见文末）。以前只要标签不空就算，所以显示的是音色包作者的收藏：所有者 403 个音色里有 181 个（M Britt 60、Uwe Bossert 54……），现在都不亮了，只有在插件里勾的才亮；Favorites 筛选同样。
 - **引擎**：`RackEngine::editPerf(index, change)` 是写演出的唯一入口（演出库写 `Performances/<id>.kipf`，文件演出写回那个文件，旧的先进 Trash；经 `PerfBank::Edit`，写前重读）；`StoreRigToSlot` 多了 `path`（磁盘上的另一个音色文件）；
   新的 `MoveSlot` / `ClearSlot` / `ExportSlot` / `DuplicatePerformance` / `InitPerformance` / `MovePerformance` / `SetPerformanceString` / `SetRigFileTag` / `MoveEffect` / `LoadedPerformance` / `LoadedSlot`，`DeleteRig` 多了 `path`。去掉 storeSlotTo、storeSlotToFile、setPerfString、RenameRigFile、RenamePerformanceAt、RenamePerformanceSlot。
   正在播放的槽被移动时继续播放、跟到新位置；被复制覆盖、清空或初始化时重新加载。槽的 16 个 MIDI 值（meta 的扩展参数 16448 + 32 k）和开关跟着槽走。
@@ -1705,3 +1705,14 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - **屏幕上的开 / 关提示去掉了，正在编辑的键会闪**（所有者问：“ตอนขึ้นon off kemperจริงมันขึ้นเต็มจอแบบนั้นไหม หรือว่าแค่ตัวplugin”）：从 `profiler.bin` 和 X/*.xml 看，设备在按模块键、ON/OFF、STOMPS / STACK / EFFECTS、效果键、Morph 时**不**弹任何文字，只有灯和上面的小格变；整屏的提示是插件自己加的。
   设备有的整屏提示：GAIN / VOLUME 等旋钮的值、Undo / Redo、空模块（"Module is empty!"）、区段关着时打开它的模块（"... section is disabled"）、Pure Cabinet、Favorite、存储。现在照这样：空模块 = "<模块> / empty"，区段关着 = "STACK / section is off"（文字是我们的）。
   灯：打开着的模块的键在开着时 100 % / 75 % 交替、关着时 75 % / 0 % 交替（比例是固件的；**快慢没查到，250 ms 一步是猜的**）；模块开着但区段关着时，LED 暗（30 %）而不是灭。
+- **机主名、My Rigs / Last Imported、Auto Favorite、Signal LEDs Blue、Line Freq.、Init Globals、Export...**：
+  - SYSTEM 现在从设备的第 1 页 “LCD / HW Setup” 开始：Edit Owner（窗口里两行：Owner Name、Device Name，软键 1 Edit = 输入框；存在 config.json 的 `owner` / `deviceName`，所有实例共用，`RackEngine::SetNames`；没设 = "KernAmp"）、
+    Init Globals（先确认；SYSTEM 和 OUTPUT 的设置回到开机流里的值，手册 p. 330；音色、演出、预设、名字不动）、Line Freq.（`Global/Tuner/HumFrequency` 16083，算设备设置，换音色和重开都留着）。
+    第 2 页 User Interface 多了 Signal LEDs Blue（INPUT / OUTPUT 的绿灯变蓝）和 Auto Favorite（STORE 时自动加星）；这两个只在插件里（`m_own` 200120 / 200009）。RM Link 向 Rig Manager 报的设备名和主人也用这两个名字。
+  - **Line Freq. 有用**：真实 DSP 量过，−91 dBFS 左右的 50 Hz 交流声，NOISE GATE 2.5 / 5 时，设成 50 Hz 比 60 Hz（固件默认）再低 5 / 17–22 dB；60 Hz 的声音反过来。auto 和 fixed 在这里没有区别。泰国是 50 Hz。
+  - 视图 8 个全有：My Rigs = Rig Author 标签等于机主名（手册的定义）；Last Imported = 最近一次导入的（文件夹里已有的同名同内容也算），记在 `<音色文件夹>/Last Imported.txt`，没导入过 = 全部（手册如此）。以前以 "KernAmp" 加的星改名后仍算。
+    自己刚做的 PROFILE 存成音色时作者 = 机主名。
+  - External Storage（USB 棒的备份 / 导入 / 导出）没做成页面：插件的音色、演出、预设本来就是电脑里的文件。Rig Manager 里补了缺的一半：右键音色 / 演出 → **Export...**（另存为 .krig / .kperformance）；导入早就有。
+  - 没有意义、没做的：Startup Dialog（开机问时间）、Factory Reset（会删掉用户的音色文件）、Contrast / Brightness / LCD Color（63 种颜色的值没找到）、USB Keyboard。
+  - 检查：小 harness（真实 `RackPanel` + 引擎，不出声）30 项：窗口、输入框、空视图、导入后的视图、Auto Favorite 存盘再读、蓝灯、Init Globals 发给 DSP 的值、session；Rig Manager 的导出 12 项（取消、写不了的文件夹、文件名里的 `:` `/`、导出的演出再导入一样）；
+    `rack_e2e` 加了 2 条、改了 1 条，都通过。没在 Mac 上点过（保存对话框是 iPlug2 的）。

@@ -54,6 +54,8 @@ class RmLink {
   void log(const std::string& s);
   void tryStart(RackEngine& rack);
   void shutDown();   // stop the server, release the claim, reset the session bookkeeping
+  static bool identity(const RackEngine& rack, rmnet::RmIdentity& id, std::string& err);   // with the names SYSTEM > Edit Owner gives
+  static std::string who(const RackEngine& rack);
 
   const void* m_owner;
   rmnet::RmServer m_server;
