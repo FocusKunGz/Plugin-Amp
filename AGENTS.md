@@ -1748,4 +1748,14 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - **修好的声音错误：加载音色后第一次改 Clarity（从 0）、Low Cut、High Cut 没有效果**，要改第二次才有：DSP 收到第一个值时只把那一级接进来，不用这个值。重开工程、离线导出、UNDO 时尤其明显（只写一次）。
   现在这三个的第一次写入（`insertsFirst`、`m_inserted`）放在 16000 = 1 / 0 的帧里，引擎重建时的重发里有它们时整个放在一帧里（没有时照旧逐个发：放进帧里声音会差 −35 dB，因为整条通路重新初始化）。另外约 1000 个效果 / 音色参数逐个试过，没有别的（可疑的都是 LFO、尾音或列表值，`cand` 逐个排除）。
 - **UNDO / REDO 的提示**说明改了什么：开关 = 名字 + On / Off（以前是 "[EnableParam]: 0.0"），一组值 = 所属模块（"Stomp B: Kemper Drive"、"Output"），效果键 = "Effect Button I"。
+  把旋钮拧过它的 Morph 值是一步（`PanelModel::EndMorph`；组里的 `at` = 0，所以不会和之后的转动合并）。
+- **修好的：音色文件里没有位置的修改会丢**（旧音色的 Low Cut / High Cut、Amp Model……）：带着修改重新加载时（UNDO / REDO 换 amp、回到改过的演出槽、重开工程），`SetRig` 从**已经带修改**的流里取“音色自己的值”，
+  这些修改就不算修改了，STORE 不写、下一次 UNDO 就没了。现在有修改时另外用不带修改的音色生成一份流给面板（`prepareRig` 的 `own`）。
 - **没有意义、不做的**（除上面已列的）：Kone / PowerKabinett 的扬声器设置和内置功放（没有硬件）、Merge Cabinet（Direct Amp Profile 和 Studio Profile 的箱体，在 ARM 端计算）、网络 / USB / 蓝牙页、S/PDIF 和它的时钟。
+- **这一轮的检查**（Linux，真实 14.2.2 固件；上面各条另有自己的）：
+  - `rack_e2e` 加了 19 条：317 通过 / 7 失败，失败的 7 项和改前一样（合成输入 6 项，Linux 的文件时间 1 项）。`profile_e2e` 通过（5 / 10 kHz −2.6 / −5.9 dB，和以前相同）。
+  - UNDO / REDO：1355 轮随机操作（11571 次改动，一半的轮次中途锁定 / 解锁），每轮退到头再前进到头，都对。这个测试找到了上面“没有位置的修改会丢”。
+  - 面板（真实 `RackPanel` + 引擎）和 Rig Manager（代替 iPlug2 的小桩）的所有旧测试在最后的代码上重跑，全过（约 270 + 1150 项；几条旧检查按新功能改了：IN / OUT 现在有菜单，Amp 页多了旋钮）。
+  - 整个插件（没有窗口）：宿主参数、速度、MIDI、工程存 / 开、旧版本工程；所有者的 396 个音色在音频线程运行时挨个加载，没有静音块；六次随机操作（VST3 / 独立 App 各三次，45 s）没有崩溃 / NaN；ThreadSanitizer 只剩测试程序自己的两处。
+  - 759 个音色：不改任何值时文件逐字节相同，2277 个流 C++ = Python。
+- **这一轮没验证的**：真实的 Mac 窗口（菜单、保存对话框、LCD 上的输入框）、DAW、发给真实设备的 MIDI、真实踏板、真机对照、Windows。
