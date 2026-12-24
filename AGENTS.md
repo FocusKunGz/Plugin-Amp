@@ -1668,10 +1668,10 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - `rack_e2e`：加了 19 条，298 通过 / 7 失败，失败的 7 项和改前一样（合成输入，和 Linux 的文件时间）；故意弄坏 18 处代码，新的检查都能发现。
 - UNDO / REDO（不出声的小 harness，真实固件和音色）：约 1900 轮随机操作（旋钮、软键、预设、换类型、粘贴、MIDI、Morph 值、From Rigs，中途锁定 / 解锁），每轮退到头再前进到头：每一步都是出现过的状态，最后和开头完全相同。CC 16 和一个键切换几个目标的效果键仍是每个目标一步。
 - 整个插件（`KernAmp.cpp`）在 Linux 上编译并运行，没有窗口：按键、宿主参数、宿主速度、MIDI、工程存 / 开（再存一次字节相同、声音相同；带没存的 amp 和两个改过的演出槽也一样）、版本 4 / 3 / 2 / 1 / 无版本和截断的旧工程、什么都没导入、独立 App 的 `session.txt`（包括坏文件）：都通过。
-  音频线程旁边随机按键 / 旋钮 / MIDI / 存取工程 / 停用再激活，插件和独立 App 共 13 次、约 9 分钟：没有崩溃、NaN 或卡住；ThreadSanitizer 下只剩测试程序自己的两处。
+  音频线程旁边随机按键 / 旋钮 / MIDI / 存取工程 / 停用再激活，插件和独立 App 共 14 次、约 10 分钟：没有崩溃、NaN 或卡住；ThreadSanitizer 下只剩测试程序自己的两处。
 - 界面（代替 iPlug2 的小桩）：Rig Manager 的旧测试 384 项全过，所有页面的旋钮和键逐个试过。`rm_net_test` 仍是 Linux 上那 4 项。面板用 clang + libc++（macOS 的标准库）`-fsyntax-only` 没有错误，`KernAmp.cpp` 和几个 View 只剩 iPlug2 头文件在 Linux 上自己的错误。
 - 400 个音色时界面线程的时间（这台机器）：BROWSE 每格 0.03 ms、第一次打开列表 28 ms、换音色 2 ms。
-- macOS 构建通过（run 51540046429，在 UNDO 和工程这两处修改之前）：引擎单元测试（arm64 和 Rosetta）、`exchange_test` 和 auval 也都通过。
+- macOS 构建通过（run 51546291458，全部代码）：引擎单元测试（arm64 和 Rosetta）、`exchange_test` 和 auval 也都通过。
 
 **怎么在 Linux 上做这些**（给以后的代理）：
 - 编译 `KernAmp.cpp`：在 `vst/iPlug2` 的副本里加一个自己的 API 类（继承 `IPlugAPIBase` + `IPlugProcessor`），`Timer::Create` 和 `MakeGraphics` 返回空，GL 类型自己 typedef，`IGraphicsLinux.h` 换成 `IGraphics_select.h`；`-fno-access-control -U_FORTIFY_SOURCE`，链接时 `--unresolved-symbols=ignore-all`。
