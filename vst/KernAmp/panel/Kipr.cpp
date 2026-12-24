@@ -109,12 +109,19 @@ std::vector<int> limitWahManual(std::vector<int> v) {
   return v;
 }
 
+int rigTempo(const KiprRig& r) {
+  int v = 7680;   // 120 bpm
+  r.value(512, v);
+  return v;
+}
+
 std::vector<Msg> rigPayload(const KiprRig& r, const FirmwareUi& fw) {
   auto get = [&](int n) -> const std::vector<int>* { auto it = r.params.find(n); return it == r.params.end() ? nullptr : &it->second; };
   auto getOr = [&](int n, std::vector<int> def) { const auto* v = get(n); return v ? *v : def; };
   std::vector<Msg> m;
+  const int tempo = rigTempo(r);
   m.push_back(encMulti(583, padValues(583, getOr(583, {0, 8192, 0, 0}), fw)));
-  m.push_back(encSingle(512, get(512) && !get(512)->empty() ? (*get(512))[0] : 7680));
+  m.push_back(encSingle(512, tempo));
   m.push_back(encSingle(514, get(514) && !get(514)->empty() ? (*get(514))[0] : 0));
   m.push_back(encMulti(513, getOr(513, {8192})));
   m.push_back(encMulti(515, getOr(515, {8192, 64})));
@@ -134,14 +141,14 @@ std::vector<Msg> rigPayload(const KiprRig& r, const FirmwareUi& fw) {
   if (const auto* v = get(1152)) if (!v->empty()) m.push_back(encMulti(1152, padValues(1152, *v, fw)));
   for (int n : {1280, 1408, 1536}) m.push_back(encMulti(n, padValues(n, getOr(n, {}), fw)));
   for (int n : {6400, 6528, 6656, 6784, 7168, 7424, 7680, 7808}) m.push_back(encMulti(n, limitWahManual(padValues(n, getOr(n, {}), fw))));
-  m.push_back(encSingle(512, 7680));
+  m.push_back(encSingle(512, tempo));   // until 2026-12-23 always 7680, as in the captured streams (rigs at 120 bpm): every rig played at 120
   return m;
 }
 
-std::vector<Msg> postRigSettings(bool slim) {
+std::vector<Msg> postRigSettings(bool slim, int tempo) {
   std::vector<Msg> m;
   m.push_back(encSingle(16000, 2));
-  m.push_back(encSingle(512, 7680));
+  m.push_back(encSingle(512, tempo));
   m.push_back(encSingle(16000, 0));
   if (slim) {
     const int mainVol = (int)(16383 * 0.9);
@@ -404,7 +411,7 @@ std::vector<uint8_t> BuildRigStream(const KiprRig& rig, const FirmwareUi& fw, bo
   m.push_back(encSingle(16000, 1));
   m.insert(m.end(), payload.begin(), payload.end());
   m.push_back(encSingle(16000, 0));
-  const auto post = postRigSettings(slim);
+  const auto post = postRigSettings(slim, rigTempo(rig));
   m.insert(m.end(), post.begin(), post.end());
   m.push_back(encSingle(16097, 131));
   m.push_back(encSingle(16000, 1));

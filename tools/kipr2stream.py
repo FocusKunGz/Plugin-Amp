@@ -199,7 +199,8 @@ def build_rig_payload(params, blobs, unit_sizes, unit_params):
       17. multi 1408 (tonestack) -- padded to 14
       18. multi 1536 (cabinet) -- padded to 15
       19-26. multi 6400..7808 (stomp1-8)
-      27. single 512=7680 (closing marker)
+      27. single 512=val again. Until 2026-12-23 always 7680, as in the captured streams (rigs at 120 bpm), so that
+          every rig played at 120
     """
     msgs = []
 
@@ -253,8 +254,8 @@ def build_rig_payload(params, blobs, unit_sizes, unit_params):
             if len(vals) > 10: vals[10] = (vals[10] * 10000 + 8191) // 16383   # Pedal Range: see WahRangeToDsp
         msgs.append(kwire.enc_multi(nrpn, vals))
 
-    # 27. closing single 512=7680
-    msgs.append(kwire.enc_single(512, 7680))
+    # 27. closing single 512
+    msgs.append(kwire.enc_single(512, params.get(512, [7680])[0]))
 
     return msgs
 
@@ -262,10 +263,10 @@ def build_rig_payload(params, blobs, unit_sizes, unit_params):
 # 4) Post-rig-settings: globals sent between load 2 and load 3
 # ---------------------------------------------------------------------------
 
-# These are CONSTANT across rigs (verified: init vs JMP are byte-identical).
+# These are CONSTANT across rigs (verified: init vs JMP are byte-identical), except the tempo.
 # Extracted from the init capture, msgs 63-89.
 
-def _build_post_rig_settings(slim=False):
+def _build_post_rig_settings(slim=False, tempo=7680):
     """Build the messages between rig load 2 and rig load 3.
 
     slim=True omits hardware/UI globals (LEDs, LCD, DAC levels, looper, tuner,
@@ -275,8 +276,8 @@ def _build_post_rig_settings(slim=False):
     msgs = []
     # [63] single 16000=2 (bulk-edit mode 2)
     msgs.append(kwire.enc_single(16000, 2))
-    # [64] single 512=7680
-    msgs.append(kwire.enc_single(512, 7680))
+    # [64] single 512
+    msgs.append(kwire.enc_single(512, tempo))
     # [65] single 16000=0
     msgs.append(kwire.enc_single(16000, 0))
 
@@ -352,7 +353,7 @@ def build_stream(kipr_path, profmidi_xml, slim=False, model='MK1'):
       [34]      single 16000=1
       [35..61]  rig payload             (same 27 messages)
       [62]      single 16000=0
-      [63..65]  single 16000=2, 512=7680, 16000=0
+      [63..65]  single 16000=2, 512=the rig's tempo, 16000=0
       [66..89]  post-rig-settings       (24 global units)
       [90]      single 16097=131
       [91]      single 16000=1
@@ -366,7 +367,7 @@ def build_stream(kipr_path, profmidi_xml, slim=False, model='MK1'):
     unit_params_map = load_unit_params(profmidi_xml)
     params, blobs = parse_kipr_events(kipr_path)
     rig_payload = build_rig_payload(params, blobs, unit_sizes, unit_params_map)
-    post_rig = _build_post_rig_settings(slim=slim)
+    post_rig = _build_post_rig_settings(slim=slim, tempo=params.get(512, [7680])[0])
 
     msgs = []
 
