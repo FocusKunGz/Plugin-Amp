@@ -2548,7 +2548,11 @@ int main(int argc, char** argv) {
         check(main1 < main0 && mon1 < mon0 && e.Model().Value(nMain) < main1 && e.Model().Value(nMon) == mon1 && !e.Model().Edits().count(nMain),
               "MASTER VOLUME moves the linked outputs", "Monitor " + std::to_string(mon0) + " " + std::to_string(mon1) + " " + std::to_string(e.Model().Value(nMon)));
         e.HandleKnob(RackKnob::MasterVolume, +0.2);
+        e.Model().SetValue(nLink, 1);
         push();
+        e.ResetKnob(RackKnob::MasterVolume);
+        push();
+        check(e.Model().Value(nMain) == 8192 && e.Model().Value(nMon) == 8192, "...and a double-click puts them all back to 5.0");
       }
       {   // RIG held for 2 s: a favourite, written into the rig's file; SYSTEM's page gives it a program number; the snapshot in RIG's list
         load(rigA);

@@ -3404,6 +3404,7 @@ bool RackEngine::turnKnob(int n, double delta) {
 // MASTER VOLUME counts 0..10 on the device, without dB (manual 14.2 p. 35)
 std::string RackEngine::knobText(RackKnob k, int value) const {
   if (k != RackKnob::MasterVolume) return FormatValue(knobPath(k), value);
+  if (!m_own.at(kOutLink)) return "Main Out is not linked";
   char t[16];
   std::snprintf(t, sizeof t, "%.1f", value / 1638.3);
   return t;
@@ -3445,7 +3446,10 @@ void RackEngine::ResetKnob(RackKnob k) {
     }
     constexpr int kFirstGlobal = 16256;   // rig units below (an edit), device settings from here
     if (n < kFirstGlobal) m_panel.SetValue(n, target);
-    else m_panel.SetGlobal(n, target);
+    else if (k != RackKnob::MasterVolume) m_panel.SetGlobal(n, target);
+    else
+      for (int i = 0; i < 5; ++i)   // every linked output, like HandleKnob
+        if (m_own[kOutLink + i]) m_panel.SetGlobal(n + i, target);
   }
   if (nrpn(path.c_str()) == kModelGain) target = m_panel.Value(kModelGain);
   ShowKnobValue(label.empty() ? path : label, knobPath(k) ? knobText(k, target) : FormatValue(path.c_str(), target));
@@ -3462,7 +3466,7 @@ void RackEngine::HandleKnob(RackKnob k, double delta) {
       for (int i = 0; i < 5; ++i)   // every linked output (manual 14.2 p. 131)
         if (m_own[kOutLink + i]) m_panel.SetGlobal(n + i, m_panel.Value(n + i, 8192) + d);
     }
-    ShowKnobValue(knobLabel(k), k == RackKnob::MasterVolume && !m_own[kOutLink] ? "Main Out is not linked" : knobText(k, m_panel.ShownValue(n)));
+    ShowKnobValue(knobLabel(k), knobText(k, m_panel.ShownValue(n)));
     return;
   }
   switch (k) {
