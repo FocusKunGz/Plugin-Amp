@@ -1539,6 +1539,7 @@ void RackEngine::loadEntry() {
   KiprRig r;
   std::string err;
   if (listSize() == 0) return;
+  if (m_list != List::Rigs && m_panel.Changes() != m_listChanges) m_listUndo = false;
   if (m_list == List::Perfs) selectPerf(m_cursor, firstRig(m_cursor), false);
   else if (m_list == List::Rigs && Mode() != 3) SelectRig(m_rigs[at]);
   else if (m_list == List::Rigs || m_list == List::Snapshots) {
@@ -1556,6 +1557,7 @@ void RackEngine::loadEntry() {
     m_listUndo = m_byType ? m_panel.SetType(p.type, true) : p.file.empty() && p.rig.empty() ? m_panel.SetType(p.type) : loadPreset(p, m);
     if (m_byType || (p.file.empty() && p.rig.empty())) m_preset.erase(m);
   }
+  m_listChanges = m_panel.Changes();
   showList();
 }
 
@@ -1639,7 +1641,7 @@ bool RackEngine::listButton(RackButton b) {
       else moveCursor(m_cursor + dir * (box ? 1 : 8));
       return true;
     }
-    case B::OnOff: m_listUndo = false; return false;
+    case B::OnOff: return false;
     case B::Soft1: case B::Soft2: case B::Soft3: case B::Soft4: break;
     default: closeList(); return false;
   }
@@ -3299,10 +3301,8 @@ void RackEngine::KeyUp() {
   if (m_morphHeld) { m_morphHeld = false; morphButton(false); }
   if (!waits || b == B::Tap) return;
   const Module m = ModuleOfButton(b);
-  if (b != B::Rig && m_panel.ToggleModule(m)) {
-    m_listUndo = false;   // what an open window tries next is a step of UNDO of its own
-    ShowKnobValue(moduleName(m), m_panel.ModuleOn(m) ? "On" : "Off");
-  } else if (!deadKey(B::Input)) HandleButton(b);   // RIG; an empty slot has nothing to switch: its page, to choose an effect
+  if (b != B::Rig && m_panel.ToggleModule(m)) ShowKnobValue(moduleName(m), m_panel.ModuleOn(m) ? "On" : "Off");
+  else if (!deadKey(B::Input)) HandleButton(b);   // RIG; an empty slot has nothing to switch: its page, to choose an effect
 }
 
 std::vector<Module> RackEngine::lockModules(RackButton b) {

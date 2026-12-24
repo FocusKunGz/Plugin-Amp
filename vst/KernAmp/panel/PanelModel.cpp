@@ -149,7 +149,7 @@ void PanelModel::apply(int nrpn, int v, bool record, bool edit) {
     m_redo.clear();
   }
   m_values[nrpn] = v;
-  if (edit) m_edited[nrpn] = v;
+  if (edit) { m_edited[nrpn] = v; ++m_changes; }
   m_pending.emplace_back(nrpn, v);
   Rebuild();
 }
@@ -233,6 +233,7 @@ void PanelModel::SyncValue(int nrpn, int v) {
   if (nrpn < 0 || Value(nrpn, -1) == v) return;
   m_values[nrpn] = v;
   m_edited[nrpn] = v;
+  ++m_changes;
   Rebuild();
 }
 
@@ -249,7 +250,7 @@ void PanelModel::ForgetEdit(int nrpn) {
 void PanelModel::Receive(int nrpn, int v, bool edit) {
   if (nrpn < 0 || (Value(nrpn, -1) == v && (!edit || m_edited.count(nrpn)))) return;
   m_values[nrpn] = v;
-  if (edit) m_edited[nrpn] = v;
+  if (edit) { m_edited[nrpn] = v; ++m_changes; }
   Rebuild();
 }
 

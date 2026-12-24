@@ -1632,7 +1632,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   - 主页右上角是设备的符号（p. 370）：`E` 已修改、`*` 收藏、`M` Morph、`#` Program Change、`o` Control Change（设备上是小旋钮）、`c` 跟随宿主速度。
 - **列表窗口**（`enum List`，`ListView`，`turnList / moveCursor / loadEntry`）：BROWSE 第一格只打开窗口，之后每格走一项，停 250 ms 加载（软键 4 的 Autoload / Auto Type 关掉就要按它才加载），音色和演出的列表 2.5 s 后自己关。
   音色：8 行 + 作者 / 日期 / 箱头，软键 1 Views、2 Sorting、3 Delete（Yes = 软键 1、No = 软键 4，主页的软键 3 不再是删除）；主页上 TYPE = Views。PERFORM 里 BROWSE = 把音色放进当前槽（没 STORE 的修改），TYPE = 演出列表。
-  效果槽：三列 = 类别（固件的 `ClassicCategoryList`，Rig Manager 的右键菜单现在也用它）/ 类型 / 预设；TYPE 只换类型、参数不变（p. 37），BROWSE 走预设。AMP / CAB：预设，或 From Rigs = 从别的音色取。在一个窗口里试的都算一步 UNDO。
+  效果槽：三列 = 类别（固件的 `ClassicCategoryList`，Rig Manager 的右键菜单现在也用它）/ 类型 / 预设；TYPE 只换类型、参数不变（p. 37），BROWSE 走预设。AMP / CAB：预设，或 From Rigs = 从别的音色取。在一个窗口里试的都算一步 UNDO；窗口开着时又改了别的（GAIN、DELAY MIX、MIDI……），下一项就另算一步，不把那些改动带走（`m_listChanges`；以前会丢，读代码时发现的）。
   **预设**来自用户自己的 `F/factory.db`（效果 461、箱头 53、箱体 18）；自己存的在 `<音色文件夹>/Presets/{Effects,Amplifiers,Cabinets}`，是只带那个模块的 .kipr。
 - **STORE**（`enum Dlg`）：打开着模块时先问存什么（预设 / 整个音色）；音色 = Replace / Store As / Rename / Perf Slot；PERFORM = Replace / Other Slot / Export Rig；名字在 LCD 上的输入框里打（`TextWanted / TextEntered`）。
 - **PERFORM**：在一个槽里改的东西留到换演出为止（p. 328，`m_unsaved`、`RigState`），用 MIDI 加载的槽是存着的那份（p. 329）。Edit（名字、作者、注释、槽名、Use Rig Name、Move Slot）、Arrange（移动、COPY / PASTE）、Slot Enabled（关掉的槽 CC 50–54 和 Program Change 都不加载，
@@ -1650,7 +1650,8 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 
 **声音方面的错**（都是用真实 DSP 量的，14.2.2；所有者手上的版本都有）：
 - **换音色时一个音频块静音**：`ChangeRig` 重建 `m_stream` 的约 2 ms 里，`BeginBlock` 看到它是空的就返回静音（2026-11-20 起；256 帧的块 60 次里 8 次，块越小越多）。现在只在引擎还没启动时才看它：64 / 128 / 256 帧各 60 次都没有静音块。
-  以前的测试只有一个线程，测不出来；是 ThreadSanitizer 报的。
+  以前的测试只有一个线程，测不出来；是 ThreadSanitizer 报的。所有者的 396 个音色挨个换一遍（间隔约 0.15 s，两个线程）也没有静音块。
+  另外量到固件自己的一种静音：离上一次换音色不到约 150 ms 又换，DSP 会静音 20–80 ms（单线程也一样，和插件无关）。RIG 键和列表要停 250 ms 才加载，碰不到；只有紧接着发的 MIDI 会。没有处理。
 - **换效果要一次发完**：类型和它的参数逐个发，DSP 会一直停在错的状态（Compressor “Hard” −52.4 而不是 −38.5 dBFS，到重新加载为止），还有空档和爆音。现在一次修改（类型，或同一模块三个以上的值：`isOneChange`）放在 `16000 = 1` … `16000 = 0` 之间，和加载音色一样；461 个预设与“存好再加载”的声音一致
   （20 个相差较大的都是自己会动的效果或包络哇音）。单个旋钮不能这样发：空的或只有一个值的帧会掉 3–4 dB 几毫秒。
 - **速度同步的效果不跟速度**：`Patch/TempoEnable`（514）= 0 时 DSP 固定按 120 bpm，不看 512；多数音色是关着的。设备收到 MIDI clock 时照样跟，所以跟宿主时另外发 514 = 1（面板仍显示音色自己的开关），宿主不给速度了再发回去。
@@ -1660,10 +1661,10 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - **哇音的 Manual / Range 缩放**：MOD / DLY / REV 槽里的哇音和换类型之后也做了。
 
 **检查**：
-- `rack_e2e`：加了 14 条；拆成三个进程同时跑，合计 298 通过 / 8 失败（开头几条两个进程都跑，其中一条失败因此算了两次），失败的 7 项和改前一样（合成输入，和 Linux 的文件时间）；故意弄坏 12 处代码，新的检查都能发现。带新检查的整个测试没有在一个进程里跑过。
+- `rack_e2e`：加了 15 条，294 通过 / 7 失败，失败的 7 项和改前一样（合成输入，和 Linux 的文件时间）；故意弄坏 12 处代码，新的检查都能发现。
 - 整个插件（`KernAmp.cpp`）在 Linux 上编译并运行，没有窗口：按键、宿主参数、宿主速度、MIDI、工程存 / 开（再存一次字节相同、声音相同）、版本 4 / 3 / 2 / 1 / 无版本和截断的旧工程、什么都没导入、独立 App 的 `session.txt`（包括坏文件）：都通过。
   音频线程旁边随机按键 / 旋钮 / MIDI / 存取工程 / 停用再激活，插件和独立 App 共 9 次、约 6 分钟：没有崩溃、NaN 或卡住；ThreadSanitizer 下只剩测试程序自己的两处。
-- 界面（代替 iPlug2 的小桩）：Rig Manager 的旧测试 384 项全过，所有页面的旋钮和键逐个试过。`rm_net_test` 仍是 Linux 上那 4 项。面板和 `KernAmp.cpp` 用 clang + libc++（macOS 的标准库）`-fsyntax-only` 没有错误。
+- 界面（代替 iPlug2 的小桩）：Rig Manager 的旧测试 384 项全过，所有页面的旋钮和键逐个试过。`rm_net_test` 仍是 Linux 上那 4 项。面板用 clang + libc++（macOS 的标准库）`-fsyntax-only` 没有错误，`KernAmp.cpp` 和几个 View 只剩 iPlug2 头文件在 Linux 上自己的错误。
 - 400 个音色时界面线程的时间（这台机器）：BROWSE 每格 0.03 ms、第一次打开列表 28 ms、换音色 2 ms。
 
 **怎么在 Linux 上做这些**（给以后的代理）：

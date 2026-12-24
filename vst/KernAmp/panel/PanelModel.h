@@ -229,6 +229,7 @@ class PanelModel {
   // Every parameter change made on the panel (SetValue) or by the host (SyncValue) since the rig was
   // loaded or stored, as nrpn -> value: what STORE writes into the rig file.
   const std::map<int, int>& Edits() const { return m_edited; }
+  int Changes() const { return m_changes; }   // goes up with every such change
   // STORE wrote the edits into the rig file: they are what the file has now (LoadedValue)
   void ClearEdits() { for (const auto& kv : m_edited) m_loaded[kv.first] = kv.second; m_edited.clear(); m_modified = false; Rebuild(); }
   // The "E" of the home page: the rig differs from its file. Not by a locked module (it is the same in every rig) or a
@@ -339,6 +340,7 @@ class PanelModel {
   int m_group = 0, m_groupNext = 1;   // current undo group (ApplyValues), 0 = none
   void apply(int nrpn, int v, bool record, bool edit = true);
   std::map<int, int> m_edited;
+  int m_changes = 0;
   std::vector<Change> m_undo, m_redo;
   struct Dialog { bool open = false; std::string title, text; std::array<std::string, 4> buttons; } m_dialog;
 };

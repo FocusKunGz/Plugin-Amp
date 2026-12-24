@@ -682,6 +682,7 @@ class RackEngine {
   std::chrono::steady_clock::time_point m_listAt;   // the last turn: soon after it the entry is loaded, later a rig list closes
   bool m_listTurned = false;             // the entry under the cursor is not loaded yet
   bool m_listUndo = false;               // this window has changed the module / slot: what is tried next takes the place of that (one step of UNDO)
+  int m_listChanges = 0;                 // PanelModel::Changes() then: more by now = something else was changed since, and that stays
   bool m_byType = false;                 // the last turn was TYPE's: only the type changes, the settings stay
   bool m_byCategory = false, m_autoType = true, m_autoPreset = true, m_fromRigs = false;   // the windows' soft keys
   void turnList(bool type, int dir);

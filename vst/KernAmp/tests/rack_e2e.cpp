@@ -2405,6 +2405,23 @@ int main(int argc, char** argv) {
               preset + ", " + fmtd(live) + " / " + fmtd(R.rms()) + " dBFS");
         load(rigA);
       }
+      {   // the next preset takes the place of the one before it -- not of what was turned in the meantime
+        const int nMix = stomp(7, "DelayMix");
+        std::string lost;
+        for (const RackButton key : {RackButton::X, RackButton::Amp}) {
+          load(rigA);
+          hold(key, 600);
+          for (int k = 0; k < 3; ++k) e.HandleKnob(RackKnob::Browse, 1);
+          e.Idle(0);
+          e.HandleKnob(RackKnob::DelayMix, 0.1);
+          const int mix = e.Model().Value(nMix);
+          e.HandleKnob(RackKnob::Browse, 1);
+          e.Idle(0);
+          lost += (e.Model().Value(nMix) == mix && L2.list.kind != ListView::None ? " kept" : " lost");
+        }
+        check(lost == " kept kept", "a list of presets is open and DELAY MIX is turned: the next preset leaves it alone", "effect, amplifier:" + lost);
+        load(rigA);
+      }
       {   // the Rate of a new modulation effect (ProfMIDI stores 128 times its 0..127): the default is the middle, the knob goes in its steps
         const int nRate = stomp(5, "ModulationRate"), nSync = stomp(5, "ToTempo");
         e.HandleButton(RackButton::X);
