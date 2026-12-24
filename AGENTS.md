@@ -1666,6 +1666,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   音频线程旁边随机按键 / 旋钮 / MIDI / 存取工程 / 停用再激活，插件和独立 App 共 9 次、约 6 分钟：没有崩溃、NaN 或卡住；ThreadSanitizer 下只剩测试程序自己的两处。
 - 界面（代替 iPlug2 的小桩）：Rig Manager 的旧测试 384 项全过，所有页面的旋钮和键逐个试过。`rm_net_test` 仍是 Linux 上那 4 项。面板用 clang + libc++（macOS 的标准库）`-fsyntax-only` 没有错误，`KernAmp.cpp` 和几个 View 只剩 iPlug2 头文件在 Linux 上自己的错误。
 - 400 个音色时界面线程的时间（这台机器）：BROWSE 每格 0.03 ms、第一次打开列表 28 ms、换音色 2 ms。
+- macOS 构建通过（run 51536896590，在 `m_listChanges` 那处修改之前）：引擎单元测试（arm64 和 Rosetta）、`exchange_test` 和 auval 也都通过。
 
 **怎么在 Linux 上做这些**（给以后的代理）：
 - 编译 `KernAmp.cpp`：在 `vst/iPlug2` 的副本里加一个自己的 API 类（继承 `IPlugAPIBase` + `IPlugProcessor`），`Timer::Create` 和 `MakeGraphics` 返回空，GL 类型自己 typedef，`IGraphicsLinux.h` 换成 `IGraphics_select.h`；`-fno-access-control -U_FORTIFY_SOURCE`，链接时 `--unresolved-symbols=ignore-all`。
