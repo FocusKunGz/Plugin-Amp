@@ -1,5 +1,5 @@
 diff --git a/IPlug/APP/IPlugAPP_dialog.cpp b/IPlug/APP/IPlugAPP_dialog.cpp
-index 9919d55..3b5de13 100644
+index 9919d55b4..3b5de13cb 100644
 --- a/IPlug/APP/IPlugAPP_dialog.cpp
 +++ b/IPlug/APP/IPlugAPP_dialog.cpp
 @@ -213,6 +213,11 @@ bool IPlugAPPHost::PopulateMidiDialogs(HWND hwndDlg)
@@ -46,7 +46,7 @@ index 9919d55..3b5de13 100644
      SendDlgItemMessage(hwndDlg,IDC_COMBO_MIDI_OUT_DEV,CB_SETCURSEL, outdevidx, 0);
  
 diff --git a/IPlug/APP/IPlugAPP_host.cpp b/IPlug/APP/IPlugAPP_host.cpp
-index b91701a..87432bc 100644
+index b4eedf4fd..93b52e36f 100644
 --- a/IPlug/APP/IPlugAPP_host.cpp
 +++ b/IPlug/APP/IPlugAPP_host.cpp
 @@ -125,8 +125,8 @@ bool IPlugAPPHost::InitState()
@@ -70,7 +70,12 @@ index b91701a..87432bc 100644
      mMidiInputDevNames.push_back(OFF_TEXT);
  
  #ifdef OS_MAC
-@@ -496,11 +499,7 @@ bool IPlugAPPHost::SelectMIDIDevice(ERoute direction, const char* pPortName)
+@@ -488,15 +491,12 @@ bool IPlugAPPHost::TryToChangeAudio()
+ bool IPlugAPPHost::SelectMIDIDevice(ERoute direction, const char* pPortName)
+ {
+   int port = GetMIDIPortNumber(direction, pPortName);
++  mMidiThere[direction] = port != -1;   // KernAmp patch
+ 
    if (direction == ERoute::kInput)
    {
      if (port == -1)
@@ -79,11 +84,11 @@ index b91701a..87432bc 100644
 -      UpdateINI();
 -      port = 0;
 -    }
-+      port = 0;   // KernAmp patch: not connected now; the choice is kept, for the next start or the next look at Preferences
++      port = 0;   // KernAmp patch: not connected now; the choice is kept, ReconnectMIDI opens it when it is
  
      //TODO: send all notes off?
      if (mMidiIn)
-@@ -538,11 +537,7 @@ bool IPlugAPPHost::SelectMIDIDevice(ERoute direction, const char* pPortName)
+@@ -534,11 +534,7 @@ bool IPlugAPPHost::SelectMIDIDevice(ERoute direction, const char* pPortName)
    else
    {
      if (port == -1)
@@ -95,3 +100,67 @@ index b91701a..87432bc 100644
      
      if (mMidiOut)
      {
+@@ -575,6 +571,40 @@ bool IPlugAPPHost::SelectMIDIDevice(ERoute direction, const char* pPortName)
+   return false;
+ }
+ 
++void IPlugAPPHost::ReconnectMIDI()
++{
++  if (!mMidiIn || !mMidiOut || mMidiIdle++ % 50)   // about once a second
++    return;
++
++  const std::pair<int, int> ports {(int) mMidiIn->getPortCount(), (int) mMidiOut->getPortCount()};
++
++  if (ports == mMidiPorts)
++    return;
++
++  mMidiPorts = ports;
++
++  for (ERoute direction : {ERoute::kInput, ERoute::kOutput})
++  {
++    try
++    {
++      const WDL_String name((direction == ERoute::kInput ? mState.mMidiInDev : mState.mMidiOutDev).Get());
++      const bool there = GetMIDIPortNumber(direction, name.Get()) != -1;
++
++      if (there && !mMidiThere[direction])
++        SelectMIDIDevice(direction, name.Get());
++      else
++        mMidiThere[direction] = there;
++    }
++    catch (RtMidiError& error)   // gone again: the next change tries once more
++    {
++      error.printMessage();
++      mMidiThere[direction] = false;
++    }
++  }
++}
++
++void KernAmpReconnectMIDI() { if (IPlugAPPHost::sInstance) IPlugAPPHost::sInstance->ReconnectMIDI(); }
++
+ void IPlugAPPHost::CloseAudio()
+ {
+   if (mDAC && mDAC->isStreamOpen())
+diff --git a/IPlug/APP/IPlugAPP_host.h b/IPlug/APP/IPlugAPP_host.h
+index 6b48afc9a..68660aa93 100644
+--- a/IPlug/APP/IPlugAPP_host.h
++++ b/IPlug/APP/IPlugAPP_host.h
+@@ -223,6 +223,8 @@ public:
+   bool TryToChangeAudioDriverType();
+   bool TryToChangeAudio();
+   bool SelectMIDIDevice(ERoute direction, const char* portName);
++  /** KernAmp patch: opens a chosen MIDI device again that was not there and now is (KernAmp::OnIdle calls it) */
++  void ReconnectMIDI();
+   
+   static int AudioCallback(void* pOutputBuffer, void* pInputBuffer, uint32_t nFrames, double streamTime, RtAudioStreamStatus status, void* pUserData);
+   static void MIDICallback(double deltatime, std::vector<uint8_t>* pMsg, void* pUserData);
+@@ -272,6 +274,9 @@ private:
+   std::vector<uint32_t> mAudioOutputDevIDs;
+   std::vector<std::string> mMidiInputDevNames;
+   std::vector<std::string> mMidiOutputDevNames;
++  bool mMidiThere[2] = {};   // KernAmp patch: the chosen MIDI devices (in, out) are connected
++  std::pair<int, int> mMidiPorts {-1, -1};
++  unsigned mMidiIdle = 0;
+   
+   WDL_PtrList<double> mInputBufPtrs;
+   WDL_PtrList<double> mOutputBufPtrs;

@@ -1830,7 +1830,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 办法：读代码；真实的界面（没有屏幕）逐个试模式；新的**随机测试**：整个 `KernAmp.cpp` 接一个只记住收到什么的假 DSP（不出声所以快，几分钟几万步），每一步之后比较“DSP 有的”和“面板显示的”，中途存 / 开工程、STORE 再回来。下面除了注明“只读代码”的，都是先看到错再改的。
 
 - **独立 App 一直以为声卡是 48 kHz**：iPlug2 的 App 先 `OnActivate(true)`，后来开流时才设采样率并调 `OnReset()`，而插件只在 `OnActivate` 里记采样率。44.1 kHz 时音高、速度差 8 %（A4 读成 Bb4 +47 cents），96 kHz 差一个八度；48 kHz 恰好对。现在 App 里 `OnReset` = `OnActivate(true)`。VST3 / AU 没有这个问题。
-- **独立 App 忘记 MIDI 设备**（只读代码）：启动时没插着的设备被写成 "off"。新补丁 `iplug2-app-keep-midi.patch`：选择留着；打开 Preferences 时重新列出设备，并重新打开选着的那个（程序开着时才插上的踏板：打开一次 Preferences 就好）。
+- **独立 App 忘记 MIDI 设备**（只读代码）：启动时没插着的设备被写成 "off"。新补丁 `iplug2-app-keep-midi.patch`：选择留着；打开 Preferences 时重新列出设备，并重新打开选着的那个（程序开着时才插上的踏板：打开一次 Preferences 就好）。（后来插上的现在自动打开，见文末。）
 - **PERFORM 的槽在进出其他模式时丢掉**：以前进 TUNER 或 OFF 会加载浏览器的音色，回来总是槽 1，在调音器里踩踏板换的是浏览器的音色。现在 `RackEngine::Performing()`（PERFORM，或在它上面开着的 TUNER / OFF）：槽留着，Program Change、CC 47–54 照样选槽；从 BROWSER / PROFILER 回来是上次的槽。
   CC 31 在 OFF 里不再把设备打开；用旋钮进的调音器，CC 31 = 0 也回到原来的模式（`KernAmp::CloseTuner`）。
 - **Latching 踏板**（Settings... > MIDI pedal switches > Latching）：CC 30 每条消息算一次 TAP（以前隔一次），CC 48 / 49 每条走一步、不滚动，CC 81 / 82 每条 = 按下 + 松开。Momentary 不变。
@@ -1850,3 +1850,19 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - 看到、没改的：宿主速度只出现一个音频块（< 20 ms）又消失时，DSP 停在那个速度。
 
 **没验证**：没有在 Mac 上构建和点过（推送时跳过 CI，合并 PR 时会构建）；MIDI 设备的补丁只检查了能打上、没有编译；没有真机对照（旧音色的转换只对照了反汇编）；真实踏板、DAW。
+
+## 2026-12-25 上一节没验证的两件（所有者：“ข้อ 5 … ข้อ 6 … แก้เลยได้ไหม”）
+
+- **旧音色的转换（`UpdateKipr`）和固件自己的代码对比过了**：`profiler.bin` 里的 RigUpdate（0xA08BE308 及它调用的曲线、延迟 / 混响、效果键转换）在 ARM 模拟器（unicorn）里真的运行，输入同样的参数块，再和 `UpdateKipr` 的结果逐个值比较。
+  - 1255 个真实的（所有者的音色、出厂音色、出厂槽、461 个效果预设；6805 个效果单元，其中 138 个被固件改动）：发现一处漏掉的：空的效果槽（类型 0）的开关要关掉（57 个槽；听不出来，影响灯）。补上后**没有差别**。
+  - 约 4200 个随机的（版本 0–16、所有类型、任意值、带 Morph）：发现一处多做的：第一代音色的规则不用在 DLY / REV 单元上（真实文件里没有这种组合）。改后没有差别。
+  - 特意不算差别的，都是真实文件里没有的组合：版本 16 但第一代的音色；第一代的音色带 Morph；版本 ≤ 6 时 17 / 33 的 Morph 值（固件只改基础值，于是留下一个假的 Morph 值，我们两边都改）。类型 1 的 amp 固件还把 1300 设成 Gain，这里由 DSP 自己算。
+  - 模拟器里没有运行的一步：给短单元补默认值（0xA083C748，要整个参数树），用的是我们从同一份资源读出的默认值。“remapped type” 的表只用于限制了效果类型的机型（`AllStompTypes` 关），没做。
+  - 做法（工具不入库）：`uc_hook` 换掉打印、补默认值和输出三个函数，其余是固件的机器码；1255 个 2 s。以后要核对 ARM 程序里别的计算，可以用同样的办法。
+- **独立 App：后来才插上、或拔了再插的 MIDI 设备自动打开**（以前要开一次 Preferences）：`iplug2-app-keep-midi.patch` 的 `IPlugAPPHost::ReconnectMIDI`，`KernAmp::OnIdle` 调用，约每秒看一次设备数量，变了才找选着的那个；打不开时不会崩溃，等下一次变化。只看数量：同一秒里拔一个、插另一个看不到。
+  音频接口没有这样做（仍要重启或在 Preferences 里选）。
+- **检查**：
+  - 补丁里的函数接假的 RtMidi 编译运行，13 种情况（启动时在 / 不在、后插、拔插、换位置、别的设备来去、off、虚拟端口、打不开）都对；10 个补丁在固定版本上按顺序都能打上。
+  - 新的 `tests/uitest/midi_test.py`（macOS 构建每次跑，只是信息）：真的 App + 一个虚拟的 CoreMIDI 踏板。（结果：构建还没跑完。）
+  - `rack_e2e` 336 通过，失败的只有和以前一样的 7 项；随机测试插件 + App 约 18000 步没有不一致。
+- **没验证**：真机对照听感、真实踏板。

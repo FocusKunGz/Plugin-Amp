@@ -293,11 +293,11 @@ namespace {
 
 // One effect of an older rig or preset, as the ARM's RigUpdate changes it. `ver`: the rig's version (0: presets had none at first),
 // `first`: of the first generation, `curves`: ArmDisplay::rigUpdateCurves (empty for an unknown build: those two rules are left out).
-void updateEffect(std::vector<int>& v, int ver, bool first, const std::vector<float>& curves) {
+void updateEffect(std::vector<int>& v, int ver, bool first, int base, const std::vector<float>& curves) {
   const int type = v[0];
   auto is = [&](std::initializer_list<int> l) { return std::find(l.begin(), l.end(), type) != l.end(); };
   auto clip = [](int x) { return std::max(0, std::min(16383, x)); };
-  if (first) {
+  if (first && base < 7680) {   // DLY and REV were no such effects then
     if (!is({130, 131, 132})) v[55] = 8192;
     if ((type >= 17 && type <= 21) || (type >= 33 && type <= 48) || is({113, 114})) v[4] = 16383;
     if (is({33, 37})) v[17] = clip(2 * v[17]);
@@ -333,6 +333,7 @@ void updateEffect(std::vector<int>& v, int ver, bool first, const std::vector<fl
   }
   if (ver <= 10 && type == 100) { v[4] = 16383; v[6] = 8192; }
   if (is({65, 66, 67, 71})) v[7] = 12288;   // the choruses' Stereo
+  if (type == 0) v[3] = 0;   // an empty slot is off
 }
 
 }  // namespace
@@ -366,10 +367,10 @@ void UpdateKipr(std::vector<uint8_t>& bytes, const FirmwareUi& fw) {
       if (m != r.morph.end()) {
         std::vector<int> b = v;
         std::copy_n(m->second.begin(), std::min(b.size(), m->second.size()), b.begin());
-        updateEffect(b, ver, first, curves);
-        updateEffect(v, ver, first, curves);
+        updateEffect(b, ver, first, base, curves);
+        updateEffect(v, ver, first, base, curves);
         for (int k = 0; k < kFxValues; ++k) to[kMorphId + base + k] = b[(size_t)k] == v[(size_t)k] ? -1 : b[(size_t)k];
-      } else updateEffect(v, ver, first, curves);
+      } else updateEffect(v, ver, first, base, curves);
     } else if (old != r.params.end() && !old->second.empty()) {   // the delay and the reverb before they were effects like the others
       std::vector<int> d = old->second;
       d.resize(15);
