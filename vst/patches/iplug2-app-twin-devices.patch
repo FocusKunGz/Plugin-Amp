@@ -1,0 +1,56 @@
+diff --git a/IPlug/APP/IPlugAPP_host.cpp b/IPlug/APP/IPlugAPP_host.cpp
+index 070be1759..4ad8d1cf6 100644
+--- a/IPlug/APP/IPlugAPP_host.cpp
++++ b/IPlug/APP/IPlugAPP_host.cpp
+@@ -223,7 +223,7 @@ std::string IPlugAPPHost::GetAudioDeviceName(uint32_t deviceID) const
+   }
+ }
+ 
+-std::optional<uint32_t> IPlugAPPHost::GetAudioDeviceID(const char* deviceNameToTest) const
++std::optional<uint32_t> IPlugAPPHost::GetAudioDeviceID(ERoute direction, const char* deviceNameToTest) const
+ {
+   auto deviceIDs = mDAC->getDeviceIds();
+ 
+@@ -233,7 +233,11 @@ std::optional<uint32_t> IPlugAPPHost::GetAudioDeviceID(const char* deviceNameToT
+ 
+     if (std::string_view(deviceNameToTest) == name)
+     {
+-      return deviceID;
++      // KernAmp patch: a headset can be two devices of one name, one with the inputs and one with the outputs
++      const RtAudio::DeviceInfo info = mDAC->getDeviceInfo(deviceID);
++
++      if ((direction == ERoute::kInput ? info.inputChannels : info.outputChannels) > 0)
++        return deviceID;
+     }
+   }
+   
+@@ -428,13 +432,13 @@ bool IPlugAPPHost::TryToChangeAudio()
+ 
+ #if defined OS_WIN
+   // ASIO has one device, use the output for the input ID
+-  auto inputID = GetAudioDeviceID(mState.mAudioDriverType == kDeviceASIO ? mState.mAudioOutDev.Get() : mState.mAudioInDev.Get());
++  auto inputID = GetAudioDeviceID(ERoute::kInput, mState.mAudioDriverType == kDeviceASIO ? mState.mAudioOutDev.Get() : mState.mAudioInDev.Get());
+ #elif defined OS_MAC
+-  auto inputID = GetAudioDeviceID(mState.mAudioInDev.Get());
++  auto inputID = GetAudioDeviceID(ERoute::kInput, mState.mAudioInDev.Get());
+ #else
+   #error NOT IMPLEMENTED
+ #endif
+-  auto outputID = GetAudioDeviceID(mState.mAudioOutDev.Get());
++  auto outputID = GetAudioDeviceID(ERoute::kOutput, mState.mAudioOutDev.Get());
+ 
+   bool failedToFindDevice = false;
+   bool resetToDefault = false;
+diff --git a/IPlug/APP/IPlugAPP_host.h b/IPlug/APP/IPlugAPP_host.h
+index 68660aa93..0daf493e1 100644
+--- a/IPlug/APP/IPlugAPP_host.h
++++ b/IPlug/APP/IPlugAPP_host.h
+@@ -205,7 +205,7 @@ public:
+   /** Returns the a validated audio device ID linked to a particular name
+   * @param name The name of the audio device to test
+   * @return The ID RTAudio has given the audio device if found */
+-  std::optional<uint32_t> GetAudioDeviceID(const char* name) const;
++  std::optional<uint32_t> GetAudioDeviceID(ERoute direction, const char* name) const;
+   
+   /** @param direction Either kInput or kOutput
+    * @param name The name of the midi device

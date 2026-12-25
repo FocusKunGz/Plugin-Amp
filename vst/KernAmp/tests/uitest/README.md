@@ -37,4 +37,7 @@ rig step. No firmware, rig or audio ships here: point the app's config at your o
 `exchange_test.py <KernAmp.app>` checks Rig Manager > Rig Exchange (the web view: downloads, typing, closing) on macOS with a
 page and rigs of its own; the macOS build runs it.
 
+`midi_test.py <KernAmp.app>` checks that the app hears a MIDI device that is plugged in after the start, or again (macOS, with a
+virtual one); the macOS build runs it.
+
 The engine-level counterpart without any UI is `rack_e2e` (tests/rack_e2e.cpp).

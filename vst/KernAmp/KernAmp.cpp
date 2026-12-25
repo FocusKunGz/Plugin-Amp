@@ -499,6 +499,7 @@ float KernAmp::UiScale()
 
 #if defined(APP_API)
 void KernAmpOpenAppPreferences();   // AppPrefs.cpp
+void KernAmpReconnectMIDI();        // vst/patches/iplug2-app-keep-midi.patch
 #endif
 
 // The file is shared by all instances: only what this one changed goes in, not the state it was opened with
@@ -1161,6 +1162,9 @@ void KernAmp::OnIdle()
   if (mRack.TakeRedraw()) RedrawPanel();   // e.g. a notice on the LCD timed out
   if (mRack.TakeProfileChanged()) { SeedParamsFromModel(true); RedrawPanel(); }   // a new profile's amp values
   if (!mUiTest.empty()) RunUiTestStep();
+#endif
+#if defined(APP_API)
+  KernAmpReconnectMIDI();   // a MIDI device plugged in after the start
 #endif
 }
 

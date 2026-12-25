@@ -47,7 +47,9 @@ echo "== iPlug2 patches (vst/patches/iplug2-*.patch) =="
 #   not connected yet) by the system default and overwrote settings.ini with it -- sound out of the built-in speakers, and the
 #   choice lost. Now a saved device that is missing keeps the setting and leaves audio off (with a message).
 #   iplug2-app-keep-midi.patch (2026-12-25): the same for the MIDI devices: one that was not connected at start was replaced by "off" in
-#   settings.ini. Now the choice stays, and Preferences lists (and opens) what is connected when it is opened, not at the app's start.
+#   settings.ini. Now the choice stays and the device is opened when it is (back) there, and Preferences lists what is connected now.
+#   iplug2-app-twin-devices.patch (2026-12-25): a saved audio device is looked up by name; of two devices with one name (a headset: one
+#   with the inputs, one with the outputs) the first one was taken for both, and the app had no sound from the second start on.
 #   iplug2-app-device-name.patch (2026-12-17): the real reason the standalone app never remembered the audio interface on macOS: CoreAudio
 #   names are "Manufacturer: Device" and GetAudioDeviceName returned " Device" (leading blank); settings.ini is written with the blank but SWELL's
 #   GetPrivateProfileString trims it on read, so the saved name never matched a device again. The name is now returned without the blank.
