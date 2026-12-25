@@ -1,0 +1,97 @@
+diff --git a/IPlug/APP/IPlugAPP_dialog.cpp b/IPlug/APP/IPlugAPP_dialog.cpp
+index 9919d55..3b5de13 100644
+--- a/IPlug/APP/IPlugAPP_dialog.cpp
++++ b/IPlug/APP/IPlugAPP_dialog.cpp
+@@ -213,6 +213,11 @@ bool IPlugAPPHost::PopulateMidiDialogs(HWND hwndDlg)
+     return false;
+   else
+   {
++    // KernAmp patch: the devices connected now, not those at the start; one that is back is opened again
++    ProbeMidiIO();
++    SelectMIDIDevice(ERoute::kInput, mState.mMidiInDev.Get());
++    SelectMIDIDevice(ERoute::kOutput, mState.mMidiOutDev.Get());
++
+     for (int i=0; i<mMidiInputDevNames.size(); i++)
+     {
+       SendDlgItemMessage(hwndDlg,IDC_COMBO_MIDI_IN_DEV,CB_ADDSTRING,0,(LPARAM)mMidiInputDevNames[i].c_str());
+@@ -220,13 +225,9 @@ bool IPlugAPPHost::PopulateMidiDialogs(HWND hwndDlg)
+ 
+     LRESULT indevidx = SendDlgItemMessage(hwndDlg,IDC_COMBO_MIDI_IN_DEV,CB_FINDSTRINGEXACT, -1, (LPARAM)mState.mMidiInDev.Get());
+ 
+-    // if the midi port name wasn't found update the ini file, and set to off
++    // KernAmp patch: a chosen device that is not connected stays chosen, and in the list
+     if (indevidx == -1)
+-    {
+-      mState.mMidiInDev.Set("off");
+-      UpdateINI();
+-      indevidx = 0;
+-    }
++      indevidx = SendDlgItemMessage(hwndDlg,IDC_COMBO_MIDI_IN_DEV,CB_ADDSTRING,0,(LPARAM)mState.mMidiInDev.Get());
+ 
+     SendDlgItemMessage(hwndDlg,IDC_COMBO_MIDI_IN_DEV,CB_SETCURSEL, indevidx, 0);
+ 
+@@ -237,13 +238,8 @@ bool IPlugAPPHost::PopulateMidiDialogs(HWND hwndDlg)
+ 
+     LRESULT outdevidx = SendDlgItemMessage(hwndDlg,IDC_COMBO_MIDI_OUT_DEV,CB_FINDSTRINGEXACT, -1, (LPARAM)mState.mMidiOutDev.Get());
+ 
+-    // if the midi port name wasn't found update the ini file, and set to off
+     if (outdevidx == -1)
+-    {
+-      mState.mMidiOutDev.Set("off");
+-      UpdateINI();
+-      outdevidx = 0;
+-    }
++      outdevidx = SendDlgItemMessage(hwndDlg,IDC_COMBO_MIDI_OUT_DEV,CB_ADDSTRING,0,(LPARAM)mState.mMidiOutDev.Get());
+ 
+     SendDlgItemMessage(hwndDlg,IDC_COMBO_MIDI_OUT_DEV,CB_SETCURSEL, outdevidx, 0);
+ 
+diff --git a/IPlug/APP/IPlugAPP_host.cpp b/IPlug/APP/IPlugAPP_host.cpp
+index b91701a..87432bc 100644
+--- a/IPlug/APP/IPlugAPP_host.cpp
++++ b/IPlug/APP/IPlugAPP_host.cpp
+@@ -125,8 +125,8 @@ bool IPlugAPPHost::InitState()
+       mState.mAudioSR = GetPrivateProfileInt("audio", "sr", 44100, mINIPath.Get());
+ 
+       //midi
+-      GetPrivateProfileString("midi", "indev", "no input", buf, STRBUFSZ, mINIPath.Get()); mState.mMidiInDev.Set(buf);
+-      GetPrivateProfileString("midi", "outdev", "no output", buf, STRBUFSZ, mINIPath.Get()); mState.mMidiOutDev.Set(buf);
++      GetPrivateProfileString("midi", "indev", OFF_TEXT, buf, STRBUFSZ, mINIPath.Get()); mState.mMidiInDev.Set(buf);
++      GetPrivateProfileString("midi", "outdev", OFF_TEXT, buf, STRBUFSZ, mINIPath.Get()); mState.mMidiOutDev.Set(buf);
+ 
+       mState.mMidiInChan = GetPrivateProfileInt("midi", "inchan", 0, mINIPath.Get()); // 0 is any
+       mState.mMidiOutChan = GetPrivateProfileInt("midi", "outchan", 0, mINIPath.Get()); // 1 is first chan
+@@ -328,6 +328,9 @@ void IPlugAPPHost::ProbeMidiIO()
+   {
+     int nInputPorts = mMidiIn->getPortCount();
+ 
++    mMidiInputDevNames.clear();
++    mMidiOutputDevNames.clear();
++
+     mMidiInputDevNames.push_back(OFF_TEXT);
+ 
+ #ifdef OS_MAC
+@@ -496,11 +499,7 @@ bool IPlugAPPHost::SelectMIDIDevice(ERoute direction, const char* pPortName)
+   if (direction == ERoute::kInput)
+   {
+     if (port == -1)
+-    {
+-      mState.mMidiInDev.Set(OFF_TEXT);
+-      UpdateINI();
+-      port = 0;
+-    }
++      port = 0;   // KernAmp patch: not connected now; the choice is kept, for the next start or the next look at Preferences
+ 
+     //TODO: send all notes off?
+     if (mMidiIn)
+@@ -538,11 +537,7 @@ bool IPlugAPPHost::SelectMIDIDevice(ERoute direction, const char* pPortName)
+   else
+   {
+     if (port == -1)
+-    {
+-      mState.mMidiOutDev.Set(OFF_TEXT);
+-      UpdateINI();
+       port = 0;
+-    }
+     
+     if (mMidiOut)
+     {

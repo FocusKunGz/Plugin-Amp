@@ -118,6 +118,8 @@ _PARAM_DEFAULTS = {
     'CabinetResonanceQFactor': 8192,
     'CabinetResonanceFrequencyOriginal': 0,
     'CabinetResonanceQFactorOriginal': 0,
+    # Parallel path: the first files with it had two values
+    'DelRev Balance': 8192,
 }
 
 
@@ -216,13 +218,14 @@ def build_rig_payload(params, blobs, unit_sizes, unit_params, fixed_fx=False):
         return pad_values(nrpn, vals, target, names)
 
     # 1. patch_parallelpath
-    msgs.append(kwire.enc_multi(583, _pad(583, params.get(583, [0, 8192, 0, 0]))))
+    msgs.append(kwire.enc_multi(583, _pad(583, params.get(583, [0, 8192, 0, 8192]))))
 
     # 2-5. patch singles/multis (512, 514 as singles; 513, 515 as multis)
     msgs.append(kwire.enc_single(512, params.get(512, [7680])[0] if 512 in params else 7680))
     msgs.append(kwire.enc_single(514, params.get(514, [0])[0] if 514 in params else 0))
     msgs.append(kwire.enc_multi(513, params.get(513, [8192])))
-    msgs.append(kwire.enc_multi(515, params.get(515, [8192, 64])))
+    pan_pitch = params.get(515, params.get(514, [])[1:])   # the oldest files: Panorama in one unit with 514, no Transpose
+    msgs.append(kwire.enc_multi(515, pan_pitch + [8192, 64][len(pan_pitch):]))
 
     # 6-7. rig_stomp_global
     for nrpn in [15104, 15116]:

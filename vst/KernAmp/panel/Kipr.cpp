@@ -10,6 +10,8 @@
 #include "FirmwareUi.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdlib>
 
 namespace kernamp {
 
@@ -68,10 +70,23 @@ int missingValue(int id, const std::vector<int>& file) {
     case kModelGain: return file.size() > 4 ? file[4] : 8192; // = Gain
     case 1301: case 1546: return 16383;                       // BrightCabIntensity, CabHighCut
     case 1417: case 1418: case 1419: case 1420: return 8192;  // BassOriginal .. PresenceOriginal
+    case 586: return 8192;                                    // DelRev Balance: the first files with Parallel Path had none
+    case kTranspose: return 64;
     case 1544: return 127;                                    // ImprintSelectRig
     case 1548: return 8192;                                   // CabinetResonanceQFactor
     default: return 0;
   }
+}
+
+constexpr int kFxUnits[] = {6400, 6528, 6656, 6784, 7168, 7424, 7680, 7808};   // Stomp A..D, X, MOD, DLY, REV
+constexpr int kFxValues = 110;
+constexpr int kRigVersion = 0x4100, kRigVersionNow = 16;   // of 14.2
+
+// UpdateKipr: `x` (0..16383) through curve `at` of the ones ArmDisplay read, which has `steps` steps
+int UpdateCurve(const std::vector<float>& curves, size_t at, int steps, int x) {
+  if (curves.size() < at + (size_t)steps + 1) return x;
+  const float f = x * steps / 16384.f, part = f - (int)f;
+  return (int)(((1 - part) * curves[at + (size_t)f] + part * curves[at + (size_t)f + 1]) * 16383);
 }
 
 std::vector<int> padValues(int nrpnbase, const std::vector<int>& vals, const FirmwareUi& fw) {
@@ -103,11 +118,14 @@ std::vector<Msg> rigPayload(const KiprRig& r, const FirmwareUi& fw, bool fixedFx
   auto getOr = [&](int n, std::vector<int> def) { const auto* v = get(n); return v ? *v : def; };
   std::vector<Msg> m;
   const int tempo = rigTempo(r);
-  m.push_back(encMulti(583, padValues(583, getOr(583, {0, 8192, 0, 0}), fw)));
+  m.push_back(encMulti(583, padValues(583, getOr(583, {0, 8192, 0, 8192}), fw)));
   m.push_back(encSingle(512, tempo));
   m.push_back(encSingle(514, get(514) && !get(514)->empty() ? (*get(514))[0] : 0));
   m.push_back(encMulti(513, getOr(513, {8192})));
-  m.push_back(encMulti(515, getOr(515, {8192, 64})));
+  int pan = 8192, pitch = 64;   // the oldest files have Panorama in one unit with 514, and no Transpose
+  r.value(515, pan);
+  r.value(kTranspose, pitch);
+  m.push_back(encMulti(515, {pan, pitch}));
   for (int n : {15104, 15116}) m.push_back(encMulti(n, padValues(n, getOr(n, {}), fw)));
   // Rigs from older OS versions carry their profile as "old blobs" in banks 0x10 / 0x20 (e.g. 1065 bytes, first
   // byte 01). The ARM forwards those to the DSP as well, which converts them when the patch frame closes (P:$324D)
@@ -123,7 +141,7 @@ std::vector<Msg> rigPayload(const KiprRig& r, const FirmwareUi& fw, bool fixedFx
   }
   if (const auto* v = get(1152)) if (!v->empty()) m.push_back(encMulti(1152, padValues(1152, *v, fw)));
   for (int n : {1280, 1408, 1536}) m.push_back(encMulti(n, padValues(n, getOr(n, {}), fw)));
-  for (int n : {6400, 6528, 6656, 6784, 7168, 7424, 7680, 7808}) m.push_back(encMulti(n, limitWahManual(padValues(n, getOr(n, {}), fw))));
+  for (int n : kFxUnits) m.push_back(encMulti(n, limitWahManual(padValues(n, getOr(n, {}), fw))));
   if (fixedFx)
     for (int n : kFixedFx) {
       std::vector<int> v = getOr(n, FixedFxUnit(n, r));
@@ -271,6 +289,134 @@ bool ParseKipr(const std::vector<uint8_t>& b, KiprRig& rig, std::string& err) {
   return true;
 }
 
+namespace {
+
+// One effect of an older rig or preset, as the ARM's RigUpdate changes it. `ver`: the rig's version (0: presets had none at first),
+// `first`: of the first generation, `curves`: ArmDisplay::rigUpdateCurves (empty for an unknown build: those two rules are left out).
+void updateEffect(std::vector<int>& v, int ver, bool first, const std::vector<float>& curves) {
+  const int type = v[0];
+  auto is = [&](std::initializer_list<int> l) { return std::find(l.begin(), l.end(), type) != l.end(); };
+  auto clip = [](int x) { return std::max(0, std::min(16383, x)); };
+  if (first) {
+    if (!is({130, 131, 132})) v[55] = 8192;
+    if ((type >= 17 && type <= 21) || (type >= 33 && type <= 48) || is({113, 114})) v[4] = 16383;
+    if (is({33, 37})) v[17] = clip(2 * v[17]);
+    if (type == 68) v[53] = 8192;
+    if (!is({11, 130, 131})) v[66] = 0;
+    if (type != 131) v[64] = 4;
+    v[58] = v[58] / 2 + 8192;
+  }
+  if (ver <= 6 && !is({17, 33, 35, 36, 37, 113, 114, 145})) v[17] = 8192;
+  if (ver <= 7 && (ver || first)) {
+    if (is({145, 177})) { v[19] = v[16]; v[33] = v[17]; }
+    if (is({83, 91})) v[73] = v[20];
+  }
+  if (ver <= 8) {
+    if (v[53] % 8192 && v[53] != 16383) v[53] = UpdateCurve(curves, 0, 64, v[53]);   // Ducking
+    if (is({97, 98, 99})) {   // the equalizers: +-12 dB were +-8, and the two cuts had half the range
+      if (type != 97) {
+        for (int k : {42, 44, 46, 49}) v[(size_t)k] = 8192 + (v[(size_t)k] - 8192) * 2 / 3;
+        v[80] = 1;
+        v[100] = 0;
+      }
+      v[67] = clip(2 * v[67]);
+      v[68] = v[68] == 16383 ? 16383 : clip(2 * v[68] - 16384);
+    }
+    if (type == 18) v[18] = 0;
+    if (type == 38 && !curves.empty()) {
+      v[16] = UpdateCurve(curves, 65, 4, v[16]);
+      v[18] = v[23] = v[100] = 0;
+      v[19] = 16383;
+      v[20] = 6553;
+      v[21] = 8192;
+    }
+  }
+  if (ver <= 10 && type == 100) { v[4] = 16383; v[6] = 8192; }
+  if (is({65, 66, 67, 71})) v[7] = 12288;   // the choruses' Stereo
+}
+
+}  // namespace
+
+void UpdateKipr(std::vector<uint8_t>& bytes, const FirmwareUi& fw) {
+  KiprRig r;
+  std::string err;
+  int ver = 0, x = 0;
+  if (!fw.loaded() || !ParseKipr(bytes, r, err)) return;
+  if (!r.value(kRigVersion, ver)) r.value(0x4C00, ver);   // presets have it there
+  if (ver >= kRigVersionNow) return;
+  const bool first = atoi(r.strings[0].c_str()) <= 1;
+  const std::vector<float>& curves = fw.arm().rigUpdateCurves();
+  std::map<int, int> to = {{kRigVersion, kRigVersionNow}};
+  auto unit = [&](int base) {
+    auto& v = r.params[base];
+    for (int k = (int)v.size(); k < kFxValues; ++k) {
+      const ParamFormat* f = fw.paramFormat(fw.pathFor(base + k));
+      v.push_back(f && f->def >= 0 ? f->def : 0);
+    }
+    return &v;
+  };
+  auto mix = [](int v) { return v < 12288 ? (int)(v * 0.66667f) : 2 * v - 16383; };
+  for (int base : kFxUnits) {
+    const auto it = r.params.find(base);
+    const std::vector<int> was = it == r.params.end() ? std::vector<int>() : it->second;
+    const auto old = r.params.find(base == 7680 ? 9472 : base == 7808 ? 9600 : -1);
+    if (!was.empty()) {
+      std::vector<int>& v = *unit(base);
+      auto m = r.morph.find(base);
+      if (m != r.morph.end()) {
+        std::vector<int> b = v;
+        std::copy_n(m->second.begin(), std::min(b.size(), m->second.size()), b.begin());
+        updateEffect(b, ver, first, curves);
+        updateEffect(v, ver, first, curves);
+        for (int k = 0; k < kFxValues; ++k) to[kMorphId + base + k] = b[(size_t)k] == v[(size_t)k] ? -1 : b[(size_t)k];
+      } else updateEffect(v, ver, first, curves);
+    } else if (old != r.params.end() && !old->second.empty()) {   // the delay and the reverb before they were effects like the others
+      std::vector<int> d = old->second;
+      d.resize(15);
+      std::vector<int>& v = *unit(base);
+      if (base == 7680) {
+        v[0] = 145;
+        v[3] = d[2];
+        v[69] = mix(d[3]);
+        v[71] = (int)std::lround(d[5] * 0.64f);
+        v[73] = d[6] < 1 ? 4096 : d[6] > 5 ? 4096 : std::vector<int>{4096, 8192, 12288, 16383, 12288, 8192}[(size_t)d[6]];
+        v[76] = d[7];
+        v[77] = d[8];
+        v[80] = d[0] == 1;
+        v[93] = std::min(16383, 2 * d[9]);
+        v[16] = v[19] = d[10];
+        v[17] = v[33] = d[11];
+        v[101] = UpdateCurve(curves, 70, 16, d[12]);
+        v[53] = d[14];
+      } else {
+        v[0] = 177;
+        v[27] = d[0] - 1;
+        v[2] = d[1];
+        v[3] = d[2];
+        v[69] = first ? mix(d[3]) : d[3];
+        v[6] = d[4];
+        to[586] = d[5];
+        v[93] = d[6];
+        v[99] = 16383 - d[7];
+        v[16] = v[19] = d[8];
+        v[17] = v[33] = d[9];
+        v[72] = d[10];
+        v[53] = d[12];
+      }
+    } else continue;
+    const std::vector<int>& v = r.params[base];
+    for (int k = 0; k < kFxValues; ++k) if ((size_t)k >= was.size() || v[(size_t)k] != was[(size_t)k]) to[base + k] = v[(size_t)k];
+  }
+  if (first && r.value(1539, x)) to[1283] = x;   // one volume for the amp and the cabinet
+  const auto buttons = r.params.find(0x5000);   // the four effect buttons in one unit
+  if (buttons != r.params.end() && !r.params.count(0x5200))
+    for (int k = 0; k < (int)buttons->second.size() && k < 52; ++k) to[0x5200 + 32 * (k / 13) + k % 13] = buttons->second[(size_t)k];
+  std::vector<uint8_t> out;
+  std::map<int, std::string> tags;
+  if (first) tags[0] = "2";
+  if (WriteKipr(bytes, to, tags, out, err)) bytes.swap(out);
+}
+
 bool WriteKipr(const std::vector<uint8_t>& b, const std::map<int, int>& values,
                const std::map<int, std::string>& strings, std::vector<uint8_t>& out, std::string& err,
                const std::map<int, std::vector<uint8_t>>& blobs) {
@@ -344,6 +490,20 @@ bool WriteKipr(const std::vector<uint8_t>& b, const std::map<int, int>& values,
     p.push_back(0xF7);
     events.emplace_back(0, p);
   }
+  for (int base : kFxUnits) {   // the delay and the reverb of the oldest rigs had other numbers (UpdateKipr)
+    if (has.params.count(base) || !touched(base, kFxValues)) continue;
+    std::vector<uint8_t> p = {0x00, 0x20, 0x33, 0x00, 0x00, 0x02, 0x00, (uint8_t)(base >> 7), (uint8_t)(base & 0x7F)};
+    p.resize(p.size() + 2 * kFxValues);
+    p.push_back(0xF7);
+    events.emplace_back(0, p);
+  }
+  if (!has.params.count(kRigVersion) && touched(kRigVersion, 1)) {   // before the units it is about
+    std::vector<uint8_t> p = {0x00, 0x20, 0x33, 0x02, 0x00, 0x06, 0x00};
+    p.resize(12 + 5);
+    put35(&p[7], (uint32_t)kRigVersion);
+    p.push_back(0xF7);
+    events.insert(events.begin(), {0, p});
+  }
   for (auto& ev : events) {
     std::vector<uint8_t>& p = ev.second;
     if (p.size() >= 9 && p[0] == 0x00 && p[1] == 0x20 && p[2] == 0x33) {
@@ -356,9 +516,11 @@ bool WriteKipr(const std::vector<uint8_t>& b, const std::map<int, int>& values,
         const size_t half = func == 8 && nVals % 2 == 0 ? nVals / 2 : 0;   // where the morph values start, 0 = none
         auto old = [&](size_t k) { return p[9 + 2 * k] * 128 + p[10 + 2 * k]; };
         auto edited = [&](int id, int v) { auto it = values.find(id); return it == values.end() ? v : std::min(16383, it->second); };
-        // An older file's amp, EQ or cabinet unit is shorter than today's: it gets the rest when one of those values was edited -- and
-        // the amp model before it is changed for good, which would be the original one when the rig is loaded again.
-        const size_t have = half ? half : nVals, full = base == kAmpType ? 24 : base == 1408 ? 14 : base == 1536 ? 15 : 0;
+        // An older file's unit is shorter than today's: it gets the rest when one of those values was edited -- and the amp model
+        // before it is changed for good, which would be the original one when the rig is loaded again.
+        const bool fx = std::find(std::begin(kFxUnits), std::end(kFxUnits), base) != std::end(kFxUnits);
+        const size_t have = half ? half : nVals,
+                     full = base == kAmpType ? 24 : base == 1408 ? 14 : base == 1536 ? 15 : base == 583 ? 4 : base == 514 && have == 2 ? 3 : fx ? kFxValues : 0;
         const bool grow = have < full && (touched(base + (int)have, (int)(full - have)) || (have < 18 && base == kAmpType && touched(base, 1)));
         std::vector<int> file, own, morph;
         for (size_t k = 0; k < have; ++k) file.push_back(old(k));

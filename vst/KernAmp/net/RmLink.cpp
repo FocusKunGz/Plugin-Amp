@@ -391,7 +391,7 @@ bool RmLink::Idle(RackEngine& rack) {
   std::map<int, int> values = model.Values();
   // 16381 is 0 = Browse, 1 = Perform: RM ignores anything else (main 0x1001f83d4; until 2026-11-19 we sent
   // 2 / 3, which RM dropped). 16382 is the mode knob position 0..4.
-  values[kLastMainMode] = rack.Mode() == 3 ? 1 : 0;
+  values[kLastMainMode] = rack.Performing() ? 1 : 0;
   values[kSelectedMode] = rack.Mode();
   const bool rigChanged = st.rigPath != m_rigPath;
   const bool synced = m_server.SyncDone() || now >= m_announceAt;

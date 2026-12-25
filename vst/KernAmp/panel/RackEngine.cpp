@@ -296,7 +296,7 @@ std::string RackEngine::Session(bool project) const {
   std::ostringstream s;
   s << "keys " << m_byCategory << ' ' << m_autoType << ' ' << m_autoPreset << ' ' << m_panel.TunerBubble() << ' ' << m_panel.TunerSharps() << ' '
     << m_filter << ' ' << m_sort << '\n';
-  if (Mode() == 3 && IsPerfPath(m_settings.rigPath)) s << "perform " << m_perfIndex << ' ' << m_perfSlot << '\n';
+  if (Performing() && IsPerfPath(m_settings.rigPath)) s << "perform " << m_perfIndex << ' ' << m_perfSlot << '\n';
   for (const auto& kv : m_dspWrites) if (isSetting(kv.first)) s << (IsVolume(kv.first) ? "vol " : "set ") << kv.first << ' ' << kv.second << '\n';
   for (const auto& kv : m_own) s << "set " << kv.first << ' ' << kv.second << '\n';
   for (int set = 0; set < 2; ++set)
@@ -788,8 +788,10 @@ void RackEngine::prepareRig(bool keepFirmware) {
   bool modified = false;
   if (got) {
     if (LooksLikeKipr(bytes)) {
+      UpdateKipr(bytes, m_fw);
       const auto was = m_unsaved.find(m_settings.rigPath);
       if (was != m_unsaved.end()) {
+        UpdateKipr(was->second.bytes, m_fw);   // from a project of before 2026-12-25
         modified = kiprTrack(was->second.bytes) != kiprTrack(bytes);
         bytes = was->second.bytes;
         edits = was->second.edits;
@@ -1033,7 +1035,7 @@ void RackEngine::Flush(const Mirror& mirror) {
   if (!m_frame && isOneChange(writes)) m_frame = 1;
   for (const auto& w : writes) {
     if (w.first >= kMorphId) {   // a Morph value: sendMorph; one taken away: the parameter's own value again
-      if (w.second < 0) queueDsp(w.first - kMorphId, m_panel.Value(w.first - kMorphId));
+      if (w.second < 0 && m_morphPos) queueDsp(w.first - kMorphId, m_panel.Value(w.first - kMorphId));
       morph = true;
       continue;
     }
@@ -1053,7 +1055,7 @@ void RackEngine::queueDsp(int n, int v) {
     }
     if (n == base)   // to or from such a type: what the DSP has for these two is another number, even if they stay the same here
       for (int k : {8, 10})
-        if (m_panel.Value(base + k, -1) >= 0) queueDsp(base + k, m_panel.Value(base + k));
+        if (m_panel.Value(base + k, -1) >= 0) queueDsp(base + k, m_panel.ShownValue(base + k));   // with Morph on: the Morph value
   }
   if (n == 512 && tempoParam() != 512) v = perfTempo();
   if (v && std::find(std::begin(kFixedFx), std::end(kFixedFx), n - 1) != std::end(kFixedFx)) queueDsp(n - 1, 1);   // a fixed effect: switched on, it has to be armed
@@ -1142,7 +1144,7 @@ bool RackEngine::Idle(int settleMs) {
   syncJacks();
   if (m_perfScroll.on) {   // CC 48 / 49 held in performance mode
     const auto now = std::chrono::steady_clock::now();
-    if (Mode() != 3) m_perfScroll.on = false;
+    if (!Performing()) m_perfScroll.on = false;
     else if (now >= m_perfScroll.next) {
       perfPreselectStep(m_perfScroll.dir);
       m_perfScroll.next = now + std::chrono::milliseconds(200);
@@ -1934,13 +1936,15 @@ void RackEngine::SetMode(int mode) {
   if (mode == 3) {
     const auto& lib = Performances();
     if (lib.size() == 0) msg = "No performances: needs F/factory.db in the firmware folder, or .kipf / .kperformance files";
-    else if (!IsPerfPath(m_settings.rigPath)) {
-      StepPerformance(0);   // the remembered performance, first slot
-      m_pendingAt -= std::chrono::hours(1);   // a knob turn, not a key repeat: no 250 ms settle before it loads
+    else if (!IsPerfPath(m_pendingRig.empty() ? m_settings.rigPath : m_pendingRig)) {   // back to the slot played last
+      const int perf = std::min(m_perfIndex, (int)lib.size() - 1);
+      selectPerf(perf, lib.at((size_t)perf).slots[(size_t)m_perfSlot].rig.empty() ? firstRig(perf) : m_perfSlot, false);
     }
     updatePerformView();
-  } else if (before == 3 && (IsPerfPath(m_settings.rigPath) || IsPerfPath(m_pendingRig)) && !m_browseRig.empty()) {
-    SelectRig(m_browseRig);   // back to the rig browser: the last rig file
+  } else if (mode > 1 && (IsPerfPath(m_settings.rigPath) || IsPerfPath(m_pendingRig)) && !m_browseRig.empty()) {
+    SelectRig(m_browseRig);   // back to the rig browser: the last rig file. Not for the tuner and OFF: Performing()
+  } else if (mode < 2 && IsPerfPath(m_settings.rigPath) && m_pendingRig == m_browseRig) {
+    m_pendingRig.clear();     // the knob only passed another mode on its way here
   }
   // PROFILER: entering arms the DSP's profiling (Profiling/ProfilerArmed, as the device's ModeSwitch_Profiling
   // macro does); leaving stops a measurement / refinement and disarms (ModeSwitch_Browse: StopStart = 0,
@@ -2030,7 +2034,8 @@ bool RackEngine::SwapProfile(const std::string& srcPath, Module m) {
   return false;
 }
 
-bool RackEngine::takePart(Module m, const std::vector<uint8_t>& rigFile, Part& p) const {
+bool RackEngine::takePart(Module m, std::vector<uint8_t> rigFile, Part& p) const {
+  UpdateKipr(rigFile, m_fw);
   KiprRig rig;
   std::string err;
   if (!m_fw.loaded() || !ParseKipr(rigFile, rig, err)) return false;
@@ -2662,7 +2667,7 @@ bool RackEngine::MovePerformance(int from, int to) {
 }
 
 bool RackEngine::SelectPerformanceProgram(int program, bool nearest) {
-  if (Mode() != 3) return false;
+  if (!Performing()) return false;
   const auto& lib = Performances();
   const int at = (m_midiBank - 1) * 128 + std::max(0, std::min(127, program));
   int perf = at / 5, slot = at % 5;
@@ -2709,7 +2714,8 @@ void RackEngine::PerformancesChanged() {
         m_perfIndex = (int)at;
         setRigPath(path);
       }
-      const auto& slotRig = m_perfLib.at(at).slots[(size_t)m_perfSlot].rig;
+      auto slotRig = m_perfLib.at(at).slots[(size_t)m_perfSlot].rig;
+      UpdateKipr(slotRig, m_fw);
       const bool unsaved = m_panel.Edited() || !m_stringEdits.empty() || !m_prof.blobs.empty();
       if (!slotRig.empty() && kiprTrack(slotRig) != kiprTrack(m_ownBytes) && !unsaved) {
         SelectRig(path, false);
@@ -3212,8 +3218,11 @@ bool RackEngine::HandleMidiCC(int cc, int v) {
     case 32: m_midiBank = std::max(1, std::min(5, v)); return false;   // Bank Select LSB (the MSB, CC 0, stays 1: ignored)
     case 1: case 4: case 7: case 11: movePedal(cc, Midi7To14(v)); return true;   // the wah, pitch, volume and morph pedals
     // Looper Start / Stop (the doc: 1 when the button is hit, 0 at release): the Remote's first two looper keys,
-    // Record / Play / Overdub and Stop (NRPN 125/88, 125/89)
-    case 81: case 82: looperKey(cc - 81, v != 0); return true;
+    // Record / Play / Overdub and Stop (NRPN 125/88, 125/89). A latching pedal sends one message per press, here and below.
+    case 81: case 82:
+      looperKey(cc - 81, v != 0 || m_latchPedal);
+      if (m_latchPedal) looperKey(cc - 81, false);
+      return true;
     case 80:   // the morph button (1 press / 0 release; Momentary per rig); from a latching pedal the value is the state
       if (m_latchPedal) startMorphRamp(v != 0 ? 16383 : 0);
       else morphButton(v != 0);
@@ -3243,6 +3252,7 @@ bool RackEngine::HandleMidiCC(int cc, int v) {
     case 30: {   // TAP: 1 on press, 0 on release (one tap per press), or a lone 0 from a floorboard that sends one event
       // Into the DSP's own TAP (dspTap): it measures the taps, and held (no 0 for a while) it runs its beat scanner.
       // Following the host's tempo, TAP only moves the beat (tap()).
+      if (m_latchPedal) { tapOnce(); return true; }
       const bool dsp = !HostTempoActive() && !m_softTap.load(std::memory_order_relaxed);
       if (v != 0) { if (dsp) dspTap(true); else tap(); m_ccTapHeld = true; }
       else if (m_ccTapHeld) { m_ccTapHeld = false; dspTap(false); }
@@ -3266,14 +3276,15 @@ bool RackEngine::HandleMidiCC(int cc, int v) {
       return true;
     }
     case 47:   // performance mode: the performance a following slot selection (50-54) loads
-      if (Mode() == 3 && Performances().size() > 0) {
+      if (Performing() && Performances().size() > 0) {
         m_ccPerfPreselect = std::min(v, (int)Performances().size() - 1);
         ShowKnobValue("Performance " + std::to_string(m_ccPerfPreselect + 1), Performances().at((size_t)m_ccPerfPreselect).name);
       }
       return true;
     case 48: case 49: {
       const int dir = cc == 48 ? 1 : -1;
-      if (Mode() == 3) {   // the preselected performance: 0 = one step; 1 = one step, then (held) scrolling until the 0
+      if (m_latchPedal) v = 0;   // one step
+      if (Performing()) {   // the preselected performance: 0 = one step; 1 = one step, then (held) scrolling until the 0
         if (v == 0 && m_ccPerfHeld) { m_ccPerfHeld = false; m_perfScroll.on = false; return true; }
         m_ccPerfHeld = v != 0;
         perfPreselectStep(dir);
@@ -3306,7 +3317,7 @@ bool RackEngine::HandleMidiCC(int cc, int v) {
       }
       const int k = cc - 50;
       const bool morphs = m_panel.Value(nrpn("System/RigKeyMorphBehaviour"), 1) != 0;   // "Rig Button Morph"; off: loaded again, as stored
-      if (Mode() == 3) {
+      if (Performing()) {
         if ((m_ccPerfPreselect < 0 || m_ccPerfPreselect == m_perfIndex) && k == m_perfSlot && morphs) {
           m_ccPerfPreselect = -1;
           m_ccSlotMorphHeld = true;
@@ -3318,7 +3329,7 @@ bool RackEngine::HandleMidiCC(int cc, int v) {
         if ((size_t)perf < Performances().size() && !m_perfLib.at((size_t)perf).slotOn[(size_t)k]) return true;   // switched off
         m_dropChanges = true;   // a slot loaded from a foot controller is the stored one (manual 14.2 p. 329)
         m_forceReload |= perf == m_perfIndex && k == m_perfSlot;
-        SelectPerformance(perf, k);
+        selectPerf(perf, k, false);
         return true;
       }
       // browser: the k-th of the five rigs around the current one (its bank of five)
@@ -3621,17 +3632,12 @@ void RackEngine::HandleButton(RackButton b) {
       break;
     }
     // performance mode: up / down = performance, left / right = slot; browser: rigs, up / down = the next group of them
-    case B::RigLeft: if (Mode() == 3) StepSlot(-1); else StepRig(-1); break;
-    case B::RigRight: if (Mode() == 3) StepSlot(+1); else StepRig(+1); break;
-    case B::RigUp: if (Mode() == 3) StepPerformance(+1); else StepRigGroup(-1); break;
-    case B::RigDown: if (Mode() == 3) StepPerformance(-1); else StepRigGroup(+1); break;
+    case B::RigLeft: if (Performing()) StepSlot(-1); else StepRig(-1); break;
+    case B::RigRight: if (Performing()) StepSlot(+1); else StepRig(+1); break;
+    case B::RigUp: if (Performing()) StepPerformance(+1); else StepRigGroup(-1); break;
+    case B::RigDown: if (Performing()) StepPerformance(-1); else StepRigGroup(+1); break;
     case B::Tap:   // the tempo shows while tapping (the DSP's answer replaces it when it comes, onDspValue)
-      if (HostTempoActive() || m_softTap.load(std::memory_order_relaxed)) tap();
-      else {
-        if (m_tapRelease) dspTap(false);   // the previous tap's release first
-        dspTap(true);
-        m_tapRelease = true;   // released by Idle: press and release in one block can be missed by the DSP
-      }
+      tapOnce();
       ShowKnobValue(HostTempoActive() ? "Tempo (host)" : "Tempo", FormatValue("Patch/Tempo", m_panel.Value(tempoParam(), 120 * 64)));
       break;
     default:
@@ -3948,6 +3954,13 @@ void RackEngine::enableRigTempo() {
   if (n >= 0 && m_panel.Value(n, 1) == 0) m_panel.SetValue(n, 1);
 }
 
+void RackEngine::tapOnce() {
+  if (HostTempoActive() || m_softTap.load(std::memory_order_relaxed)) { tap(); return; }
+  if (m_tapRelease) dspTap(false);   // the previous tap's release first
+  dspTap(true);
+  m_tapRelease = true;   // released by Idle: press and release in one block can be missed by the DSP
+}
+
 void RackEngine::dspTap(bool press) {
   if (press) enableRigTempo();
   if (!press && !m_dspTapHeld) return;
@@ -3987,7 +4000,7 @@ void RackEngine::perfPreselectStep(int dir) {
   if (const int load = m_own[kPerfLoad]) {   // Keep Slot / Slot 1: at once; Pending waits for CC 50-54
     const int perf = m_ccPerfPreselect;
     m_ccPerfPreselect = -1;
-    SelectPerformance(perf, load == 1 ? m_perfSlot : 0);
+    selectPerf(perf, load == 1 ? m_perfSlot : 0, false);
   }
 }
 

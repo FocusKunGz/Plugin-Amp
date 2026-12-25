@@ -172,7 +172,12 @@ int PanelModel::inRange(int nrpn, int v) const {
   return f ? std::max(f->min, std::min(f->max, v)) : v;
 }
 
-void PanelModel::SetValue(int nrpn, int v) { m_morphShown.erase(nrpn); apply(nrpn, inRange(nrpn, v), true); }
+void PanelModel::SetValue(int nrpn, int v) {
+  const bool morphed = m_morphShown.erase(nrpn) > 0;
+  const size_t pending = m_pending.size();
+  apply(nrpn, inRange(nrpn, v), true);
+  if (morphed && m_pending.size() == pending) m_pending.emplace_back(nrpn, Value(nrpn));   // the value it already had, but Morph plays another one
+}
 
 void PanelModel::EndMorph(int nrpn) {
   Change turn = m_undo.back();

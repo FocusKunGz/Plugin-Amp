@@ -152,6 +152,7 @@ KernAmp::KernAmp(const InstanceInfo& info)
   // NOTE: nothing heavy here -- no DSP, no threads, never throws (scanner safety).
   kernamp::LoadConfig(mConfig);   // best-effort; leaves mConfig empty if no file yet
   mConfigLoadedOnce = true;
+  mSavedConfig = mConfig;
   ApplySettingsFromConfig();
 
   // Parameters (host automation + MIDI map come for free). Continuous ones display as 0..100 %
@@ -295,7 +296,7 @@ KernAmp::KernAmp(const InstanceInfo& info)
     auto* dspInfo = new kernamp::DspInfoView(b.GetFromTop(kernamp::RackPanel::kH), mRack,
       [this](const std::string& model) {   // switch MK1 / MK2: stored, engine re-warmed
         mConfig.model = model;
-        kernamp::SaveConfig(mConfig);
+        StoreConfig();
         RequestRewarm();
       },
       [this]() { RedrawPanel(); });
@@ -500,6 +501,18 @@ float KernAmp::UiScale()
 void KernAmpOpenAppPreferences();   // AppPrefs.cpp
 #endif
 
+// The file is shared by all instances: only what this one changed goes in, not the state it was opened with
+void KernAmp::StoreConfig()
+{
+  using C = kernamp::Config;
+  C file = mConfig;
+  kernamp::LoadConfig(file);
+  for (auto f : {&C::segDir, &C::rigStream, &C::model, &C::fwDir, &C::uiScale, &C::pedalLinks, &C::midiChannel, &C::inputChannel, &C::latchPedal, &C::owner, &C::deviceName})
+    if (mConfig.*f != mSavedConfig.*f) file.*f = mConfig.*f;
+  kernamp::SaveConfig(file);
+  mSavedConfig = mConfig;
+}
+
 void KernAmp::ApplySettingsFromConfig()
 {
   const int ch = std::atoi(mConfig.midiChannel.c_str());
@@ -531,7 +544,7 @@ void KernAmp::ShowSettingsMenu(IControl* caller)
     mSettingsMenu.AddItem(new Item(jack[n], mRack.PlugOutput() == n ? Item::kChecked : Item::kNoFlags, 500 + n));
   const bool latch = mConfig.latchPedal == "1";
   mSettingsMenu.AddSeparator();
-  mSettingsMenu.AddItem(new Item("MIDI pedal: Morph / slots / buttons I-IIII", Item::kTitle, -1));
+  mSettingsMenu.AddItem(new Item("MIDI pedal switches", Item::kTitle, -1));
   mSettingsMenu.AddItem(new Item("Momentary (127 press, 0 release)", latch ? Item::kNoFlags : Item::kChecked, 400));
   mSettingsMenu.AddItem(new Item("Latching (127 / 0 on alternate presses)", latch ? Item::kChecked : Item::kNoFlags, 401));
 #if defined(APP_API)
@@ -559,7 +572,7 @@ void KernAmp::ShowSettingsMenu(IControl* caller)
 #endif
     else return;
     ApplySettingsFromConfig();
-    kernamp::SaveConfig(mConfig);
+    StoreConfig();
   });
   float x, y;
   caller->GetUI()->GetMouseDownPoint(x, y);
@@ -584,7 +597,7 @@ void KernAmp::ShowSizeMenu(IControl* caller)
     const int i = it->GetTag();
     if (i < 0 || i >= (int)(sizeof kSizes / sizeof kSizes[0])) return;
     mConfig.uiScale = kSizes[i].value;
-    kernamp::SaveConfig(mConfig);
+    StoreConfig();
     mScaleBeforeRigMgr = 0.f;   // an explicit size wins over the one to go back to
     g->Resize(PLUG_WIDTH, mDesignH, UiScale());
   });
@@ -794,7 +807,7 @@ void KernAmp::OnLoadRigClicked()
   g->PromptForFile(fileName, path, EFileAction::Open, "kipr krig stream");
   if (fileName.GetLength() == 0) return;   // cancelled
   mConfig.rigStream = fileName.Get();
-  kernamp::SaveConfig(mConfig);
+  StoreConfig();
   RequestRewarm();
 }
 
@@ -833,7 +846,7 @@ bool KernAmp::SetSegmentFolder(const std::string& folder)
   const int n = kernamp::CountSegmentFiles(dir);
   if (n == 0) return false;
   mConfig.segDir = dir;
-  kernamp::SaveConfig(mConfig);
+  StoreConfig();
   mImportNote = std::to_string(n) + " DSP segment files in " + dir;
   RequestRewarm();
   UpdateStatusText();
@@ -856,7 +869,7 @@ void KernAmp::ImportKaos(const std::string& kaosPath)
   if (!r.segDir.empty()) mConfig.segDir = r.segDir;
   std::ifstream rigFile(mConfig.rigStream, std::ios::binary);
   if ((mConfig.rigStream.empty() || !rigFile) && !r.firstRig.empty()) mConfig.rigStream = r.firstRig;
-  kernamp::SaveConfig(mConfig);
+  StoreConfig();
   mImportNote = "Firmware " + r.version + " imported: " + std::to_string(r.segments) + " DSP segments, " + std::to_string(r.rigs) + " factory rigs" +
                 (r.engineVersion ? "" : " -- the engine is only verified with 14.2.1 / 14.2.2") +
                 (kernamp::CountSegmentFiles(mConfig.segDir) > 0 ? ""
@@ -1044,7 +1057,8 @@ void KernAmp::SyncChangedParams(KemperCore& core)
       const int rigV = mRigValue[p].load(std::memory_order_relaxed);
       mLastSent[p] = rigV >= 0 ? rigV : val14;
     }
-    if (val14 != mLastSent[p])
+    if (mMorphed.load(std::memory_order_relaxed) >> p & 1) mLastSent[p] = -1;   // sent when Morph lets go of it
+    else if (val14 != mLastSent[p])
     {
       uint8_t msg[8];
       EncSingle(msg, kParamNRPN[p], val14);
@@ -1111,7 +1125,7 @@ void KernAmp::OnIdle()
   }
   const int program = mPendingProgram.exchange(-1);
   if (program >= 0) mRack.MidiSeen(true);
-  if (program >= 0 && mRack.Mode() == 3)
+  if (program >= 0 && mRack.Performing())
     mRack.SelectPerformanceProgram(program, true);   // an empty / missing slot goes to the nearest one (2026-12-13, app and plug-in alike)
   else if (program >= 0)
   {
@@ -1123,7 +1137,7 @@ void KernAmp::OnIdle()
   {
     // a performance slot ("perf:...") is not a file: the config keeps the last rig file
     if (kernamp::RackEngine::IsFilePath(mRack.Settings().rigPath)) mConfig.rigStream = mRack.Settings().rigPath;
-    kernamp::SaveConfig(mConfig);
+    StoreConfig();
     SaveSession();
     SeedParamsFromModel(true);
     RedrawPanel();
@@ -1131,15 +1145,19 @@ void KernAmp::OnIdle()
   if (mRack.TakePedalLinksChanged())   // a pedal link toggled on the SYSTEM page: kept like the device keeps it
   {
     mConfig.pedalLinks = mRack.PedalLinks();
-    kernamp::SaveConfig(mConfig);
+    StoreConfig();
     RedrawPanel();   // the partner of the toggled link may have gone off
   }
   if (mRack.TakeNamesChanged())
   {
     mConfig.owner = mRack.Owner();
     mConfig.deviceName = mRack.DeviceName();
-    kernamp::SaveConfig(mConfig);
+    StoreConfig();
   }
+  unsigned morphed = 0;
+  for (int p = 0; p < kNumNrpnParams; ++p)
+    if (mRack.Model().ShownValue(kParamNRPN[p]) != mRack.Model().Value(kParamNRPN[p])) morphed |= 1u << p;
+  mMorphed.store(morphed, std::memory_order_relaxed);
   if (mRack.TakeRedraw()) RedrawPanel();   // e.g. a notice on the LCD timed out
   if (mRack.TakeProfileChanged()) { SeedParamsFromModel(true); RedrawPanel(); }   // a new profile's amp values
   if (!mUiTest.empty()) RunUiTestStep();
@@ -1183,12 +1201,12 @@ void KernAmp::HandleMidiCC(int cc, int v)
         mRack.HandleMidiNrpn(mNrpnMsb * 128 + mNrpnLsb, cc == 38 ? mNrpnValMsb * 128 + v : kernamp::RackEngine::Midi7To14(v));
       break;
     case 31:   // 1 opens the tuner, 0 closes it (back to the mode it came from)
-      if (v != 0 && Mode() != 1) { mModeBeforeTuner = Mode(); SetMode(1); }
-      else if (v == 0 && Mode() == 1) SetMode(mModeBeforeTuner > 0 ? mModeBeforeTuner : 2);
+      if (v == 0) CloseTuner();
+      else if (Mode() > 1) SetMode(1);   // not while the device is off
       return;
     case 7:   // "Tuner@Volume 0" (the tuner page's key): the volume pedal all the way down opens the tuner, up again closes it
-      if (v == 0 && (Mode() == 2 || Mode() == 3) && mRack.TunerAtVolume0()) { mModeBeforeTuner = Mode(); SetMode(1); mTunerByVolume = true; }
-      else if (v != 0 && mTunerByVolume) { mTunerByVolume = false; if (Mode() == 1) SetMode(mModeBeforeTuner); }
+      if (v == 0 && (Mode() == 2 || Mode() == 3) && mRack.TunerAtVolume0()) { SetMode(1); mTunerByVolume = true; }
+      else if (v != 0 && mTunerByVolume) { mTunerByVolume = false; CloseTuner(); }
       mRack.HandleMidiCC(cc, v);
       break;
 
