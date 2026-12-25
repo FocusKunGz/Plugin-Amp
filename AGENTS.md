@@ -1797,3 +1797,17 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - **测电平时注意**：稳定的 220 Hz 正弦在 Gain 0 的 6505 #2（锁着 Crunch 的 amp）里偶尔停在低 0.5–1.2 dB 的另一个状态（约 20–30 次打开工程出现 1 次，换音色后也见过；重写一次 580 也换过边）。什么都不写、静音 2.5 s 就回到原来的电平，所以不是参数或启动的问题；
   上一版（`72a50f8`）也一样，和这一轮的改动无关。是固件自己的行为还是模拟造成的，没有查。
 - **没验证**：真实的 Mac 窗口、DAW、真实踏板。
+
+## 2026-12-25 使用手册（泰语）/ 写手册时发现的三个小错（所有者：“ทำmanualการใช้งานให้ละเอียดกับฉันได้ไหม”）
+
+- **手册**：“คู่มือการใช้งาน KernAmp”，所有者自己的 Claude Doc（https://claude.ai/artifact/9RmW7AdZfRhuNVmcNpiW7u ，只有所有者能打开），16 章、9 张图，写的是 KernAmp-fixed-22。
+  **以后改了功能，手册里对应的那一章也要改**（Claude Docs 工具：先 `read` 这个链接；所有者可能自己改过，改之前看最新内容）。内容照代码写，拿不准的用真实固件试过；没有抄 Kemper 手册，也不放进仓库（图里有固件的音色名和屏幕文字）。
+- 写的时候量到、以前没记的：OUTPUT 第 6 页的 Space >Headph. 开着（默认）时 Space 只作用于耳机输出；PROFILER 里按 Start 之前，吉他会从 Send 出去（约 −30 dBFS），所以可以边弹边调 Return。
+- **修好的三个小错**：
+  1. 调音器的软键 3 亮着也有用，屏幕上却没有名字：`LcdRaster` 补上 "Show # Sharp"。
+  2. 用 TYPE 或 RIG 上 / 下选到没有音色的演出时，打开的是槽 5：`RackEngine::firstRig` 现在返回槽 1。
+  3. QUICK 设成 Midi Settings 时打开的是 Cabinet Tweaks（2026-12-24 在 SYSTEM 前面加了一页，页码没跟着改）：现在是 Pedal Links。
+- **检查**（Linux，真实 14.2.2 固件）：`rack_e2e` 加了 2 条，分三部分同时跑：失败的只有和以前一样的 7 项（合成输入 6 项，Linux 的文件时间 1 项）；旧代码上第 2 条打开的是 "slot 5"，第 3 条是 Cabinet Tweaks。`RackEngine.cpp`、`LcdRaster.cpp` 用 clang + libc++ `-fsyntax-only` 通过；1 和 2 在真实的界面（没有屏幕）里看过。
+- **怎么拍手册的图**：上一节那种“真实的界面，没有屏幕”，画之前 `SetScreenScale(2)`（窗口比例也是 2，得到 5600 像素宽），再用 PIL 裁剪、标号码；Rig Manager 状态栏里的本机路径要盖掉。
+- 看到、没改的：Rig Manager 效果链里蓝色系效果（Rotary Speaker、Vibrato、Chorus）的名字在深色背景上几乎看不清。
+- **没验证**：没有在 Mac 上构建过这三处（推送时跳过了 CI，合并 PR 时会构建）；DAW、真实踏板、真实音箱；手册里 Logic 的步骤是这类插件的一般做法，没试过。

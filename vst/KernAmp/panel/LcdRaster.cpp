@@ -318,8 +318,8 @@ void LcdRaster::renderPage(const LcdState& L) {
   }
   if (L.mode == 0) { if (before != m_px) ++m_rev; return; }   // off: screen dark
   if (L.mode == 1) {
-    // The device's tuner screen (laid out from photos of it, 2026-12-13). Row 0: soft-button tabs 1 "Mute Signal" and
-    // 4 "Tuner@Volume 0" (a check box; the tab is dark while on), 2 the display style. Left: a dark box with TUNER, the
+    // The device's tuner screen (laid out from photos of it, 2026-12-13). Row 0: soft-button tabs 1 "Mute Signal",
+    // 3 "Show # Sharp" and 4 "Tuner@Volume 0" (a check box; the tab is dark while on), 2 the display style. Left: a dark box with TUNER, the
     // note and its octave, under it the Reference Pitch ("A= <440.0>", knob 1). Right: one of two displays, switched by
     // soft key 2 (L.tunerBubble; bricks or the hatched tube with the bubble). The error in cents (+ 2) under it.
     auto checkTab = [&](int i, const char* label, bool on) {
@@ -339,6 +339,7 @@ void LcdRaster::renderPage(const LcdState& L) {
       else { frame(x, 1, w, 13, faint); hline(x, 13, w, ink); fill(x, 8, 1, 6, ink); fill(x + w - 1, 8, 1, 6, ink); }
       fitText("Bubble Tuner", x + 2, 11, w - 4, Centre, L.tunerBubble ? off : ink);
     }
+    checkTab(2, "Show # Sharp", L.softButtonOn[2]);
     checkTab(3, "Tuner@Volume 0", L.tunerAtVolume0);
 
     const int lx = 12, ly = 20, lw = 106, lh = 42;   // left box

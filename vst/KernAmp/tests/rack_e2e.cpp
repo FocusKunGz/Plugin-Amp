@@ -677,6 +677,17 @@ int main(int argc, char** argv) {
       check(e.Idle(0) && L.perfName != name0 && L.perfNumber == e.PerformanceIndex() + 1, "RIG up selects the next performance",
             name0 + " -> " + L.perfName);
       check(R.render(2), "next performance renders");
+      {   // RIG down twice, from the second to the last one, which holds no rig: slot 1 (2026-12-24, it was slot 5)
+        const int from = e.PerformanceIndex();
+        for (int i = 0; i < 2; ++i) e.HandleButton(RackButton::RigDown);
+        bool empty = true;
+        for (const auto& s : e.Performances().at((size_t)e.PerformanceIndex()).slots) empty = empty && s.rig.empty();
+        check(empty && e.SlotIndex() == 0, "a performance without rigs opens at slot 1",
+              std::to_string(e.PerformanceIndex() + 1) + " / slot " + std::to_string(e.SlotIndex() + 1));
+        while (e.PerformanceIndex() != from) e.HandleButton(RackButton::RigUp);
+        e.Idle(0);
+        R.render(1);
+      }
       {   // CC 48 held (value 1): one step, then scrolling until the 0 (600 ms, then every 200 ms)
         const int from = e.PerformanceIndex();
         e.HandleMidiCC(48, 1);
@@ -1159,6 +1170,12 @@ int main(int argc, char** argv) {
       }
       check(got == (was ? "0 Pure Cabinet Off, 1* Pure Cabinet On, " : "1* Pure Cabinet On, 0 Pure Cabinet Off, ") && L.home && !e.Model().Edits().count(nPure),
             "QUICK switches Pure Cabinet, its light shows it, not an edit of the rig", got);
+      const int nQuick = fw.nrpnFor("System/QuickKeyFunction"), quick0 = e.Model().Value(nQuick, 6);
+      e.Model().SetGlobal(nQuick, 0);   // Midi Settings
+      click(RackButton::Quick);
+      check(L.title == "Pedal Links", "QUICK as Midi Settings opens the pedals' page", L.title);
+      e.HandleButton(RackButton::Exit);
+      e.Model().SetGlobal(nQuick, quick0);
     }
     e.HandleButton(RackButton::Amp);
     const int nDef = fw.nrpnFor("Stack/Amp/Definition");

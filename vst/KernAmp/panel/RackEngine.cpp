@@ -2076,9 +2076,9 @@ void RackEngine::StepPerformance(int dir) {
 }
 
 int RackEngine::firstRig(int perf) const {
-  int k = 0;
-  while (k < 4 && m_perfLib.at((size_t)perf).slots[(size_t)k].rig.empty()) ++k;
-  return k;
+  for (int k = 0; k < 5; ++k)
+    if (!m_perfLib.at((size_t)perf).slots[(size_t)k].rig.empty()) return k;
+  return 0;
 }
 
 void RackEngine::StepSlot(int dir) {
@@ -3883,9 +3883,9 @@ void RackEngine::clearMorph(const std::vector<Module>& modules) {
 // QUICK does what System > User Interface says (System/QuickKeyFunction, the firmware's quickkeylist)
 void RackEngine::quickKey() {
   switch (m_panel.Value(nrpn("System/QuickKeyFunction"), 6)) {
-    case 0:   // Midi Settings: the pedals' page is the nearest here
+    case 0:   // Midi Settings: "Pedal Links" is the nearest here
       if (m_panel.OpenModule() != Module::System) m_panel.PressModule(Module::System);
-      m_panel.SetPage(3);
+      m_panel.SetPage(4);
       break;
     case 1: {
       const auto& v = m_fw.versions();

@@ -697,7 +697,7 @@ class RackEngine {
   std::string browseFolder() const;   // the rig folder (also while a performance slot is loaded)
   void updatePerformView();
   void selectPerf(int perf, int slot, bool debounce);
-  int firstRig(int perf) const;       // the first slot of that performance that holds a rig
+  int firstRig(int perf) const;       // the first slot of that performance that holds a rig, slot 1 when none does
   bool editPerf(int index, const std::function<void(PerfBank::Perf&)>& change);
   // Settings of a performance being turned on the pages behind Edit (the selected one): written once the knob rests
   std::map<int, int> m_perfSet;
