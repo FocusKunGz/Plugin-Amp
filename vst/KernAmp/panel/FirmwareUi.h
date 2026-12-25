@@ -124,6 +124,7 @@ class FirmwareUi {
   // the value tables behind "Valuetable"/"Decibel"/... are compiled into the ARM program -- and the
   // text is then a 0..10 (or -5..5) approximation without unit.
   std::string formatValue(const std::string& path, int value, bool* exact = nullptr) const;
+  const ArmDisplay& arm() const { return m_arm; }
   bool armTablesLoaded() const { return m_arm.tablesLoaded(); }
   const std::string& armBuild() const { return m_arm.build(); }
   // X/Versions.xml constants, e.g. "Version.Number" -> "14.2.1", "Version.DSP" -> build date

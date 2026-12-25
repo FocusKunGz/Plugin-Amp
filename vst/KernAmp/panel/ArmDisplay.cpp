@@ -33,6 +33,7 @@ constexpr int kVtCount = 43;
 constexpr uint32_t kDbBipolar = 0xAF1F34, kDbUnipolar = 0xAF1FBC;
 constexpr uint32_t kFxDry1 = 0xAF1EAC, kFxWet1 = 0xAF1EC4, kFxDry0 = 0xAF1EDC, kFxWet0 = 0xAF1EF4;
 constexpr uint32_t kDistance = 0xAF1F0C;
+constexpr uint32_t kRigUpdate = 0xB705B8;
 constexpr uint32_t kLoad = 0xA0000000;
 
 // strings used by the formatters (same build), by role
@@ -173,6 +174,9 @@ bool ArmDisplay::loadTables(const std::string& path, std::string& err) {
   m_fxDry[1] = block(D + kFxDry1, 6); m_fxWet[1] = block(D + kFxWet1, 6);
   m_fxDry[0] = block(D + kFxDry0, 6); m_fxWet[0] = block(D + kFxWet0, 6);
   m_distance = block(D + kDistance, 10);
+  m_update.assign(87, 0.f);
+  if (D + kRigUpdate + 4 * m_update.size() <= b.size()) memcpy(m_update.data(), b.data() + D + kRigUpdate, 4 * m_update.size());
+  if (m_update[0] != 0 || m_update[64] != 1 || m_update[70] != 0 || m_update[86] != 1) m_update.clear();
   for (int s = 0; s < kStrCount; ++s) g_str[s] = cstr(D + kStrOffset[s]);
   for (int t = 0; t < kUiTextCount; ++t) g_ui[t] = cstr(D + kUiTextOffset[t]);
   m_loaded = true;

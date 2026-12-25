@@ -36,6 +36,10 @@ class ArmDisplay {
                 PasteCabinet, Locking, kUiTextCount };
   std::string text(UiText t) const;
 
+  // The curves for the values of older rigs (UpdateKipr), one after the other: Ducking (65 points), the Drive of effect 38 (5), the
+  // Modulation of the old delay (17), all 0..1. Empty if not loaded.
+  const std::vector<float>& rigUpdateCurves() const { return m_update; }
+
  private:
   struct VTable { int divisor = 1; int shift = 0; bool centreZero = false, plusSign = false; std::vector<int32_t> points; };
   bool m_loaded = false;
@@ -44,6 +48,7 @@ class ArmDisplay {
   std::vector<int32_t> m_dbBipolar, m_dbUnipolar; // Decibel: 33(+1) points each, 1/100 dB
   std::vector<int32_t> m_fxDry[2], m_fxWet[2];    // FxMix: [set 0 / set 1], 5(+1) points, 1/10 %
   std::vector<int32_t> m_distance;                // Distance: 9(+1) points, 1/100 cm
+  std::vector<float> m_update;
 };
 
 }  // namespace kernamp

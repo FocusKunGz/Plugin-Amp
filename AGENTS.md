@@ -1173,7 +1173,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   验证：用从所有者 kaos.bin 导入的 14.2.2 固件跑小 harness，TUNER 模式转软旋钮 1：显示 440.9 / 438.0，`TunerReferenceHz()` 同步（修前代码路径恒为 440）。**没有**在插件里听 / 看调音器对真实音高。
 - **PERFORM / BROWSER 页面不切换**：已复现。打开 EQ（或任何编辑页，`m_open != Count`）后 `SetMode(3)`：`lcd.mode` 变 3，但 `lcd.home` 仍为 0；`LcdRaster` 只在 `L.mode == 3 && L.home` 时画 performance 页，
   所以屏幕还是 EQ 页（BROWSER 同理，编辑页一直盖着）。修：`PanelModel::SetMode` 切到模式 2 / 3 时关闭打开的模块页（`m_open = Count`，页码 0），包括再次点已选中的模式；从 TUNER 回来（`m_mode == 1`）不关，
-  回到调音器之前的页面。再就是 PERFORM 入口原先走 250 ms debounce（`StepPerformance(0)` → `selectPerf(..., true)`），现在 `RackEngine::SetMode` 里把 `m_pendingAt` 往前拨 1 小时，立即加载
+  回到调音器之前的页面。（下面这句已被文末“自己找 bug”一节取代：回到上次的槽。）再就是 PERFORM 入口原先走 250 ms debounce（`StepPerformance(0)` → `selectPerf(..., true)`），现在 `RackEngine::SetMode` 里把 `m_pendingAt` 往前拨 1 小时，立即加载
   （harness：修前 636 ms 音频后才应用，修后 3 ms）。验证：harness（EQ 页 + 软旋钮转 3 秒后 SetMode）修前 `home=0`，修后 `home=1`。**没有**在 UI 里点过。
   没改的：rig 流本身进 DSP 要 ~0.4–0.7 s（见下面的掉块），这是 DSP 加载时间，不是 UI 延迟。
 - **input glitch（48 kHz / 128）——没有找到根因**。查了什么：
@@ -1435,8 +1435,8 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   所有者的踏板（MeloAudio）是锁存式现在有旁证：所有者说 Neural DSP 里也一样，把映射改成 “CC absolute” 就好了；网上用户也说 MIDI Commander 第一踩发 127、第二踩发 0（有的固件是 64 / 0，代码只看是否为 0）。所有者踏板实际发的消息仍没看过。
 - **改动**（`RackEngine::effectButton` 新参数 `latch`，只有 CC 路径传 `m_latchPedal`；底栏的 I–IIII 键仍是按下 / 松开）：Latching 时消息的值 = 键的状态（所有者要的 absolute：127 开、0 关），不是翻转：
   没分配 = 模块 A–D 设成该值；已分配 = Thru 目标设成该值，Toggle 目标里第一个设成该值、其余只在第一个改变时跟着取反（一个键交换两个效果的分配仍然能用）。值和当前状态相同时什么都不改（不算修改、不进 UNDO），LCD 仍弹出当前状态（2026-12-24 起不弹了）：
-  换音色后模块本来就开着、踏板又发 127 时，那一踩看起来没反应，这是 absolute 本来的含义。Morph（CC 80）和槽 / 音色键（CC 50–54）不变，Latching 时仍是每条消息算一次按下（**CC 80 已被文末“效果键 I–IIII 可以指定成 A–D 以外的”一节取代**）。菜单标题改成 "MIDI pedal: Morph / slots / buttons I-IIII"。默认 Momentary，行为不变。
-- **没改、锁存式踏板同样会碰到的**（小 harness 实测，两种设置都一样）：TAP（CC 30，独立 App 的软件 TAP）隔一次才算，按 240 bpm 踩量出 119.9；演出模式的 CC 48 / 49 踩一次就一直滚动到下一踩（2 s 走了 8 个演出）。Looper（CC 81 / 82）的 0 会被当作长按后的松开（只读代码得出，没测）。所有者没提到这几个，已告知。
+  换音色后模块本来就开着、踏板又发 127 时，那一踩看起来没反应，这是 absolute 本来的含义。Morph（CC 80）和槽 / 音色键（CC 50–54）不变，Latching 时仍是每条消息算一次按下（**CC 80 已被文末“效果键 I–IIII 可以指定成 A–D 以外的”一节取代**）。菜单标题改成 "MIDI pedal: Morph / slots / buttons I-IIII"（2026-12-25 起是 "MIDI pedal switches"）。默认 Momentary，行为不变。
+- **没改、锁存式踏板同样会碰到的**（**2026-12-25 起都改了，见文末“自己找 bug”一节**）（小 harness 实测，两种设置都一样）：TAP（CC 30，独立 App 的软件 TAP）隔一次才算，按 240 bpm 踩量出 119.9；演出模式的 CC 48 / 49 踩一次就一直滚动到下一踩（2 s 走了 8 个演出）。Looper（CC 81 / 82）的 0 会被当作长按后的松开（只读代码得出，没测）。所有者没提到这几个，已告知。
   **补充（同日，所有者说自己的踏板 TAP 每次都发 CC 30 = 127，没有 0）**：这种发法 TAP 是正常的，没改。实测：独立 App（软件 TAP）240 → 239.6 bpm；插件走 DSP 的 TAP（没有宿主速度时）120 → 119.9、100 → 99.9、80 → 80.0、60 → 60.3，
   和 127 / 0 成对发的结果相同；之后换音色，速度是新音色自己的，也不算修改。一个没修的例外（只在插件、不跟随宿主速度时）：DSP 收到过一次松开之后（例如先点过面板的 TAP 键），踏板只踩一下就停，DSP 认为一直按住，Beat Scanner 开着直到下一踩。
   CC 48 / 49 若也是每次 127、没有 0，演出模式里会一直滚动，再踩也不停（实测 3 s 走 13 个，再踩一次后继续走）。还没改，已问所有者；想法：Latching 时每条消息走一步、不滚动。
@@ -1811,3 +1811,42 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - **怎么拍手册的图**：上一节那种“真实的界面，没有屏幕”，画之前 `SetScreenScale(2)`（窗口比例也是 2，得到 5600 像素宽），再用 PIL 裁剪、标号码；Rig Manager 状态栏里的本机路径要盖掉。
 - 看到、没改的：Rig Manager 效果链里蓝色系效果（Rotary Speaker、Vibrato、Chorus）的名字在深色背景上几乎看不清。
 - **没验证**：没有在 Mac 上构建过这三处（推送时跳过了 CI，合并 PR 时会构建）；DAW、真实踏板、真实音箱；手册里 Logic 的步骤是这类插件的一般做法，没试过。
+
+## 2026-12-25 GAIN 旋钮在加载 rig 时不再跳（所有者：“พอมันเปลี่ยนไป slot อื่นตรง perform ตรง gain ชอบเด้งไป 5 ละหมุนกลับค่าเดิม แต่เสียงไม่เปลี่ยน”）
+
+- **原因**：Liquid Profile 的 GAIN 显示 DSP 算出来的型号增益（1300）。加载 rig 时 DSP 先用一半旧、一半新的值算一次并回报（换音色后约 50–80 ms），约 80 ms 后才回报真正的值，旋钮就跳出去再回来（例：7.2 → 2.7 → 7.2）。声音一直是对的；浏览器里换音色也一样。
+- **改动**（`RackEngine::m_gainShown / m_gainLate`）：`rigChanged` 之后 0.5 s 内旋钮显示音色文件里的 1300，回报的只记最后一个，到时间再用；这期间拧 GAIN 就立刻恢复跟随 DSP。只影响显示，发给 DSP 的东西没变。
+- **检查**（Linux，真实 14.2.2 固件）：真实的界面（没有屏幕）、边放声音边用 Program Change 把所有者的 60 个 Liquid 音色在 PERFORM 的槽里挨个换：以前三分之一左右会跳，现在 0 个；剩下的是 0.5 s 后 0.03–0.3 的微调（DSP 算的和文件里的本来就差这么多）。不是 Liquid 的音色（出厂演出 35 个槽）从来不跳。
+  `rack_e2e` 加了 1 条（旧引擎上失败：6089 → 99）；另外 “the DSP has the rig's Gain Pot Reference” 那条以前其实没有读到 DSP 的回报（`render(0.5)` 是 0 秒，`dspReports` 也没开），现在真的比较，通过。三部分：失败的只有和以前一样的 7 项。`RackEngine.cpp` 用 clang + libc++ `-fsyntax-only` 通过。
+- **所有者同时说的另外两件，没能重现，没有改代码**：“OFF 还有声音”“调音器不静音”。量过（独立 App 和插件，四种 Plug-in output）：OFF 从任何模式进去都是数字静音；调音器在 Mute Signal 开着时最响的 5 ms 是 −41 dBFS（刚进去的衰减），之后 −80 dB 以下，换槽、CC 31、CC 7 = 0 也一样；
+  Mute Signal 关着时有声音（−22 dBFS），这个开关会记在工程 / `session.txt` 里。所以 OFF 时听到的不是这个插件的输出：可能是声卡的 Direct Monitor，或另一个开着的实例。已告诉所有者怎么分辨。
+- **TAP 和演出**（所有者问 “tap tempo มันไม่จำตาม performance หรอ”；没有改，和设备一样，试过三种）：默认速度属于每个槽的音色，用 MIDI 换槽再回来就是存着的那份；Perform. Tempo 打开后五个槽都用拍出来的速度，但 Tempo Enable 仍归音色（手册 p. 84），关着的按 120 bpm 放，而屏幕显示的是演出的速度；
+  **Lock Tempo**（RIG 第 2 页）连 Tempo Enable 一起锁，拍一次所有槽和演出都跟。所有者的 405 个音色里 370 个的 Tempo 是关的，所以推荐的是 Lock Tempo。手册（Claude Doc）的“Tempo เดียวทั้งชุด”补上了这两点。
+- PR #17 合并后的构建（run 51744598719，`cea2526`）第一次因为账单问题没有启动，所有者处理后重跑通过：上一节的三处在 Mac 上构建过了。
+- **没验证**：这一节的改动没有在 Mac 上构建过（推送时跳过了 CI，合并 PR 时会构建）；DAW、真实踏板。
+
+## 2026-12-25 自己找 bug（所有者：“ลองค้นหา bug เองหน่อย”）
+
+办法：读代码；真实的界面（没有屏幕）逐个试模式；新的**随机测试**：整个 `KernAmp.cpp` 接一个只记住收到什么的假 DSP（不出声所以快，几分钟几万步），每一步之后比较“DSP 有的”和“面板显示的”，中途存 / 开工程、STORE 再回来。下面除了注明“只读代码”的，都是先看到错再改的。
+
+- **独立 App 一直以为声卡是 48 kHz**：iPlug2 的 App 先 `OnActivate(true)`，后来开流时才设采样率并调 `OnReset()`，而插件只在 `OnActivate` 里记采样率。44.1 kHz 时音高、速度差 8 %（A4 读成 Bb4 +47 cents），96 kHz 差一个八度；48 kHz 恰好对。现在 App 里 `OnReset` = `OnActivate(true)`。VST3 / AU 没有这个问题。
+- **独立 App 忘记 MIDI 设备**（只读代码）：启动时没插着的设备被写成 "off"。新补丁 `iplug2-app-keep-midi.patch`：选择留着；打开 Preferences 时重新列出设备，并重新打开选着的那个（程序开着时才插上的踏板：打开一次 Preferences 就好）。
+- **PERFORM 的槽在进出其他模式时丢掉**：以前进 TUNER 或 OFF 会加载浏览器的音色，回来总是槽 1，在调音器里踩踏板换的是浏览器的音色。现在 `RackEngine::Performing()`（PERFORM，或在它上面开着的 TUNER / OFF）：槽留着，Program Change、CC 47–54 照样选槽；从 BROWSER / PROFILER 回来是上次的槽。
+  CC 31 在 OFF 里不再把设备打开；用旋钮进的调音器，CC 31 = 0 也回到原来的模式（`KernAmp::CloseTuner`）。
+- **Latching 踏板**（Settings... > MIDI pedal switches > Latching）：CC 30 每条消息算一次 TAP（以前隔一次），CC 48 / 49 每条走一步、不滚动，CC 81 / 82 每条 = 按下 + 松开。Momentary 不变。
+- **旧音色和预设按设备的办法更新**（`UpdateKipr`，`Kipr.cpp`；规则从 `CPUV2/profiler.bin` 的 RigUpdate（`rigupdate.cpp`）反汇编读出）：设备加载旧版 OS 存的音色时先转换。版本 = 参数 0x4100（音色）/ 0x4C00（预设），现在是 16。转换：短的参数块补默认值；≤ v8 的 Ducking 曲线、EQ（97–99）的增益 × 2/3 和切频；几种失真的 Tone；
+  ≤ v15 的合唱（65、66、67、71）Stereo = 12288；最旧的延迟 / 混响单元换到新的位置（类型 145 / 177）；旧的效果键号。曲线（87 个浮点数）运行时从用户自己的 `profiler.bin` 读，不在仓库里。
+  在 `prepareRig` / `takePart` 里做，只改内存；STORE 写的是更新后的（版本 16）。会变的：所有者 396 个音色里 11 个（主要是合唱的 Stereo），出厂 363 个里 10 个，461 个效果预设里 33 个，35 个出厂槽里 8 个。更新第二次什么都不变。
+  Python 工具没有这一步：两边的流比较的是**没更新**的音色（`BuildRigStream(ParseKipr(raw))`）。
+- **STORE 丢掉旧音色的效果参数**：效果单元短（67 / 69 个值）或没有 DLY / REV 单元时，超出的值不写。现在补长 / 追加。Panorama（515）在最旧的三个槽里存在 514 的单元里，以前没读；缺的 DLY+REV Balance 补 8192，不是 0（C++ 和 Python 都改）。
+- **Morph 开着时**：宿主自动化、停用再激活把音色自己的 GAIN 等盖在 Morph 值上（`mMorphed`：那时先不发，Morph 放开后再发）；换掉哇音类型时重发的 Manual / Range 用了基础值；把参数设成它已有的基础值时，屏幕变了 DSP 没变。
+- **config.json**：每个实例把自己打开时读到的整份写回去，会冲掉另一个实例改的设置。现在 `KernAmp::StoreConfig` 只写自己改过的项。
+
+**检查**（Linux，真实 14.2.2 固件）：
+- `rack_e2e` 加了 6 条、改了 1 条（去掉 Morph 值再存 = 更新过的原文件）：336 通过，失败的只有和以前一样的 7 项（其中 steady state 在两部分里各算一次）。`profile_e2e` 通过。
+- 随机测试：改完后插件 + App 约 31000 步，没有不一致。发现时约每 1000–30000 步一处，靠它才看得到。
+- 759 个音色：不改值时 `WriteKipr` 逐字节还原，2277 个流 C++ = Python。App 在 44.1 / 48 / 96 kHz 都读 A4。UNDO / REDO 随机 450 轮、面板和 Rig Manager 的旧测试、整个插件（工程、旧工程、独立 App、三次随机操作）通过；ThreadSanitizer 只剩测试程序自己的两处（TSan 下预热要好几秒，运行在预热中途结束时“still running”会失败，换个时长就过）。
+- 更新前后的声音量了 4 个出厂槽：电平相同（那几个槽变的值本来就几乎听不到）。iPlug2 的 10 个补丁在固定版本的干净副本上按顺序都能打上。面板代码用 clang + libc++ `-fsyntax-only` 通过。
+- 看到、没改的：宿主速度只出现一个音频块（< 20 ms）又消失时，DSP 停在那个速度。
+
+**没验证**：没有在 Mac 上构建和点过（推送时跳过 CI，合并 PR 时会构建）；MIDI 设备的补丁只检查了能打上、没有编译；没有真机对照（旧音色的转换只对照了反汇编）；真实踏板、DAW。

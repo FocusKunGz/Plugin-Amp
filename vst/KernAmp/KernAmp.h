@@ -113,7 +113,7 @@ public:
   bool SetSegmentFolder(const std::string& dir);
   float ButtonLight(kernamp::RackButton b) const override { return mRack.ButtonLight(b); }
   int Mode() const override { return mRack.Mode(); }
-  void SetMode(int mode) override { mRack.SetMode(mode); FlushPanelWrites(); RedrawPanel(); }
+  void SetMode(int mode) override { if (mode == 1 && Mode() != 1) mModeBeforeTuner = Mode(); mRack.SetMode(mode); FlushPanelWrites(); RedrawPanel(); }
 
   // Project state: the parameters plus this instance's rig, so every instance in a project comes back with
   // its own rig (config.json only holds the rig the last instance loaded). Reads the older params-only
@@ -130,6 +130,9 @@ public:
   // stores the program number; OnIdle loads the rig through RackEngine::SelectRig on the UI thread.
   void ProcessMidiMsg(const IMidiMsg& msg) override;
   void OnActivate(bool active) override;
+#if defined(APP_API)
+  void OnReset() override { OnActivate(true); }   // the app sets the audio device's sample rate after it activated the plug-in
+#endif
   void OnIdle() override;
   bool OnHostProgramChange(int idx) override { mPendingProgram.store(idx, std::memory_order_relaxed); return true; }   // see KernAmp.cpp (VST3 "Program" parameter)
   bool OnMessage(int msgTag, int ctrlTag, int dataSize, const void* pData) override;
@@ -164,6 +167,8 @@ private:
   // audio thread reads.
   void ShowSettingsMenu(IControl* caller);
   void ApplySettingsFromConfig();         // mConfig.midiChannel / inputChannel -> the atomics
+  void StoreConfig();                     // mConfig -> config.json
+  void CloseTuner() { if (Mode() == 1) SetMode(mModeBeforeTuner > 1 ? mModeBeforeTuner : mRack.Performing() ? 3 : 2); }
   IPopupMenu mSettingsMenu;
   std::atomic<int> mMidiChan{0};          // 0 = omni, 1..16 = only that MIDI channel
   std::atomic<int> mInputSel{0};          // 0 = input 1 is the guitar (default), 1 = input 2
@@ -184,7 +189,7 @@ private:
 
   std::string mImportNote;                 // result of the last kaos.bin import (status line)
 
-  kernamp::Config mConfig;
+  kernamp::Config mConfig, mSavedConfig;   // mSavedConfig: as last read / written, see StoreConfig
   bool mConfigLoadedOnce = false;
 
   // Host SR <-> the fixed 44.1 kHz. A host at another rate goes through mHostRate (HostRate.h: polyphase windowed sinc,
@@ -212,6 +217,8 @@ private:
   // What the loaded rig itself has for each mirrored param (14-bit, -1 = not in the rig), recorded when
   // the params are seeded from the rig (UI thread) and read when an engine is primed (audio thread).
   std::atomic<int> mRigValue[kNumNrpnParams];
+  // The ones Morph plays at another value now (bits, set by OnIdle): the host's value is the rig's own and waits until Morph is back at 0
+  std::atomic<unsigned> mMorphed{0};
   void SyncChangedParams(KemperCore& core);   // encode + sendSysEx changed params (audio thread)
 
 

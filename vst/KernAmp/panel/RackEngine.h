@@ -280,6 +280,8 @@ class RackEngine {
   // reports on the LCD.
   void SetMode(int mode);
   int Mode() const { return m_mode.load(std::memory_order_relaxed); }
+  // PERFORM mode, or the tuner opened over it, or the device switched off in it: a slot stays loaded, and MIDI goes on choosing slots
+  bool Performing() const { return Mode() == 3 || (Mode() < 2 && IsPerfPath(m_pendingRig.empty() ? m_settings.rigPath : m_pendingRig)); }
   void InputClipped() { m_inClip.store(true, std::memory_order_relaxed); }   // audio thread: the input is over full scale
 
   // DSP status for an info page (any thread)
@@ -594,6 +596,7 @@ class RackEngine {
   // CC 48 / 49 value 1 in performance mode: one step, then (held) scrolling until the 0 (inferred timing)
   struct PerfScroll { bool on = false; int dir = 0; std::chrono::steady_clock::time_point next; } m_perfScroll;
   void perfPreselectStep(int dir);
+  void tapOnce();   // the TAP key, pressed and released
   // MIDI CC state (HandleMidiCC)
   std::string m_touchOrig;          // the soft knob being turned: its value text when the turn began (the popup's [..])
   std::atomic<bool> m_softTap{false};
@@ -670,6 +673,8 @@ class RackEngine {
   std::vector<uint8_t> m_dspMsg;                    // UI: the frame being assembled
   void pollDsp();
   void onDspValue(int id, int v);
+  std::chrono::steady_clock::time_point m_gainShown;   // UI: after a rig change, when the DSP's reports of the amp model's gain count
+  int m_gainLate = -1;                                 // the last report before that
   void onDspBlob(int bank, const std::vector<uint8_t>& data);
 
   struct Profiling {
@@ -828,7 +833,7 @@ class RackEngine {
   bool isProfilePart(Module m, const std::string& stringPath) const;
   bool takePart(Module m, Part& p) const { return takePart(m, m_panel, m_rig, p); }   // false: a profile in the old format, both halves in one
   bool takePart(Module m, const PanelModel& from, const KiprRig& rig, Part& p) const;
-  bool takePart(Module m, const std::vector<uint8_t>& rigFile, Part& p) const;
+  bool takePart(Module m, std::vector<uint8_t> rigFile, Part& p) const;
   bool putPart(Module m, const Part& p);
   std::vector<std::pair<int, int>> partValues(Module m, const Part& p) const;
   struct Clip { ClipKind kind = ClipKind::None; Part part; std::vector<uint8_t> rig; bool fresh = false; } m_clip;   // fresh: not pasted yet

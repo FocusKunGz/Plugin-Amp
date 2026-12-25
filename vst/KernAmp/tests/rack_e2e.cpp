@@ -434,14 +434,17 @@ int main(int argc, char** argv) {
   printf("== functional (rig %s)\n", e.Model().State().lcd.title.c_str());
   check(e.Firmware().loaded() && e.HaveRig(), "firmware data + rig loaded", e.Error());
   check(e.Firmware().armTablesLoaded(), "ARM value tables loaded", e.Firmware().armTablesNote());
+  R.dspReports = true;
   check(R.render(2), "engine warms (offline) and renders");
   check(e.GetStatus() == RackEngine::kReady, "status ready");
   if (e.Model().Value(1299) > 0) {   // a Liquid Profile: the DSP works out the amp's gain from the rig's Generic Gain and Gain Pot Reference as the device did when it was stored
     const int stored = e.Model().LoadedValue(1300);
-    R.render(0.5);
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));   // the knob waits for the DSP's last word (rigChanged)
+    e.Idle(0);
     check(std::abs(e.Model().Value(1300) - stored) < 200, "Liquid Profile: the DSP has the rig's Gain Pot Reference",
           "gain " + std::to_string(stored) + ", the DSP's " + std::to_string(e.Model().Value(1300)));
   }
+  R.dspReports = false;
   R.render(2);
   R.render(1);
   R.render(1);
@@ -700,6 +703,51 @@ int main(int argc, char** argv) {
         check(steps >= 3 && steps <= 5 && L.popupLabel == label, "CC 48 1 held 1.1 s in PERFORM: scrolls, the 0 stops it",
               std::to_string(steps) + " steps (" + label + "), then " + L.popupLabel);
         e.HandleMidiCC(47, from);   // back to the current performance (nothing loads without a slot)
+        e.SetLatchPedal(true);      // a latching pedal: one message per press, one step each, no scrolling (2026-12-25)
+        std::string got;
+        for (int v : {127, 0, 127}) {
+          e.HandleMidiCC(48, v);
+          for (int i = 0; i < 16; ++i) { std::this_thread::sleep_for(std::chrono::milliseconds(50)); e.Idle(0); }
+          got += std::to_string(((std::atoi(L.popupLabel.c_str() + 12) - 1 - from) % n + n) % n) + " ";
+        }
+        e.SetLatchPedal(false);
+        e.HandleMidiCC(47, from);
+        check(got == "1 2 3 ", "CC 48 from a latching pedal: one step per press", got);
+      }
+      {   // the tuner and OFF leave the slot loaded and MIDI goes on choosing slots; from BROWSER, PERFORM opens with the slot played last (until 2026-12-25 with slot 1)
+        e.SelectPerformance(0, 2);
+        e.Idle(0);
+        const std::string slot = e.Settings().rigPath;
+        std::string got;
+        for (int m : {1, 3, 0, 3, 2, 3}) {
+          e.SetMode(m);
+          e.Idle(0);
+          got += e.Settings().rigPath == slot ? '1' : '0';
+        }
+        e.SetMode(1);
+        e.HandleMidiCC(51, 127);
+        e.HandleMidiCC(51, 0);
+        e.Idle(0);
+        check(got == "111101" && e.Mode() == 1 && RackEngine::IsPerfPath(e.Settings().rigPath) && e.SlotIndex() == 1,
+              "PERFORM > tuner, OFF, BROWSER and back: the same slot; CC 51 in the tuner loads slot 2", got + " " + e.Settings().rigPath);
+        e.SetMode(3);
+      }
+      {   // slots of old rigs: a value their short (or missing) effect units have no place for is stored all the same
+        int rigs = 0, lost = 0;
+        for (size_t p = 0; p < e.Performances().size(); ++p)
+          for (const auto& sl : e.Performances().at(p).slots) {
+            KiprRig was, now;
+            std::string err;
+            std::vector<uint8_t> out;
+            if (sl.rig.empty() || !ParseKipr(sl.rig, was, err)) continue;
+            for (int base : {6400, 7680, 7808}) {
+              int v = -1;
+              const bool ok = WriteKipr(sl.rig, {{base + 109, 1234}}, {}, out, err) && ParseKipr(out, now, err) && now.value(base + 109, v) && v == 1234;
+              rigs += !was.params.count(base) || was.params[base].size() < 110;
+              lost += !ok;
+            }
+          }
+        check(rigs > 0 && lost == 0, "old rigs: every effect value can be stored", std::to_string(rigs) + " short or missing units, " + std::to_string(lost) + " lost");
       }
       e.SetMode(2);
       check(e.Idle(0) && e.Settings().rigPath == rigBefore && L.mode == 2, "BROWSER returns to the rig file", e.Settings().rigPath);
@@ -1494,6 +1542,24 @@ int main(int argc, char** argv) {
       e.Idle(100000);
       const double bpm = e.TempoBpm();
       check(std::fabs(bpm - 120.0) < 1.0, "CC 30 1/0 x4: one tap per press (the DSP's tap)", fmtd(bpm) + " bpm for presses 500 ms apart, before " + fmtd(tempoBefore));
+      {   // a latching pedal sends 127 and 0 on alternate presses: each is a tap (until 2026-12-25 every other one)
+        R.render(3);
+        e.Idle(100000);
+        e.SetLatchPedal(true);
+        for (int v : {127, 0, 127, 0, 127}) {
+          e.HandleMidiCC(30, v);
+          e.Flush(nullptr);
+          R.renderFrames(11025);
+          e.Idle(100000);
+          R.renderFrames(15435);
+        }
+        e.SetLatchPedal(false);
+        R.render(1);
+        e.Idle(100000);
+        check(std::fabs(e.TempoBpm() - 100.0) < 1.0, "CC 30 from a latching pedal: every message is a tap", fmtd(e.TempoBpm()) + " bpm for messages 600 ms apart");
+        R.render(3);
+        e.Idle(100000);
+      }
       // held: the DSP's beat scanner (Global/BeatDetectionActive reported back), off again at the release
       e.HandleMidiCC(30, 1);
       e.Flush(nullptr);
@@ -1889,6 +1955,28 @@ int main(int argc, char** argv) {
 
   rewarmChecks(s, R.input);   // the rig given on the command line, in engines of its own
 
+  // a rig stored by an older OS is updated when it is loaded, as on the device: the chorus' Stereo, up to version 15
+  {
+    std::ifstream in(argv[3], std::ios::binary);
+    const std::vector<uint8_t> raw((std::istreambuf_iterator<char>(in)), {});
+    FirmwareUi fw;
+    std::string err, got;
+    fw.load(argv[2], err);
+    const int nType = fw.nrpnFor("Effects/StompEffects/Stomp 2/Type"), nStereo = fw.nrpnFor("Effects/StompEffects/Stomp 2/StereoSpread");
+    for (int version : {13, 16}) {
+      std::vector<uint8_t> bytes;
+      KiprRig r;
+      int stereo = -1, now = -1;
+      if (!WriteKipr(raw, {{0x4100, version}, {nType, 65}, {nStereo, 5000}}, {}, bytes, err)) got += err;
+      UpdateKipr(bytes, fw);
+      const std::vector<uint8_t> once = bytes;
+      UpdateKipr(bytes, fw);
+      if (ParseKipr(bytes, r, err)) { r.value(nStereo, stereo); r.value(0x4100, now); }
+      got += std::to_string(stereo) + "/" + std::to_string(now) + (bytes == once ? " " : " changes again ");
+    }
+    check(got == "12288/16 5000/16 ", "a rig of OS version 13 is updated once, one of version 16 stays as it is", got);
+  }
+
   // Rig Manager "Import Folder...": every rig below a folder is copied into the rig folder; one already there
   // (same name, same bytes) is skipped, a file that is not a rig is not copied, the source is left alone
   {
@@ -1995,7 +2083,9 @@ int main(int argc, char** argv) {
     q.StoreRig(false);
     load(b);
     load(a);
-    check(pm.MorphTargets() == own && bytesOf(a) == bytesOf(b), "taken away and stored: the file is the original again");
+    auto original = bytesOf(b);
+    UpdateKipr(original, q.Firmware());
+    check(pm.MorphTargets() == own && bytesOf(a) == original, "taken away and stored: the file is the original again, updated to this OS");
     const int nMix = fw.nrpnFor("Effects/StompEffects/Stomp 1/Mix"), nType = fw.nrpnFor("Effects/StompEffects/Stomp 1/Type");
     q.EditMorphTarget(nMix, pm.Value(nMix) > 8192 ? -0.2 : 0.2);
     const Map mix = pm.MorphTargets();
@@ -2964,6 +3054,23 @@ int main(int argc, char** argv) {
         bool same = true;
         for (int k = 0; k < 5; ++k) same &= e.Model().Value(1412 + k) == e.Model().Value(1417 + k);
         check(shows && turned && e.Model().Value(nGain) == gain && same, "a Liquid Profile: GAIN is the model's own, Restore EQ brings the profiled setting back");
+        load(rigA);
+        // while a rig loads the DSP first reports a gain worked out from half of the old rig: GAIN must not follow it
+        R.dspReports = true;
+        int loads = 0;
+        std::string jumps;
+        for (int i = 0; i < 6; ++i) {
+          load(i % 2 ? rigA : rigB);
+          const bool mine = e.Model().Liquid();
+          loads += mine;
+          for (int k = 0; k < 40; ++k) {
+            R.renderFrames(512);
+            e.Idle(100000);
+            if (mine && std::abs(e.Model().Value(1300) - e.Model().LoadedValue(1300)) > 600) { jumps += " " + std::to_string(e.Model().LoadedValue(1300)) + "->" + std::to_string(e.Model().Value(1300)); break; }
+          }
+        }
+        R.dspReports = false;
+        check(loads > 0 && jumps.empty(), "a Liquid Profile: GAIN does not jump while the rig loads", std::to_string(loads) + " loads" + jumps);
         load(rigA);
       }
       {   // PROFILER, listening to the profile: ON/OFF mutes the reference amp, any other key brings it back (manual p. 381)
