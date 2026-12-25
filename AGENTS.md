@@ -1822,4 +1822,5 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   Mute Signal 关着时有声音（−22 dBFS），这个开关会记在工程 / `session.txt` 里。所以 OFF 时听到的不是这个插件的输出：可能是声卡的 Direct Monitor，或另一个开着的实例。已告诉所有者怎么分辨。
 - **TAP 和演出**（所有者问 “tap tempo มันไม่จำตาม performance หรอ”；没有改，和设备一样，试过三种）：默认速度属于每个槽的音色，用 MIDI 换槽再回来就是存着的那份；Perform. Tempo 打开后五个槽都用拍出来的速度，但 Tempo Enable 仍归音色（手册 p. 84），关着的按 120 bpm 放，而屏幕显示的是演出的速度；
   **Lock Tempo**（RIG 第 2 页）连 Tempo Enable 一起锁，拍一次所有槽和演出都跟。所有者的 405 个音色里 370 个的 Tempo 是关的，所以推荐的是 Lock Tempo。手册（Claude Doc）的“Tempo เดียวทั้งชุด”补上了这两点。
-- **没验证**：没有在 Mac 上构建过（GitHub 因为账单问题没有启动 PR #17 合并后的构建，run 51744598719）；DAW、真实踏板。
+- PR #17 合并后的构建（run 51744598719，`cea2526`）第一次因为账单问题没有启动，所有者处理后重跑通过：上一节的三处在 Mac 上构建过了。
+- **没验证**：这一节的改动没有在 Mac 上构建过（推送时跳过了 CI，合并 PR 时会构建）；DAW、真实踏板。
