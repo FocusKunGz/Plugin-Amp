@@ -1865,6 +1865,6 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   看到、没改的：第一次启动用 44.1 kHz，只支持 48 kHz 的设备打不开（状态栏提示 "waiting for audio"，要在 Preferences 里选采样率）。
 - **检查**：
   - 补丁里的函数接假的 RtMidi 编译运行，13 种情况（启动时在 / 不在、后插、拔插、换位置、别的设备来去、off、虚拟端口、打不开）都对；11 个补丁在固定版本上按顺序都能打上。
-  - 新的 `tests/uitest/midi_test.py`（macOS 构建每次跑，只是信息）：真的 App + 一个虚拟的 CoreMIDI 踏板。后插上的 1.6 s 听到，拔了再插 2.8 s（run 51845855237 旁边只跑这个测试的临时 workflow，用 run 51844319065 构建的 App；已删）。它的第三项（重开 App）没过，找到了下一条。
+  - 新的 `tests/uitest/midi_test.py`（macOS 构建每次跑，只是信息）：真的 App + 一个虚拟的 CoreMIDI 踏板。后插上的 1.6 s 听到，拔了再插 2.8 s（run 51845855237 旁边只跑这个测试的临时 workflow，用 run 51844319065 构建的 App；已删）。它的第三项（重开 App）没过，因此找到了上面同名设备那个错；修好后全部通过（run 51846062518，`7d7083e`；引擎单元测试、`exchange_test`、auval 也都通过）。
   - `rack_e2e` 336 通过，失败的只有和以前一样的 7 项；随机测试插件 + App 约 18000 步没有不一致。
 - **没验证**：真机对照听感、真实踏板。
