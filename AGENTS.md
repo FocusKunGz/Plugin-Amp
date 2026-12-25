@@ -1861,8 +1861,10 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   - 做法（工具不入库）：`uc_hook` 换掉打印、补默认值和输出三个函数，其余是固件的机器码；1255 个 2 s。以后要核对 ARM 程序里别的计算，可以用同样的办法。
 - **独立 App：后来才插上、或拔了再插的 MIDI 设备自动打开**（以前要开一次 Preferences）：`iplug2-app-keep-midi.patch` 的 `IPlugAPPHost::ReconnectMIDI`，`KernAmp::OnIdle` 调用，约每秒看一次设备数量，变了才找选着的那个；打不开时不会崩溃，等下一次变化。只看数量：同一秒里拔一个、插另一个看不到。
   音频接口没有这样做（仍要重启或在 Preferences 里选）。
+- **独立 App：第二次启动没有声音，如果输入和输出是两个同名的设备**（耳机、蓝牙耳机常见；CI 的 Mac 上就是这样）：`settings.ini` 只存名字，按名字找时两边都拿到第一个，打开失败，也没有提示。新补丁 `iplug2-app-twin-devices.patch`：要有那个方向的通道才算。
+  看到、没改的：第一次启动用 44.1 kHz，只支持 48 kHz 的设备打不开（状态栏提示 "waiting for audio"，要在 Preferences 里选采样率）。
 - **检查**：
-  - 补丁里的函数接假的 RtMidi 编译运行，13 种情况（启动时在 / 不在、后插、拔插、换位置、别的设备来去、off、虚拟端口、打不开）都对；10 个补丁在固定版本上按顺序都能打上。
-  - 新的 `tests/uitest/midi_test.py`（macOS 构建每次跑，只是信息）：真的 App + 一个虚拟的 CoreMIDI 踏板。（结果：构建还没跑完。）
+  - 补丁里的函数接假的 RtMidi 编译运行，13 种情况（启动时在 / 不在、后插、拔插、换位置、别的设备来去、off、虚拟端口、打不开）都对；11 个补丁在固定版本上按顺序都能打上。
+  - 新的 `tests/uitest/midi_test.py`（macOS 构建每次跑，只是信息）：真的 App + 一个虚拟的 CoreMIDI 踏板。后插上的 1.6 s 听到，拔了再插 2.8 s（run 51845855237 旁边只跑这个测试的临时 workflow，用 run 51844319065 构建的 App；已删）。它的第三项（重开 App）没过，找到了下一条。
   - `rack_e2e` 336 通过，失败的只有和以前一样的 7 项；随机测试插件 + App 约 18000 步没有不一致。
 - **没验证**：真机对照听感、真实踏板。
