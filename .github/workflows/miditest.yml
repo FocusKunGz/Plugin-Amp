@@ -1,0 +1,19 @@
+name: MIDI test only (temporary)
+on:
+  push:
+    branches: ['claude/**']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  midi:
+    runs-on: macos-26
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/17872360235/zip > a.zip
+          mkdir a && ditto -x -k a.zip a && (cd a && for z in *.zip; do [ -e "$z" ] && ditto -x -k "$z" .; done; true)
+          python3 vst/KernAmp/tests/uitest/midi_test.py "$(find a -name KernAmp.app | head -1)"

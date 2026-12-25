@@ -4,7 +4,7 @@
   midi_test.py <KernAmp.app>
 
 No firmware or hardware needed: the pedal is a CoreMIDI source of a small Swift program, whose CC 31 opens and closes the tuner.
-MIDI goes through the audio callback, so the machine needs an audio device (else: skipped).
+MIDI goes through the audio callback, so the machine needs an audio device that runs at 48 kHz.
 """
 import os, re, shutil, subprocess, sys, tempfile, time
 
@@ -25,7 +25,7 @@ while let line = readLine(), let value = UInt8(line) {
 tmp = tempfile.mkdtemp(prefix="midi_test_")
 config = tmp + "/home/Library/Application Support/KernAmp"
 os.makedirs(config)
-for path, text in ((config + "/settings.ini", "[midi]\nindev=Test Pedal\n"), (tmp + "/script.txt", "dump state\nwait 200\n" * 900),
+for path, text in ((config + "/settings.ini", "[audio]\nsr=48000\n[midi]\nindev=Test Pedal\n"), (tmp + "/script.txt", "dump state\nwait 200\n" * 900),
                    (tmp + "/pedal.swift", PEDAL)):
     with open(path, "w") as f:
         f.write(text)
@@ -85,9 +85,7 @@ def unplug():
 
 try:
     app = start()
-    if not until(lambda: state("audio.frames"), 30):
-        print("SKIP: no audio here, frames:", state("audio.frames"), "exit code:", app.poll())
-        sys.exit(0)
+    check(until(lambda: state("mode") == 2, 30), "the app runs")
     time.sleep(2)
     pedal = plug()
     check(heard(), "a pedal plugged in after the start")
@@ -99,7 +97,7 @@ try:
     app.wait()
     os.remove(tmp + "/state.txt")
     app = start()
-    until(lambda: state("audio.frames"), 30)
+    until(lambda: state("mode") == 2, 30)
     check(heard(), "there at the start")
     ini = open(config + "/settings.ini").read()
     check("indev=Test Pedal\n" in ini, "still the chosen one in settings.ini")

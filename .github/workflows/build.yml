@@ -149,18 +149,10 @@ jobs:
         continue-on-error: true
         run: python3 vst/KernAmp/tests/uitest/exchange_test.py "$APP_BUNDLE"
 
-      # A pedal plugged in after the start of the app, with a virtual MIDI device. Informational too: it needs an audio device, for
-      # which a runner without one gets a virtual one.
+      # A pedal plugged in after the start of the app, with a virtual MIDI device. Informational too: it needs an audio device.
       - name: MIDI device plugged in later
         continue-on-error: true
-        run: |
-          audio="$(system_profiler SPAudioDataType)"
-          echo "$audio"
-          if ! grep -q "Output Channels" <<< "$audio"; then
-            brew install --cask blackhole-2ch && sudo killall coreaudiod || true
-            sleep 3
-          fi
-          python3 vst/KernAmp/tests/uitest/midi_test.py "$APP_BUNDLE"
+        run: python3 vst/KernAmp/tests/uitest/midi_test.py "$APP_BUNDLE"
 
       # Apple's own validator, the one Logic Pro runs on every new Audio Unit. Informational: a failure is a warning, not
       # a red build, because auval on a hosted runner (no audio hardware, no user session) can fail for reasons that
