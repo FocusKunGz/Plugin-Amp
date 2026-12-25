@@ -14,9 +14,9 @@ KernAmp is an independent project. It is not affiliated with or endorsed by Kemp
 You need your own firmware
 --------------------------
 
-This package contains no Kemper firmware, DSP program, rigs or audio, and KernAmp downloads none. You need the
-update file (kaos.bin) of Profiler OS 14.2.1 or 14.2.2, from an official Profiler OS update package. Other OS
-versions are not expected to work.
+This package contains no Kemper firmware, DSP program, rigs or audio, and KernAmp downloads none by itself. You
+need the update file (kaos.bin) of Profiler OS 14.2.1 or 14.2.2, from an official Profiler OS update package.
+Other OS versions are not expected to work.
 
 The first time you open KernAmp, click "Import kaos.bin..." and choose that file. KernAmp unpacks it into its
 settings folder, takes the DSP program and the panel resources from it and exports the factory rigs. After a
@@ -72,6 +72,24 @@ Good to know
   DSP Info page shows the live load.
 - The firmware adds 4.4 ms of latency (2.9 ms with Live mode on). At sample rates other than 44.1 kHz the
   resampler adds about 2.3 ms. This latency is not reported to the host.
+- Rig Manager > Rig Exchange shows Kemper's Rig Exchange page inside KernAmp (macOS 11.3 or newer; on Windows
+  it opens your browser). Sign in there with your own Kemper account; a rig you download goes into your rig
+  folder and plays. The standalone app and each DAW keep a sign-in of their own.
+- Rig Manager: to put a rig into a performance, drag it from the list onto one of the five slots at the right,
+  or right-click it and choose Store in Performance. The button of that name at the bottom stores the rig that
+  is playing, with the changes you made to it.
+- The front panel works like the device's: click a module's key to switch it on or off, hold it for half a
+  second to open its page. BROWSE and TYPE open lists: rigs, or the effects with the presets that came with the
+  firmware. LOCK, then a module's key, keeps that module the same in every rig; INPUT is locked from the start
+  in BROWSER mode. With KernAmp in a project, the locks, the settings and changes you have not stored are saved
+  with it. UNDO goes back over every change made to the rig since it was loaded.
+- Rig Manager: right-click a block of the signal chain for other effects and their presets (amplifiers, cabinets
+  and the output have presets too).
+- The guitar goes into input 1. Input 2 is the device's Return and Alternative Input; it is only heard where the
+  rig or the INPUT and OUTPUT pages use it. Settings... > Plug-in output chooses which of the device's outputs
+  you hear (Main Out unless you change it).
+- The keys I-IIII in the bottom bar (MIDI CC 75-78) switch what the rig has assigned to them, or modules A-D if
+  it has nothing. Right-click a key to choose something else, then STORE the rig to keep it.
 - KernAmp is a working prototype. It has not been compared systematically with a real Profiler. Classic
   Profiling and the Rig Manager link are experimental. Creating profiles with Profiling 2.0 is not supported,
   but rigs made with it play.

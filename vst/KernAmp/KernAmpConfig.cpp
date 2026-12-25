@@ -178,6 +178,10 @@ bool LoadConfig(Config& cfg)
     if (found && (v == "1" || v == "2")) cfg.inputChannel = v;
     v = FindStringField(json, "latchPedal", found);
     if (found && (v == "0" || v == "1")) cfg.latchPedal = v;
+    v = FindStringField(json, "owner", found);
+    if (found) cfg.owner = v;
+    v = FindStringField(json, "deviceName", found);
+    if (found) cfg.deviceName = v;
     return true;
 }
 
@@ -200,7 +204,9 @@ bool SaveConfig(const Config& cfg)
       << "  \"pedalLinks\": \"" << JsonEscape(cfg.pedalLinks) << "\",\n"
       << "  \"midiChannel\": \"" << JsonEscape(cfg.midiChannel) << "\",\n"
       << "  \"inputChannel\": \"" << JsonEscape(cfg.inputChannel) << "\",\n"
-      << "  \"latchPedal\": \"" << JsonEscape(cfg.latchPedal) << "\"\n"
+      << "  \"latchPedal\": \"" << JsonEscape(cfg.latchPedal) << "\",\n"
+      << "  \"owner\": \"" << JsonEscape(cfg.owner) << "\",\n"
+      << "  \"deviceName\": \"" << JsonEscape(cfg.deviceName) << "\"\n"
       << "}\n";
     return f.good();
 }

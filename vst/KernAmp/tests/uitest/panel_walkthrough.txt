@@ -25,9 +25,10 @@ snap 06_bass_max
 drag 523 355 100
 click 692 63
 wait 600
-# reverb page, switch the module off and on
-click 966 74
+# reverb page (the key held down), switch the module off and on
+down 966 74
 wait 600
+up 966 74
 dump 07_reverb
 snap 07_reverb
 click 1003 218
@@ -57,8 +58,9 @@ dump 14_master_max
 snap 14_master_max
 drag 1050 140 140
 # amplifier page and paging
-click 642 74
+down 642 74
 wait 600
+up 642 74
 dump 15_amp_p1
 snap 15_amp_p1
 click 957 267

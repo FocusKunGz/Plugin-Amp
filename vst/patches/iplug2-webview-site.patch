@@ -1,0 +1,98 @@
+diff --git a/IPlug/Extras/WebView/IPlugWKWebView.mm b/IPlug/Extras/WebView/IPlugWKWebView.mm
+index a6ca1448f..317bca5c7 100644
+--- a/IPlug/Extras/WebView/IPlugWKWebView.mm
++++ b/IPlug/Extras/WebView/IPlugWKWebView.mm
+@@ -130,6 +130,11 @@
+         NSString *characters = [event charactersIgnoringModifiers];
+         if ([characters length] == 1) {
+             unichar character = [characters characterAtIndex:0];
++            // KernAmp: copy / paste / cut / select all act on the page while it has the focus (the standalone app has no Edit menu)
++            const SEL edit = character == 'c' ? @selector(copy:) : character == 'v' ? @selector(paste:) :
++                             character == 'x' ? @selector(cut:) : character == 'a' ? @selector(selectAll:) : nil;
++            if (edit && [[self window] firstResponder] == self && [NSApp sendAction:edit to:self from:self])
++                return YES;
+             if (character == 'q' || character == 'w' || character == 'h' || 
+                 character == 's' || character == 'a' || character == 'z' || 
+                 character == 'x' || character == 'c' || character == 'v' ||
+diff --git a/IPlug/Extras/WebView/IPlugWKWebViewDelegate.mm b/IPlug/Extras/WebView/IPlugWKWebViewDelegate.mm
+index 8e4acfe98..dca4dce8d 100644
+--- a/IPlug/Extras/WebView/IPlugWKWebViewDelegate.mm
++++ b/IPlug/Extras/WebView/IPlugWKWebViewDelegate.mm
+@@ -28,6 +28,7 @@
+ */
+ 
+ #import "IPlugWKWebViewDelegate.h"
++#import <objc/runtime.h>
+ 
+ #include "IPlugWebView.h"
+ 
+@@ -86,7 +87,10 @@ NS_ASSUME_NONNULL_BEGIN
+   
+   if (@available(macOS 11.3, iOS 14.5, *))
+   {
+-    bool allowMimeType = mIWebView->OnCanDownloadMIMEType([navigationResponse.response.MIMEType UTF8String]);
++    // KernAmp: as in a browser, a file is what the web view cannot show and what the site sends as an attachment (of any type)
++    NSHTTPURLResponse* http = (NSHTTPURLResponse*) navigationResponse.response;
++    const bool attachment = [http isKindOfClass:[NSHTTPURLResponse class]] && [[http valueForHTTPHeaderField:@"Content-Disposition"] hasPrefix:@"attachment"];
++    bool allowMimeType = attachment || !navigationResponse.canShowMIMEType || mIWebView->OnCanDownloadMIMEType([navigationResponse.response.MIMEType UTF8String]);
+ 
+     if (allowMimeType)
+     {
+@@ -112,8 +116,10 @@ NS_ASSUME_NONNULL_BEGIN
+ {
+   WDL_String localPath;
+   mIWebView->OnGetLocalDownloadPathForFile([filename UTF8String], localPath);
+-  downloadDestinationURL = [NSURL fileURLWithPath:[NSString stringWithUTF8String:localPath.Get()]];
+-  completionHandler(downloadDestinationURL);
++  // KernAmp: kept with the download, not in one variable for all: with two at a time (a double-click) the second to finish had no path
++  NSURL* url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:localPath.Get()]];
++  objc_setAssociatedObject(download, @selector(downloadDidFinish:), url, OBJC_ASSOCIATION_RETAIN);
++  completionHandler(url);
+ }
+ 
+ - (void)download:(WKDownload*)download didReceiveData:(int64_t)length API_AVAILABLE(macos(11.3), ios(14.5))
+@@ -123,14 +129,14 @@ NS_ASSUME_NONNULL_BEGIN
+ 
+ - (void)download:(WKDownload*)download didFailWithError:(NSError*)error API_AVAILABLE(macos(11.3), ios(14.5))
+ {
+-  mIWebView->OnFailedToDownloadFile([[downloadDestinationURL absoluteString] UTF8String]);
+-  downloadDestinationURL = nil;
++  NSURL* url = objc_getAssociatedObject(download, @selector(downloadDidFinish:));
++  mIWebView->OnFailedToDownloadFile([[url absoluteString] UTF8String]);
+ }
+ 
+ - (void)downloadDidFinish:(WKDownload*)download API_AVAILABLE(macos(11.3), ios(14.5))
+ {
+-  mIWebView->OnDownloadedFile([[downloadDestinationURL path] UTF8String]);
+-  downloadDestinationURL = nil;
++  NSURL* url = objc_getAssociatedObject(download, @selector(downloadDidFinish:));
++  mIWebView->OnDownloadedFile([[url path] UTF8String]);
+ }
+ 
+ NS_ASSUME_NONNULL_END
+diff --git a/IPlug/Extras/WebView/IPlugWebView_mac.mm b/IPlug/Extras/WebView/IPlugWebView_mac.mm
+index 0d5b1541e..c7cca9602 100644
+--- a/IPlug/Extras/WebView/IPlugWebView_mac.mm
++++ b/IPlug/Extras/WebView/IPlugWebView_mac.mm
+@@ -198,18 +198,9 @@ void* IWebViewImpl::OpenWebView(void* pParent, float x, float y, float w, float
+                              injectionTime:WKUserScriptInjectionTimeAtDocumentEnd
+                              forMainFrameOnly:YES]];
+   
+-  // this script receives global key down events and forwards them to the C++ side
+-  [controller addUserScript:[[WKUserScript alloc] initWithSource:
+-                             @"document.addEventListener('keydown', function(e) { if(document.activeElement.type != \"text\" && e.keyCode !== 32) { IPlugSendMsg({'msg': 'SKPFUI', 'keyCode': e.keyCode, 'utf8': e.key, 'S': e.shiftKey, 'C': e.ctrlKey, 'A': e.altKey, 'isUp': false}); e.preventDefault(); }});"
+-                             injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+-                             forMainFrameOnly:YES]];
+-  
+-  // this script receives global key up events and forwards them to the C++ side
+-  [controller addUserScript:[[WKUserScript alloc] initWithSource:
+-                             @"document.addEventListener('keyup', function(e) { if(document.activeElement.type != \"text\" && e.keyCode !== 32) { IPlugSendMsg({'msg': 'SKPFUI', 'keyCode': e.keyCode, 'utf8': e.key, 'S': e.shiftKey, 'C': e.ctrlKey, 'A': e.altKey, 'isUp': true}); e.preventDefault(); }});"
+-                             injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+-                             forMainFrameOnly:YES]];
+-  
++  // KernAmp: no key forwarding to the C++ side. Those scripts cancelled every key outside <input type="text">, so an e-mail,
++  // password or search field of a web site took no typing.
++
+   IPLUG_WKWEBVIEW* wkWebView = [[IPLUG_WKWEBVIEW alloc] initWithFrame: CGRectMake(x, y, w, h) configuration:webConfig];
+   
+   const auto isTransparent = !mIWebView->IsOpaque();

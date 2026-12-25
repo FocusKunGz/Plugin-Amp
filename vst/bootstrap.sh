@@ -52,12 +52,20 @@ echo "== iPlug2 patches (vst/patches/iplug2-*.patch) =="
 #   iplug2-app-select-channels.patch (2026-12-17): Preferences stored the chosen input / output channel pair (in1 / out1) but InitAudio always
 #   opened the stream at firstChannel 0, so an interface with more than 2 inputs / outputs could only use 1-2. Now the stream starts at the chosen
 #   channel. Also saves settings.ini as soon as the stream is running, not only when Preferences is closed with OK.
+#   iplug2-midi-out.patch (2026-12-24): the standalone app and the Audio Unit sent every MIDI message with three bytes; a Program
+#   Change has two, and the third was read as another Program Change (running status), to program 1. And in a VST3 host that takes
+#   no MIDI from the plug-in, the messages were kept forever.
 #   iplug2-nanovg-mtl-mipmap-nowait.patch (2026-11-20): NanoVG's Metal backend waited for the GPU after generating the
 #   mipmaps of every new texture (~2.3 ms on the UI thread); the panel re-creates its LCD texture on most frames while a
 #   long rig name scrolls. One command queue runs its buffers in order, so later draws see the mipmaps anyway.
 #   iplug2-vst3-program-change.patch (2026-12-13): iPlug2's VST3 wrapper has no Program Change in its IMidiMapping, so
 #   REAPER (which delivers PCs to a VST3 only that way) never reached ProcessMidiMsg. Adds a "Program Change" parameter
 #   (controller 130, program / 127), maps every MIDI channel to it, and reads kLegacyMIDICCOutEvent as MIDI too.
+#   iplug2-webview-site.patch (2026-12-22): iPlug2's macOS web view is made for a plug-in's own HTML UI; for a web site (Rig Exchange)
+#   it cancelled every key outside <input type=text> (no typing into a password field), gave Cmd+C / V / X / A to the host's menu
+#   (the standalone app has no Edit menu), took a download only by its MIME type, and lost the path of one of two downloads at a
+#   time. Now keys stay in the page, those four edit it, a file is, as in a browser, what the view cannot show or the site sends
+#   as an attachment, and every download keeps its own path.
 for p in "$HERE"/patches/iplug2-*.patch; do
   [ -e "$p" ] || continue
   if git -C "$IPLUG2_DIR" apply --reverse --check "$p" 2>/dev/null; then

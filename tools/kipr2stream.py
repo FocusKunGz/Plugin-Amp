@@ -89,21 +89,12 @@ def _apply_amp_copy_rules(vals, target_size):
       [21] BrightCabIntensity        = 16383  (max)
       [22] AmpPostProfileFreqOrig    = 0
       [23] AmpPostProfileQFactOrig   = 0
+    Only for those the file does not have (it stores 17, 22 or 24 values): until
+    2026-12-24 they also replaced the ones it has, so a Liquid Profile played
+    without its Gain Pot Reference and BrightCap Intensity.
     """
-    if len(vals) >= target_size:
-        return vals[:target_size]
-    out = list(vals)
-    while len(out) < target_size:
-        out.append(0)
-    # Apply copy rules
-    out[17] = vals[0] if len(vals) > 0 else 1     # AmpModelOriginal = Type
-    out[18] = 0                                     # AmpModelGainOriginal
-    out[19] = 0                                     # AmpModelGainReference
-    out[20] = vals[4] if len(vals) > 4 else 8192   # AmpModelGain = Gain
-    out[21] = 16383                                 # BrightCabIntensity
-    out[22] = 0                                     # AmpPostProfileFreqOriginal
-    out[23] = 0                                     # AmpPostProfileQFactOriginal
-    return out
+    rules = {17: vals[0] if len(vals) > 0 else 1, 20: vals[4] if len(vals) > 4 else 8192, 21: 16383}
+    return (vals + [rules.get(i, 0) for i in range(len(vals), target_size)])[:target_size]
 
 
 # Per-parameter default values, keyed by parameter NAME from ProfMIDI.xml.
@@ -180,8 +171,22 @@ def parse_kipr_events(path):
     return params, blobs
 
 
-def build_rig_payload(params, blobs, unit_sizes, unit_params):
-    """Build the 27-message rig payload matching the captured format.
+# The MK 2's fixed effects (kFixedFx in Kipr.h; keep the two in sync): first parameter of each unit -> the unit of a rig file
+# that has none. Arm, Mute (1 = it sounds), settings.
+FIXED_FX = {
+    640: [0, 0, 64],                    # Transpose: on if the rig has a pitch (516)
+    645: [0, 0, 0, 8192],               # Noise Gate
+    650: [0, 0, 0],                     # Compressor
+    655: [0, 0, 8192],                  # Pure Booster
+    660: [0, 0, 3],                     # Wah Wah
+    665: [0, 0, 8192, 8192, 16383],     # Vintage Chorus
+    675: [0, 0, 8192, 0, 16383],        # Air Chorus
+    680: [0, 0, 8192, 0, 12288],        # Double Tracker
+}
+
+
+def build_rig_payload(params, blobs, unit_sizes, unit_params, fixed_fx=False):
+    """Build the 27-message rig payload matching the captured format (fixed_fx, for the MK 2: 35).
 
     Order (from captured streams, matches ProfMIDI.xml <group id="rig">):
       1. multi  583 (patch_parallelpath)
@@ -199,7 +204,9 @@ def build_rig_payload(params, blobs, unit_sizes, unit_params):
       17. multi 1408 (tonestack) -- padded to 14
       18. multi 1536 (cabinet) -- padded to 15
       19-26. multi 6400..7808 (stomp1-8)
-      27. single 512=7680 (closing marker)
+      (MK 2: multi 640..680, the fixed effects)
+      27. single 512=val again. Until 2026-12-23 always 7680, as in the captured streams (rigs at 120 bpm), so that
+          every rig played at 120
     """
     msgs = []
 
@@ -253,8 +260,17 @@ def build_rig_payload(params, blobs, unit_sizes, unit_params):
             if len(vals) > 10: vals[10] = (vals[10] * 10000 + 8191) // 16383   # Pedal Range: see WahRangeToDsp
         msgs.append(kwire.enc_multi(nrpn, vals))
 
-    # 27. closing single 512=7680
-    msgs.append(kwire.enc_single(512, 7680))
+    if fixed_fx:
+        for nrpn, unit in FIXED_FX.items():
+            vals = list(params.get(nrpn, unit))
+            if nrpn == 640 and nrpn not in params and params.get(515, [8192, 64])[1:2] not in ([], [64]):
+                vals[1] = 1
+            if len(vals) > 1 and vals[1]:   # what sounds is armed
+                vals[0] = 1
+            msgs.append(kwire.enc_multi(nrpn, vals))
+
+    # 27. closing single 512
+    msgs.append(kwire.enc_single(512, params.get(512, [7680])[0]))
 
     return msgs
 
@@ -262,10 +278,10 @@ def build_rig_payload(params, blobs, unit_sizes, unit_params):
 # 4) Post-rig-settings: globals sent between load 2 and load 3
 # ---------------------------------------------------------------------------
 
-# These are CONSTANT across rigs (verified: init vs JMP are byte-identical).
+# These are CONSTANT across rigs (verified: init vs JMP are byte-identical), except the tempo.
 # Extracted from the init capture, msgs 63-89.
 
-def _build_post_rig_settings(slim=False):
+def _build_post_rig_settings(slim=False, tempo=7680):
     """Build the messages between rig load 2 and rig load 3.
 
     slim=True omits hardware/UI globals (LEDs, LCD, DAC levels, looper, tuner,
@@ -275,8 +291,8 @@ def _build_post_rig_settings(slim=False):
     msgs = []
     # [63] single 16000=2 (bulk-edit mode 2)
     msgs.append(kwire.enc_single(16000, 2))
-    # [64] single 512=7680
-    msgs.append(kwire.enc_single(512, 7680))
+    # [64] single 512
+    msgs.append(kwire.enc_single(512, tempo))
     # [65] single 16000=0
     msgs.append(kwire.enc_single(16000, 0))
 
@@ -340,7 +356,7 @@ def build_stream(kipr_path, profmidi_xml, slim=False, model='MK1'):
     slim=True produces a smaller stream with only DSP-essential globals
     (no LED/LCD/DAC/looper/tuner) and Main Volume at 90%.
 
-    Stream structure (130 messages in full mode, matching the captured 14.2.1 format):
+    Stream structure (130 messages in full mode, matching the captured 14.2.1 format; MK2: 8 more in each rig payload):
       [0]       single 16135=2 (MK1) / 4 (MK2): Global/DSPHardwareModel
       [1]       single 16003=1          (load-start)
       [2]       single 16097=129        (generation)
@@ -352,7 +368,7 @@ def build_stream(kipr_path, profmidi_xml, slim=False, model='MK1'):
       [34]      single 16000=1
       [35..61]  rig payload             (same 27 messages)
       [62]      single 16000=0
-      [63..65]  single 16000=2, 512=7680, 16000=0
+      [63..65]  single 16000=2, 512=the rig's tempo, 16000=0
       [66..89]  post-rig-settings       (24 global units)
       [90]      single 16097=131
       [91]      single 16000=1
@@ -365,8 +381,8 @@ def build_stream(kipr_path, profmidi_xml, slim=False, model='MK1'):
     unit_sizes = load_unit_sizes(profmidi_xml)
     unit_params_map = load_unit_params(profmidi_xml)
     params, blobs = parse_kipr_events(kipr_path)
-    rig_payload = build_rig_payload(params, blobs, unit_sizes, unit_params_map)
-    post_rig = _build_post_rig_settings(slim=slim)
+    rig_payload = build_rig_payload(params, blobs, unit_sizes, unit_params_map, fixed_fx=model == 'MK2')
+    post_rig = _build_post_rig_settings(slim=slim, tempo=params.get(512, [7680])[0])
 
     msgs = []
 

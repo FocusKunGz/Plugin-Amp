@@ -285,7 +285,14 @@ public:
     // amp coming back), fed to RX TDM slot 2 -- the only slot the firmware's profiling reads it from; `send`
     // receives TX slot 0 (Direct Out / Send, where the firmware puts its test signal). Both hold at least as
     // many frames as renderBlock's `n`; nullptr = silent Return / no Send capture. Caller-owned.
+    // Without `send` (not profiling), `ret` is on slot 3 too, the ALTERNATIVE INPUT (2026-12-24): the right one of the
+    // stereo loop and of the aux inputs, and what the sidechain compressor listens to.
     void setProfilingIo(const int32_t* ret, int32_t* send);
+
+    // Which TX slots renderBlock's outL / outR are (between renderBlock calls, on the thread that renders). Measured
+    // 2026-12-24, 14.2.2: 0 Direct Out (Monitor R when the monitor is stereo), 1 Monitor Out (its L), 2 / 3 Main Out L / R
+    // (the default), 6 / 7 headphones L / R, 4 / 5 nothing. S/PDIF Out is on the other core and not emulated.
+    void setOutputSlots(uint32_t l, uint32_t r);
 
     // DSP -> ARM: the bytes the firmware queued for the ARM since the last call (at most `max`; the rest stay
     // for the next call). The firmware writes them, left-justified, into its SHI transmit ring (X:$3C000,

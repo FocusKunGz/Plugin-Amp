@@ -33,8 +33,8 @@ size_t varlen(const uint8_t* b, size_t n, size_t i, uint32_t& v) {
 
 // The performance's string events (func 7, "<00 00 00 01> <id hi> <id lo> text"): 0 = name, 1..5 = slot
 // names, 0x16 = date, 0x17 = comment, 0x18 = author. Its extended parameters (func 6, "<address: 5 x 7 bit>
-// <value: 5 x 7 bit>..."): 16384 = the five slots on / off, 16416 = tempo on / off and the tempo in 1/64 bpm
-// (read from the factory performances, 2026-12-22)
+// <value: 5 x 7 bit>..."): 16384 = the five slots on / off (PerfBank::SlotsOn), 16416 = tempo on / off and the tempo in 1/64
+// bpm (read from the factory performances, 2026-12-22)
 void perfStrings(const uint8_t* b, size_t n, Performance& p) {
   size_t i = 0;
   while (i < n) {
@@ -50,9 +50,7 @@ void perfStrings(const uint8_t* b, size_t n, Performance& p) {
       auto u35 = [q](size_t at) { uint32_t v = 0; for (size_t k = at; k < at + 5; ++k) v = (v << 7) | (q[k] & 0x7F); return v; };
       const uint32_t addr = u35(7);
       const size_t values = (len - 13) / 5;   // after the address, before the closing F7
-      if (addr == 16384)
-        for (size_t k = 0; k < values && k < 5; ++k) p.slotOn[k] = u35(12 + 5 * k) != 0;
-      else if (addr == 16416 && values >= 2) { p.tempoOn = u35(12) != 0; p.tempo = (int)u35(17); }
+      if (addr == 16416 && values >= 2) { p.tempoOn = u35(12) != 0; p.tempo = (int)u35(17); }
       continue;
     }
     if (q[5] != 7) continue;
@@ -123,6 +121,9 @@ void PerformanceLibrary::load(const std::string& fwDir, const std::string& rigFo
       Performance p;
       p.bankId = id;
       p.source = bp.overlay ? rigFolder + "/Performances" : "factory";
+      p.unused = PerfBank::Unused(bp);
+      p.meta = bp.meta;
+      p.slotOn = PerfBank::SlotsOn(bp);
       perfStrings(bp.meta.data(), bp.meta.size(), p);
       for (size_t k = 0; k < 5; ++k)
         if (!bp.slots[k].empty()) p.slots[k].rig = WrapRigTrack(bp.slots[k].data(), bp.slots[k].size());
@@ -139,14 +140,16 @@ void PerformanceLibrary::load(const std::string& fwDir, const std::string& rigFo
       const std::vector<uint8_t> b((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
       if (b.size() < 14 || b[0] != 'K' || b[1] != 'T' || b[2] != 'h' || b[3] != 'd') continue;
       Performance p;
+      PerfBank::Perf fp;
       p.source = path;
+      if (PerfBank::ParseKipf(b, fp)) p.slotOn = PerfBank::SlotsOn(fp);
       size_t i = 8 + ((size_t)b[4] << 24 | (size_t)b[5] << 16 | (size_t)b[6] << 8 | b[7]);
       int track = 0;
       while (i + 8 <= b.size() && track < 6) {
         if (b[i] != 'K' || b[i + 1] != 'T' || b[i + 2] != 'r' || b[i + 3] != 'k') break;
         const size_t len = (size_t)b[i + 4] << 24 | (size_t)b[i + 5] << 16 | (size_t)b[i + 6] << 8 | b[i + 7];
         const size_t start = i + 8, n = std::min(len, b.size() - start);
-        if (track == 0) perfStrings(b.data() + start, n, p);
+        if (track == 0) { p.meta.assign(b.begin() + (long)start, b.begin() + (long)(start + n)); perfStrings(b.data() + start, n, p); }
         else if (n) p.slots[(size_t)track - 1].rig = WrapRigTrack(b.data() + start, n);
         i = start + len;
         ++track;

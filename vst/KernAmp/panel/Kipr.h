@@ -10,6 +10,8 @@
 //   func 2  parameter block  <slot> <id_hi> <id_lo> (<val_hi> <val_lo>)*
 //   func 3  string           <slot> <id_hi> <id_lo> <text> 00
 //   func 4  blob             00 00 <bank> 00 00 <len_hi> <len_lo> <data>
+//   func 6  ARM parameters   <slot> <id: 5 x 7 bit> (<value: 5 x 7 bit>)*, ids from 16384 up; not sent to the DSP
+//   func 8  as func 2, then the Morph values of the same parameters (a block in which at least one is morphed)
 #pragma once
 
 #include <cstdint>
@@ -20,6 +22,23 @@
 namespace kernamp {
 
 class FirmwareUi;
+
+// Among a rig's values (PanelModel, WriteKipr), this + a parameter's number is that parameter's Morph value. -1 = not morphed.
+constexpr int kMorphId = 1 << 20;
+
+// Stack/Amp/Type, the amp model of a Liquid Profile (1, "Kemper Generic": it is none); Stack/Amp/Gain, its Generic Gain; AmpModelGain,
+// the same as the knob of that amp has it: the DSP works out each of the two from the other when that is written.
+constexpr int kAmpType = 1280, kGenericGain = 1284, kModelGain = 1300;
+
+// The fixed effects of the MK 2, a RIG page each, and where their units begin: Arm (it is in the DSP's graph), Mute (1 = it sounds,
+// despite the name), then its settings; the pitch of the Transpose is Patch/Transpose. The DSP starts with the Transpose on, the
+// others off, and keeps them over a rig change, so BuildRigStream sends them with every rig (MK 2): what the file has, or off --
+// but the Transpose on when an older file has a pitch. Until 2026-12-24 they were not sent, and rigs whose Transpose is switched
+// off played a semitone flat (ten of the owner's).
+constexpr int kFixedFx[] = {640, 645, 650, 655, 660, 665, 675, 680};   // Transpose, Noise Gate, Compressor, Pure Booster, Wah Wah, Vintage Chorus, Air Chorus, Double Tracker
+constexpr int kTranspose = 516;
+struct KiprRig;
+std::vector<int> FixedFxUnit(int base, const KiprRig& rig);   // the unit of a rig whose file has none, as the device writes it
 
 struct KiprRig {
   std::map<int, std::vector<int>> params;      // nrpn (block start) -> values
@@ -65,10 +84,14 @@ std::vector<uint8_t> RigChangeStream(const std::vector<uint8_t>& bootStream, int
 bool LooksLikeKipr(const std::vector<uint8_t>& bytes);
 
 // Writes a rig file: `original` (a .kipr/.krig) with the given parameter values (nrpn -> 14-bit value,
-// only parameters the file already carries are changed) and string tags (ProfMIDI string id -> text,
+// only parameters the file already carries are changed; units an older file lacks are added whole for the
+// effect buttons and the fixed effects) and string tags (ProfMIDI string id -> text,
 // e.g. the rig name) replaced. Every other byte -- header, event order, blobs, unknown events -- is
 // kept as it was, so the result is the original rig with exactly those edits. `blobs` (bank -> payload, as
 // the DSP sends them after profiling) replace the payload of blob events the file already carries.
+// Morph values (kMorphId): a block becomes func 8 when something in it is morphed and func 2 when nothing is, as the
+// device writes them. A parameter that is not morphed has its own value in both halves, so there an edit goes into both
+// (before 2026-12-23 the Morph half kept the old one: a knob turned in such a block and stored came back morphed).
 bool WriteKipr(const std::vector<uint8_t>& original, const std::map<int, int>& values,
                const std::map<int, std::string>& strings, std::vector<uint8_t>& out, std::string& err,
                const std::map<int, std::vector<uint8_t>>& blobs = {});

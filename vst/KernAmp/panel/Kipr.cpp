@@ -10,7 +10,6 @@
 #include "FirmwareUi.h"
 
 #include <algorithm>
-#include <set>
 
 namespace kernamp {
 
@@ -23,6 +22,17 @@ size_t varlen(const std::vector<uint8_t>& b, size_t i, uint32_t& v) {
     if (!(b[i++] & 0x80)) break;
   }
   return i;
+}
+
+// func 6 events: ids and values are 5 x 7 bit, high bits first
+uint32_t get35(const uint8_t* p) {
+  uint32_t v = 0;
+  for (int k = 0; k < 5; ++k) v = (v << 7) | (p[k] & 0x7F);
+  return v;
+}
+
+void put35(uint8_t* p, uint32_t v) {
+  for (int k = 4; k >= 0; --k, v >>= 7) p[k] = (uint8_t)(v & 0x7F);
 }
 
 using Msg = std::vector<uint8_t>;
@@ -49,43 +59,26 @@ Msg encSingle(int id, int value, int slot = 0, int func = 0x0B) {
           (uint8_t)((value >> 7) & 0x7F), (uint8_t)(value & 0x7F), 0xF7};
 }
 
-// kipr2stream.py: _apply_amp_copy_rules
-std::vector<int> ampCopyRules(const std::vector<int>& vals, int target) {
-  if ((int)vals.size() >= target) return std::vector<int>(vals.begin(), vals.begin() + target);
-  std::vector<int> out(vals);
-  out.resize((size_t)target, 0);
-  if (target > 23) {
-    out[17] = vals.size() > 0 ? vals[0] : 1;      // AmpModelOriginal = Type
-    out[18] = 0;
-    out[19] = 0;
-    out[20] = vals.size() > 4 ? vals[4] : 8192;   // AmpModelGain = Gain
-    out[21] = 16383;                              // BrightCabIntensity
-    out[22] = 0;
-    out[23] = 0;
+// kipr2stream.py: _apply_amp_copy_rules, _PARAM_DEFAULTS. A parameter the file does not have, as its unit is shorter there (`file`: that
+// unit's values): rigs store 17, 22 or 24 of the amp's. Until 2026-12-24 the amp's rules also replaced the ones it has, so a Liquid
+// Profile played without its Gain Pot Reference and BrightCap Intensity.
+int missingValue(int id, const std::vector<int>& file) {
+  switch (id) {
+    case 1297: return file.empty() ? 1 : file[0];             // AmpModelOriginal = Type
+    case kModelGain: return file.size() > 4 ? file[4] : 8192; // = Gain
+    case 1301: case 1546: return 16383;                       // BrightCabIntensity, CabHighCut
+    case 1417: case 1418: case 1419: case 1420: return 8192;  // BassOriginal .. PresenceOriginal
+    case 1544: return 127;                                    // ImprintSelectRig
+    case 1548: return 8192;                                   // CabinetResonanceQFactor
+    default: return 0;
   }
-  return out;
-}
-
-// kipr2stream.py: _PARAM_DEFAULTS (fill values for missing tail params, keyed by ProfMIDI name)
-int paramDefault(const std::string& name) {
-  static const std::map<std::string, int> d = {
-      {"BassOriginal", 8192}, {"MiddleOriginal", 8192}, {"TrebleOriginal", 8192}, {"PresenceOriginal", 8192},
-      {"TonestackPositionOriginal", 0}, {"ImprintSelectRig", 127}, {"CabLowCut", 0}, {"CabHighCut", 16383},
-      {"CabinetResonanceFrequency", 0}, {"CabinetResonanceQFactor", 8192},
-      {"CabinetResonanceFrequencyOriginal", 0}, {"CabinetResonanceQFactorOriginal", 0}};
-  auto it = d.find(name);
-  return it == d.end() ? 0 : it->second;
 }
 
 std::vector<int> padValues(int nrpnbase, const std::vector<int>& vals, const FirmwareUi& fw) {
   const int size = fw.unitSize(nrpnbase);
-  const int target = size > 0 ? size : (int)vals.size();
-  if (nrpnbase == 1280) return ampCopyRules(vals, target);
-  if ((int)vals.size() >= target) return std::vector<int>(vals.begin(), vals.begin() + target);
   std::vector<int> out(vals);
-  const auto* names = fw.unitParams(nrpnbase);
-  for (int i = (int)vals.size(); i < target; ++i)
-    out.push_back(names && i < (int)names->size() ? paramDefault((*names)[(size_t)i]) : 0);
+  if (size > 0) out.resize((size_t)size);
+  for (size_t i = vals.size(); i < out.size(); ++i) out[i] = missingValue(nrpnbase + (int)i, vals);
   return out;
 }
 
@@ -98,12 +91,20 @@ std::vector<int> limitWahManual(std::vector<int> v) {
   return v;
 }
 
-std::vector<Msg> rigPayload(const KiprRig& r, const FirmwareUi& fw) {
+
+int rigTempo(const KiprRig& r) {
+  int v = 7680;   // 120 bpm
+  r.value(512, v);
+  return v;
+}
+
+std::vector<Msg> rigPayload(const KiprRig& r, const FirmwareUi& fw, bool fixedFx) {
   auto get = [&](int n) -> const std::vector<int>* { auto it = r.params.find(n); return it == r.params.end() ? nullptr : &it->second; };
   auto getOr = [&](int n, std::vector<int> def) { const auto* v = get(n); return v ? *v : def; };
   std::vector<Msg> m;
+  const int tempo = rigTempo(r);
   m.push_back(encMulti(583, padValues(583, getOr(583, {0, 8192, 0, 0}), fw)));
-  m.push_back(encSingle(512, get(512) && !get(512)->empty() ? (*get(512))[0] : 7680));
+  m.push_back(encSingle(512, tempo));
   m.push_back(encSingle(514, get(514) && !get(514)->empty() ? (*get(514))[0] : 0));
   m.push_back(encMulti(513, getOr(513, {8192})));
   m.push_back(encMulti(515, getOr(515, {8192, 64})));
@@ -123,14 +124,20 @@ std::vector<Msg> rigPayload(const KiprRig& r, const FirmwareUi& fw) {
   if (const auto* v = get(1152)) if (!v->empty()) m.push_back(encMulti(1152, padValues(1152, *v, fw)));
   for (int n : {1280, 1408, 1536}) m.push_back(encMulti(n, padValues(n, getOr(n, {}), fw)));
   for (int n : {6400, 6528, 6656, 6784, 7168, 7424, 7680, 7808}) m.push_back(encMulti(n, limitWahManual(padValues(n, getOr(n, {}), fw))));
-  m.push_back(encSingle(512, 7680));
+  if (fixedFx)
+    for (int n : kFixedFx) {
+      std::vector<int> v = getOr(n, FixedFxUnit(n, r));
+      if (v.size() > 1 && v[1]) v[0] = 1;   // the firmware's rule (Patch.xml): what sounds is armed
+      m.push_back(encMulti(n, v));
+    }
+  m.push_back(encSingle(512, tempo));   // until 2026-12-23 always 7680, as in the captured streams (rigs at 120 bpm): every rig played at 120
   return m;
 }
 
-std::vector<Msg> postRigSettings(bool slim) {
+std::vector<Msg> postRigSettings(bool slim, int tempo) {
   std::vector<Msg> m;
   m.push_back(encSingle(16000, 2));
-  m.push_back(encSingle(512, 7680));
+  m.push_back(encSingle(512, tempo));
   m.push_back(encSingle(16000, 0));
   if (slim) {
     const int mainVol = (int)(16383 * 0.9);
@@ -177,6 +184,23 @@ std::vector<Msg> postRigSettings(bool slim) {
 
 }  // namespace
 
+std::vector<int> FixedFxUnit(int base, const KiprRig& r) {   // tools/kipr2stream.py: FIXED_FX
+  switch (base) {
+    case 640: {
+      int pitch = 64;
+      r.value(kTranspose, pitch);
+      return {pitch != 64, pitch != 64, 64};
+    }
+    case 645: return {0, 0, 0, 8192};
+    case 655: return {0, 0, 8192};
+    case 660: return {0, 0, 3};
+    case 665: return {0, 0, 8192, 8192, 16383};
+    case 675: return {0, 0, 8192, 0, 16383};
+    case 680: return {0, 0, 8192, 0, 12288};
+    default: return {0, 0, 0};
+  }
+}
+
 bool LooksLikeKipr(const std::vector<uint8_t>& b) {
   return b.size() >= 8 && b[0] == 'K' && b[1] == 'T' && b[2] == 'h' && b[3] == 'd';
 }
@@ -218,8 +242,8 @@ bool ParseKipr(const std::vector<uint8_t>& b, KiprRig& rig, std::string& err) {
       // as many morph values; seen for DLY / REV (7680 / 7808) in rigs with morphing. The first half are the
       // parameters. Before, these blocks were skipped and such rigs loaded without their delay and reverb.
       // (tools/kipr2stream.py does the same; the two must stay byte-identical.)
-      // rest[0]: the bits above 14 -- ids >= 16384 are ARM-side parameters (the effect-button slots, ModMatrix
-      // 0x5200.., which STORE appends since 2026-11-21); rigPayload picks DSP units by id, so they never reach the DSP
+      // rest[0]: the bits above 14, always 0 in the device's files; STORE wrote the effect-button slots (ModMatrix
+      // 0x5200..) this way from 2026-11-21 until 2026-12-22, when the device's own form was found (func 6 below)
       const int nrpn = rest[0] * 16384 + rest[1] * 128 + rest[2];
       std::vector<int> vals;
       for (size_t k = 3; k + 1 < rest.size(); k += 2) vals.push_back(rest[k] * 128 + rest[k + 1]);
@@ -228,6 +252,12 @@ bool ParseKipr(const std::vector<uint8_t>& b, KiprRig& rig, std::string& err) {
         vals.resize(vals.size() / 2);
       }
       rig.params[nrpn] = vals;
+    } else if (func == 6 && rest.size() >= 6 && get35(&rest[1]) >= 16384) {
+      // The ARM's own parameters (2026-12-22): the effect buttons' assignments (ModMatrix 0x5200 + 32 k), morph rise /
+      // fall / switch mode (0x4110..), ... rigPayload picks the DSP's units by id, so they never reach the DSP.
+      std::vector<int> vals;
+      for (size_t k = 6; k + 5 <= rest.size(); k += 5) vals.push_back((int)get35(&rest[k]));
+      rig.params[(int)get35(&rest[1])] = vals;
     } else if (func == 4 && rest.size() >= 7) {
       rig.blobs[rest[2]] = std::vector<uint8_t>(rest.begin() + 7, rest.end());
     } else if (func == 3 && rest.size() >= 3) {
@@ -237,7 +267,7 @@ bool ParseKipr(const std::vector<uint8_t>& b, KiprRig& rig, std::string& err) {
       rig.strings[sid] = s;
     }
   }
-  if (rig.params.empty()) { err = "no parameter blocks in the rig file"; return false; }
+  if (rig.params.empty() || rig.params.begin()->first >= 16384) { err = "no parameter blocks in the rig file"; return false; }
   return true;
 }
 
@@ -257,10 +287,14 @@ bool WriteKipr(const std::vector<uint8_t>& b, const std::map<int, int>& values,
     while (v >>= 7) tmp[n++] = (uint8_t)(0x80 | (v & 0x7F));
     while (n) o.push_back(tmp[--n]);
   };
+  // An edited value as a func 6 event stores it. An effect button's Source is the Remote key 0x5100 + k, more than the
+  // model's 14 bits: there anything but 0 means "assigned".
+  auto armValue = [&](int id) {
+    const int v = values.at(id), k = id - 0x5200;
+    return (uint32_t)(v && k >= 0 && k < 128 && k % 32 == 0 ? 0x5100 + k / 32 : v);
+  };
+  std::vector<std::pair<uint32_t, std::vector<uint8_t>>> events;   // delta, payload
   std::vector<uint8_t> track, tail;
-  std::set<int> carried;              // parameter ids the file has blocks for
-  uint8_t product = 0, device = 0;    // of the file's own Kemper SysEx, for appended blocks
-  bool haveIds = false;
   size_t i = start;
   while (i < end) {
     const size_t evStart = i;
@@ -275,26 +309,80 @@ bool WriteKipr(const std::vector<uint8_t>& b, const std::map<int, int>& values,
     const size_t lenAt = i;
     i = varlen(b, i, n);
     if (n > end - i) { err = "truncated event"; return false; }
-    std::vector<uint8_t> p(b.begin() + (long)i, b.begin() + (long)(i + n));
+    events.emplace_back(delta, std::vector<uint8_t>(b.begin() + (long)i, b.begin() + (long)(i + n)));
     i += n;
     (void)lenAt;
+  }
+  // Units an older file does not have, as the device's files have them; the edits go in below.
+  KiprRig has;
+  std::string none;
+  ParseKipr(b, has, none);
+  auto touched = [&](int base, int n) {
+    for (int id : {base, kMorphId + base}) {
+      const auto it = values.lower_bound(id);
+      if (it != values.end() && it->first < id + n) return true;
+    }
+    return false;
+  };
+  // The effect-button slots (ModMatrix "Remote I..IIII", 0x5200 + 32 k, 13 values: Source, 4 x Type / Modifier / NRPN): product
+  // 2, func 6, the firmware's defaults (Source 0, Type 1, Modifier 1, NRPN 0).
+  for (int base = 0x5200; base < 0x5280; base += 32) {
+    if (has.params.count(base) || !touched(base, 13)) continue;
+    std::vector<uint8_t> p = {0x00, 0x20, 0x33, 0x02, 0x00, 0x06, 0x00};
+    p.resize(12 + 5 * 13);
+    put35(&p[7], (uint32_t)base);
+    for (int j = 0; j < 13; ++j) put35(&p[12 + 5 * (size_t)j], j % 3 ? 1 : 0);
+    p.push_back(0xF7);
+    events.emplace_back(0, p);
+  }
+  for (int base : kFixedFx) {
+    const std::vector<int> unit = FixedFxUnit(base, has);
+    // the pitch too: without the unit a new pitch would switch the Transpose on when the rig is loaded again
+    if (has.params.count(base) || (!touched(base, (int)unit.size()) && !(base == kFixedFx[0] && touched(kTranspose, 1)))) continue;
+    std::vector<uint8_t> p = {0x00, 0x20, 0x33, 0x00, 0x00, 0x02, 0x00, (uint8_t)(base >> 7), (uint8_t)(base & 0x7F)};
+    for (int v : unit) { p.push_back((uint8_t)(v >> 7)); p.push_back((uint8_t)(v & 0x7F)); }
+    p.push_back(0xF7);
+    events.emplace_back(0, p);
+  }
+  for (auto& ev : events) {
+    std::vector<uint8_t>& p = ev.second;
     if (p.size() >= 9 && p[0] == 0x00 && p[1] == 0x20 && p[2] == 0x33) {
       const int func = p[5];
       const bool f7 = p.back() == 0xF7;
       const size_t restEnd = p.size() - (f7 ? 1 : 0);
-      if (!haveIds) { product = p[3]; device = p[4]; haveIds = true; }
-      if (func == 2 || func == 8) {   // <slot> <id_hi> <id_lo> <val_hi val_lo>* (func 8: + morph targets, kept)
+      if ((func == 2 || func == 8) && restEnd >= 9) {   // <slot> <id_hi> <id_lo> <val_hi val_lo>* (func 8: + as many morph values)
         const int base = p[6] * 16384 + p[7] * 128 + p[8];
         const size_t nVals = (restEnd - 9) / 2;
-        const size_t edit = func == 8 && nVals % 2 == 0 ? nVals / 2 : nVals;   // func 8: only the parameter half
-        for (size_t idx = 0; idx < edit; ++idx) carried.insert(base + (int)idx);
-        for (size_t k = 9, idx = 0; k + 1 < restEnd && idx < edit; k += 2, ++idx) {
-          auto it = values.find(base + (int)idx);
-          if (it == values.end()) continue;
-          const int v = std::max(0, std::min(16383, it->second));
-          p[k] = (uint8_t)(v >> 7);
-          p[k + 1] = (uint8_t)(v & 0x7F);
+        const size_t half = func == 8 && nVals % 2 == 0 ? nVals / 2 : 0;   // where the morph values start, 0 = none
+        auto old = [&](size_t k) { return p[9 + 2 * k] * 128 + p[10 + 2 * k]; };
+        auto edited = [&](int id, int v) { auto it = values.find(id); return it == values.end() ? v : std::min(16383, it->second); };
+        // An older file's amp, EQ or cabinet unit is shorter than today's: it gets the rest when one of those values was edited -- and
+        // the amp model before it is changed for good, which would be the original one when the rig is loaded again.
+        const size_t have = half ? half : nVals, full = base == kAmpType ? 24 : base == 1408 ? 14 : base == 1536 ? 15 : 0;
+        const bool grow = have < full && (touched(base + (int)have, (int)(full - have)) || (have < 18 && base == kAmpType && touched(base, 1)));
+        std::vector<int> file, own, morph;
+        for (size_t k = 0; k < have; ++k) file.push_back(old(k));
+        bool changed = grow;
+        for (size_t k = 0; k < (grow ? full : have); ++k) {
+          const int id = base + (int)k, a = k < have ? file[k] : missingValue(id, file), b = k < have ? old(half + k) : a;
+          own.push_back(std::max(0, edited(id, a)));
+          const int m = edited(kMorphId + id, a == b ? -1 : b);
+          morph.push_back(m < 0 ? own[k] : m);
+          changed |= own[k] != a || morph[k] != b;
         }
+        if (changed) {
+          if (own.size() > 1 && own[1] && std::find(std::begin(kFixedFx), std::end(kFixedFx), base) != std::end(kFixedFx)) own[0] = morph[0] = 1;   // see rigPayload
+          p[5] = own == morph ? 2 : 8;
+          if (own != morph) own.insert(own.end(), morph.begin(), morph.end());
+          std::vector<uint8_t> v;
+          for (int x : own) { v.push_back((uint8_t)(x >> 7)); v.push_back((uint8_t)(x & 0x7F)); }
+          p.erase(p.begin() + 9, p.begin() + 9 + (long)(2 * nVals));
+          p.insert(p.begin() + 9, v.begin(), v.end());
+        }
+      } else if (func == 6 && restEnd >= 12 && get35(&p[7]) >= 16384) {   // <slot> <id: 5 x 7 bit> (<value: 5 x 7 bit>)*
+        int id = (int)get35(&p[7]);
+        for (size_t k = 12; k + 5 <= restEnd; k += 5, ++id)
+          if (values.count(id)) put35(&p[k], armValue(id));
       } else if (func == 4 && p.size() >= 13) {   // <slot> 00 <bank> 00 00 <len_hi> <len_lo> <data>
         auto it = blobs.find(p[8]);
         if (it != blobs.end()) {
@@ -320,31 +408,7 @@ bool WriteKipr(const std::vector<uint8_t>& b, const std::map<int, int>& values,
         }
       }
     }
-    putVarlen(track, delta);
-    track.push_back(0xF0);
-    putVarlen(track, (uint32_t)p.size());
-    track.insert(track.end(), p.begin(), p.end());
-  }
-  // The effect-button slots (ModMatrix "Remote I..IIII", 0x5200 + 32 k, 13 values: Source, 4 x Type / Modifier / NRPN;
-  // 2026-11-21): no rig file at hand carries them, so assignments made here are appended as parameter blocks of their
-  // own -- the whole unit, values not edited at the firmware's defaults (Source 0, Type 1, Modifier 1, NRPN 0). The
-  // byte before the id holds the bits above 14 (ParseKipr reads it back).
-  for (int k = 0; k < 4; ++k) {
-    const int base = 0x5200 + 32 * k;
-    bool edited = false;
-    for (int j = 0; j < 13; ++j) if (values.count(base + j) && !carried.count(base + j)) edited = true;
-    if (!edited) continue;
-    std::vector<uint8_t> p = {0x00, 0x20, 0x33, product, device, 0x02, (uint8_t)(base >> 14), (uint8_t)((base >> 7) & 0x7F),
-                              (uint8_t)(base & 0x7F)};
-    for (int j = 0; j < 13; ++j) {
-      auto it = values.find(base + j);
-      const int def = j == 0 ? 0 : (j % 3 == 0 ? 0 : 1);   // Source / NRPN 0, Type / Modifier 1
-      const int v = std::max(0, std::min(16383, it != values.end() ? it->second : def));
-      p.push_back((uint8_t)(v >> 7));
-      p.push_back((uint8_t)(v & 0x7F));
-    }
-    p.push_back(0xF7);
-    putVarlen(track, 0);
+    putVarlen(track, ev.first);
     track.push_back(0xF0);
     putVarlen(track, (uint32_t)p.size());
     track.insert(track.end(), p.begin(), p.end());
@@ -359,7 +423,7 @@ bool WriteKipr(const std::vector<uint8_t>& b, const std::map<int, int>& values,
 }
 
 std::vector<uint8_t> BuildRigStream(const KiprRig& rig, const FirmwareUi& fw, bool slim, int hwModel) {
-  const auto payload = rigPayload(rig, fw);
+  const auto payload = rigPayload(rig, fw, hwModel == 4);
   std::vector<Msg> m;
   m.push_back(encSingle(16135, hwModel));   // Global/DSPHardwareModel
   m.push_back(encSingle(16003, 1));
@@ -372,7 +436,7 @@ std::vector<uint8_t> BuildRigStream(const KiprRig& rig, const FirmwareUi& fw, bo
   m.push_back(encSingle(16000, 1));
   m.insert(m.end(), payload.begin(), payload.end());
   m.push_back(encSingle(16000, 0));
-  const auto post = postRigSettings(slim);
+  const auto post = postRigSettings(slim, rigTempo(rig));
   m.insert(m.end(), post.begin(), post.end());
   m.push_back(encSingle(16097, 131));
   m.push_back(encSingle(16000, 1));

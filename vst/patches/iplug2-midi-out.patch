@@ -1,0 +1,40 @@
+diff --git a/IPlug/APP/IPlugAPP.cpp b/IPlug/APP/IPlugAPP.cpp
+index 9d7962c..24ff678 100644
+--- a/IPlug/APP/IPlugAPP.cpp
++++ b/IPlug/APP/IPlugAPP.cpp
+@@ -90,7 +90,8 @@ bool IPlugAPP::SendMidiMsg(const IMidiMsg& msg)
+     std::vector<uint8_t> message;
+     message.push_back(msg.mStatus);
+     message.push_back(msg.mData1);
+-    message.push_back(msg.mData2);
++    if (msg.StatusMsg() != IMidiMsg::kProgramChange && msg.StatusMsg() != IMidiMsg::kChannelAftertouch) // these have two bytes
++      message.push_back(msg.mData2);
+ 
+     mAppHost->mMidiOut->sendMessage(&message);
+     
+diff --git a/IPlug/AUv2/IPlugAU.cpp b/IPlug/AUv2/IPlugAU.cpp
+index 812876b..cb4ea1b 100644
+--- a/IPlug/AUv2/IPlugAU.cpp
++++ b/IPlug/AUv2/IPlugAU.cpp
+@@ -2023,7 +2023,7 @@ bool IPlugAU::SendMidiMsg(const IMidiMsg& msg)
+   packetList.packet[0].data[0] = msg.mStatus;
+   packetList.packet[0].data[1] = msg.mData1;
+   packetList.packet[0].data[2] = msg.mData2;
+-  packetList.packet[0].length = 3;
++  packetList.packet[0].length = (msg.StatusMsg() == IMidiMsg::kProgramChange || msg.StatusMsg() == IMidiMsg::kChannelAftertouch) ? 2 : 3;
+   packetList.packet[0].timeStamp = msg.mOffset;
+   packetList.numPackets = 1;
+   
+diff --git a/IPlug/VST3/IPlugVST3_ProcessorBase.cpp b/IPlug/VST3/IPlugVST3_ProcessorBase.cpp
+index b02539a..534a6a2 100644
+--- a/IPlug/VST3/IPlugVST3_ProcessorBase.cpp
++++ b/IPlug/VST3/IPlugVST3_ProcessorBase.cpp
+@@ -187,6 +187,8 @@ void IPlugVST3ProcessorBase::ProcessMidiOut(IPlugQueue<SysExData>& sysExQueue, S
+       mMidiOutputQueue.Remove();
+     }
+   }
++  else
++    mMidiOutputQueue.Clear(); // a host without a list for them: do not keep them forever
+   
+   mMidiOutputQueue.Flush(numSamples);
+   

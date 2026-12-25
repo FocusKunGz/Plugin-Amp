@@ -143,6 +143,12 @@ jobs:
           echo "AU_BUNDLE=$au" >> "$GITHUB_ENV"
           echo "APP_BUNDLE=$app" >> "$GITHUB_ENV"
 
+      # The web view of Rig Manager > Rig Exchange in the app itself, with a page of the test's own (not Kemper's site). Informational:
+      # it needs the runner's desktop and its permission to send key events.
+      - name: Rig Exchange page in the app
+        continue-on-error: true
+        run: python3 vst/KernAmp/tests/uitest/exchange_test.py "$APP_BUNDLE"
+
       # Apple's own validator, the one Logic Pro runs on every new Audio Unit. Informational: a failure is a warning, not
       # a red build, because auval on a hosted runner (no audio hardware, no user session) can fail for reasons that
       # have nothing to do with the plug-in. The full log is in the step's output.

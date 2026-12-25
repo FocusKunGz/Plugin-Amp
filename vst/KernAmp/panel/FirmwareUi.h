@@ -26,18 +26,23 @@
 namespace kernamp {
 
 struct ViewItem {
-  std::string kind;     // "knob" | "togglebutton" | "modeselection" | ...
+  std::string kind;     // "knob" | "togglebutton" | "modeselection" | ...; "action": a key that is no parameter, named by `param`
   std::string param;    // parameter path, e.g. "Stack/Amp/Definition" (stomp pages use "Stomp 1")
   std::string text;     // label shown on the LCD
-  std::string visible;  // visibility expression (not evaluated yet; kept for later)
+  std::string visible;  // when it is there (PanelModel::ItemVisible): a condition, "!" in front = not, "&" between = both
   int block = -1;       // index of the enclosing <block>, -1 if none
-  std::string blockName;  // that <block>'s id ("main eq"), "" if none: the page title of the plain sections
+  int place = 0;        // in a view with `pages`: page * 8 + 0..3 the soft key, 4..7 the soft knob
 };
 
 struct View {
   std::string id;
   std::vector<ViewItem> items;
+  std::vector<std::string> pages;   // the titles of its pages (addPanelViews, addLcdViews: none); empty: every four items make one
 };
+
+// The pedals as soft knobs: System/MIDI/Controller001, 004, 007 and 011 have no number in ProfMIDI.xml. Here it is this + 1, 4, 7,
+// 11; it stays in the panel (RackEngine::movePedal). kPrgKnob the same for MIDI/CurrentProgram, the "MIDI PrgChg#" knob.
+constexpr int kPedalKnob = 500000, kPrgKnob = kPedalKnob + 20;
 
 // How the device shows a parameter's value: its range and display rule, as declared in the firmware's
 // parameter definitions (CBOR <param> elements and plain-XML <param>/<globaltemplate>).
@@ -46,6 +51,8 @@ struct ParamFormat {
   int def = -1;          // default value (-1: not declared)
   std::string display;   // "Ten:1", "Percent:0", "Scale:1,0", "Tempo:1", "Valuetable:1,21,s", ...
   std::string list;      // enumerated parameters: id of the list holding the value labels
+  bool morph = false;    // linked to Global/Morph: the device can morph it (knobs, note values; no switches, cabinet shape, tempo)
+  int shift = 0;         // ModulationRate, ProfMIDI's shift="7": a rig stores 128 times the value; min / max / center / def are as stored
 };
 
 struct ProfUnit {
@@ -69,6 +76,11 @@ class FirmwareUi {
   // Evaluates the firmware's "<name> Selected" expression for a slot holding `typeId`:
   // 1 / 0, or -1 if there is no such (type-based) expression.
   int selectedMatches(const std::string& name, int typeId) const;
+  // The same for "<name> Enabled" ("Infinity Enabled"): the slot's parameter it reads and the value it wants (-1: any but 0), or null.
+  const std::pair<std::string, int>* enabledRule(const std::string& name) const {
+    const auto it = m_enabledExpr.find(name);
+    return it == m_enabledExpr.end() ? nullptr : &it->second;
+  }
 
   // ---- parameters (ProfMIDI) ----
   int nrpnFor(const std::string& path) const;          // -1 if unknown
@@ -82,8 +94,9 @@ class FirmwareUi {
   // ---- effect types and colours ----
   std::string typeName(int typeId) const;               // "" if unknown
   std::string typeAbbrev(int typeId) const;             // 4-letter LCD tag, "" if unknown
-  bool typeInSet(int typeId, const std::string& set) const;
-  std::string typeFamily(int typeId) const;             // e.g. "Reverb": the smallest "*ColorSet" holding the type, "" if none
+  bool typeInSet(int typeId, const std::string& set) const;   // also the sets of amp models (Stack.xml) with an amp's type
+  std::string ampScale(const std::string& path, int ampType) const;
+  std::string typeFamily(int typeId) const;             // its category, e.g. "Reverb"; "" for the empty slot
   uint32_t typeLedColor(int typeId) const;              // 0 if unknown (hardware LED drive value)
   uint32_t typeDisplayColor(int typeId) const;          // display backlight drive value
   // Colour to draw an effect's LED on screen: the nominal RGB table (the one the Stage's LEDs use),
@@ -120,8 +133,9 @@ class FirmwareUi {
 
  private:
   bool loadViews(const std::string& path, std::string& err);
-  void addPanelViews();   // the SYSTEM and QUICK pages
+  void addPanelViews();   // the RIG, INPUT, OUTPUT and SYSTEM pages
   void addStompViews();   // stomp pages the update file's ProfilerViews.xml lacks (see FirmwareUi.cpp)
+  void addLcdViews();     // the effects' pages as they are on the device's screen
   bool loadProfMidi(const std::string& path, std::string& err);
   bool loadDeviceTexts(const std::string& path, std::string& err);
   bool loadStomps(const std::string& path, std::string& err);
@@ -157,6 +171,7 @@ class FirmwareUi {
   std::map<std::string, size_t> m_viewIndex;
   std::vector<ProfUnit> m_units;
   std::map<int, size_t> m_unitByBase;
+  std::map<std::string, int> m_shift;   // <nrpn shift="...">, by the parameter's own name
   std::map<std::string, int> m_nrpnByPath;
   std::map<int, std::string> m_pathByNrpn;
   std::map<int, std::string> m_stringParam;
@@ -169,6 +184,7 @@ class FirmwareUi {
   uint32_t colorOf(const std::vector<uint32_t>& table, int typeId) const;   // also ids past the table (see the .cpp)
   std::map<std::string, uint32_t> m_consts;
   std::map<std::string, SelectExpr> m_selectExpr;   // key: name with spaces removed
+  std::map<std::string, std::pair<std::string, int>> m_enabledExpr;
 };
 
 }  // namespace kernamp
