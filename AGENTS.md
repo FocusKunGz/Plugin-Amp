@@ -1811,3 +1811,15 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - **怎么拍手册的图**：上一节那种“真实的界面，没有屏幕”，画之前 `SetScreenScale(2)`（窗口比例也是 2，得到 5600 像素宽），再用 PIL 裁剪、标号码；Rig Manager 状态栏里的本机路径要盖掉。
 - 看到、没改的：Rig Manager 效果链里蓝色系效果（Rotary Speaker、Vibrato、Chorus）的名字在深色背景上几乎看不清。
 - **没验证**：没有在 Mac 上构建过这三处（推送时跳过了 CI，合并 PR 时会构建）；DAW、真实踏板、真实音箱；手册里 Logic 的步骤是这类插件的一般做法，没试过。
+
+## 2026-12-25 GAIN 旋钮在加载 rig 时不再跳（所有者：“พอมันเปลี่ยนไป slot อื่นตรง perform ตรง gain ชอบเด้งไป 5 ละหมุนกลับค่าเดิม แต่เสียงไม่เปลี่ยน”）
+
+- **原因**：Liquid Profile 的 GAIN 显示 DSP 算出来的型号增益（1300）。加载 rig 时 DSP 先用一半旧、一半新的值算一次并回报（换音色后约 50–80 ms），约 80 ms 后才回报真正的值，旋钮就跳出去再回来（例：7.2 → 2.7 → 7.2）。声音一直是对的；浏览器里换音色也一样。
+- **改动**（`RackEngine::m_gainShown / m_gainLate`）：`rigChanged` 之后 0.5 s 内旋钮显示音色文件里的 1300，回报的只记最后一个，到时间再用；这期间拧 GAIN 就立刻恢复跟随 DSP。只影响显示，发给 DSP 的东西没变。
+- **检查**（Linux，真实 14.2.2 固件）：真实的界面（没有屏幕）、边放声音边用 Program Change 把所有者的 60 个 Liquid 音色在 PERFORM 的槽里挨个换：以前三分之一左右会跳，现在 0 个；剩下的是 0.5 s 后 0.03–0.3 的微调（DSP 算的和文件里的本来就差这么多）。不是 Liquid 的音色（出厂演出 35 个槽）从来不跳。
+  `rack_e2e` 加了 1 条（旧引擎上失败：6089 → 99）；另外 “the DSP has the rig's Gain Pot Reference” 那条以前其实没有读到 DSP 的回报（`render(0.5)` 是 0 秒，`dspReports` 也没开），现在真的比较，通过。三部分：失败的只有和以前一样的 7 项。`RackEngine.cpp` 用 clang + libc++ `-fsyntax-only` 通过。
+- **所有者同时说的另外两件，没能重现，没有改代码**：“OFF 还有声音”“调音器不静音”。量过（独立 App 和插件，四种 Plug-in output）：OFF 从任何模式进去都是数字静音；调音器在 Mute Signal 开着时最响的 5 ms 是 −41 dBFS（刚进去的衰减），之后 −80 dB 以下，换槽、CC 31、CC 7 = 0 也一样；
+  Mute Signal 关着时有声音（−22 dBFS），这个开关会记在工程 / `session.txt` 里。所以 OFF 时听到的不是这个插件的输出：可能是声卡的 Direct Monitor，或另一个开着的实例。已告诉所有者怎么分辨。
+- **TAP 和演出**（所有者问 “tap tempo มันไม่จำตาม performance หรอ”；没有改，和设备一样，试过三种）：默认速度属于每个槽的音色，用 MIDI 换槽再回来就是存着的那份；Perform. Tempo 打开后五个槽都用拍出来的速度，但 Tempo Enable 仍归音色（手册 p. 84），关着的按 120 bpm 放，而屏幕显示的是演出的速度；
+  **Lock Tempo**（RIG 第 2 页）连 Tempo Enable 一起锁，拍一次所有槽和演出都跟。所有者的 405 个音色里 370 个的 Tempo 是关的，所以推荐的是 Lock Tempo。手册（Claude Doc）的“Tempo เดียวทั้งชุด”补上了这两点。
+- **没验证**：没有在 Mac 上构建过（GitHub 因为账单问题没有启动 PR #17 合并后的构建，run 51744598719）；DAW、真实踏板。

@@ -434,14 +434,17 @@ int main(int argc, char** argv) {
   printf("== functional (rig %s)\n", e.Model().State().lcd.title.c_str());
   check(e.Firmware().loaded() && e.HaveRig(), "firmware data + rig loaded", e.Error());
   check(e.Firmware().armTablesLoaded(), "ARM value tables loaded", e.Firmware().armTablesNote());
+  R.dspReports = true;
   check(R.render(2), "engine warms (offline) and renders");
   check(e.GetStatus() == RackEngine::kReady, "status ready");
   if (e.Model().Value(1299) > 0) {   // a Liquid Profile: the DSP works out the amp's gain from the rig's Generic Gain and Gain Pot Reference as the device did when it was stored
     const int stored = e.Model().LoadedValue(1300);
-    R.render(0.5);
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));   // the knob waits for the DSP's last word (rigChanged)
+    e.Idle(0);
     check(std::abs(e.Model().Value(1300) - stored) < 200, "Liquid Profile: the DSP has the rig's Gain Pot Reference",
           "gain " + std::to_string(stored) + ", the DSP's " + std::to_string(e.Model().Value(1300)));
   }
+  R.dspReports = false;
   R.render(2);
   R.render(1);
   R.render(1);
@@ -2964,6 +2967,23 @@ int main(int argc, char** argv) {
         bool same = true;
         for (int k = 0; k < 5; ++k) same &= e.Model().Value(1412 + k) == e.Model().Value(1417 + k);
         check(shows && turned && e.Model().Value(nGain) == gain && same, "a Liquid Profile: GAIN is the model's own, Restore EQ brings the profiled setting back");
+        load(rigA);
+        // while a rig loads the DSP first reports a gain worked out from half of the old rig: GAIN must not follow it
+        R.dspReports = true;
+        int loads = 0;
+        std::string jumps;
+        for (int i = 0; i < 6; ++i) {
+          load(i % 2 ? rigA : rigB);
+          const bool mine = e.Model().Liquid();
+          loads += mine;
+          for (int k = 0; k < 40; ++k) {
+            R.renderFrames(512);
+            e.Idle(100000);
+            if (mine && std::abs(e.Model().Value(1300) - e.Model().LoadedValue(1300)) > 600) { jumps += " " + std::to_string(e.Model().LoadedValue(1300)) + "->" + std::to_string(e.Model().Value(1300)); break; }
+          }
+        }
+        R.dspReports = false;
+        check(loads > 0 && jumps.empty(), "a Liquid Profile: GAIN does not jump while the rig loads", std::to_string(loads) + " loads" + jumps);
         load(rigA);
       }
       {   // PROFILER, listening to the profile: ON/OFF mutes the reference amp, any other key brings it back (manual p. 381)

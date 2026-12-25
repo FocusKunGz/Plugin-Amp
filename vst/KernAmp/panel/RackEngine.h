@@ -670,6 +670,8 @@ class RackEngine {
   std::vector<uint8_t> m_dspMsg;                    // UI: the frame being assembled
   void pollDsp();
   void onDspValue(int id, int v);
+  std::chrono::steady_clock::time_point m_gainShown;   // UI: after a rig change, when the DSP's reports of the amp model's gain count
+  int m_gainLate = -1;                                 // the last report before that
   void onDspBlob(int bank, const std::vector<uint8_t>& data);
 
   struct Profiling {

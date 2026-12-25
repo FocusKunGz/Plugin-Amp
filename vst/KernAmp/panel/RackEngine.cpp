@@ -420,6 +420,8 @@ void RackEngine::rigChanged() {
   m_panel.SetMorphShown({});
   m_morphPos = 0;
   m_morphRamp.on = false;
+  m_gainShown = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+  m_gainLate = -1;
   syncLinksToModel();   // SetRig cleared the model's values, the SYSTEM page shows these
   syncJacks();
   {   // Patch/Tempo for the audio thread's host tempo (it never reads m_fw)
@@ -1166,6 +1168,7 @@ bool RackEngine::Idle(int settleMs) {
   if (m_panel.State().lcd.home && m_panel.State().lcd.symbols != keyLook("Home").text) { m_panel.Refresh(); m_redraw = true; }
   pushUnsent();
   pollDsp();
+  if (m_gainLate >= 0 && std::chrono::steady_clock::now() >= m_gainShown) onDspValue(kModelGain, std::exchange(m_gainLate, -1));
   if (m_prof.phase != ProfPhase::Off) {   // Send / Return meters, about 6 times a second
     const auto now = std::chrono::steady_clock::now();
     const double dt = std::chrono::duration<double>(now - m_meterAt).count();
@@ -3381,6 +3384,7 @@ int RackEngine::editId(int n) {
 // keeps, so that is the one to turn; the model's only goes as far as that amp's own. False: not possible now (editId).
 bool RackEngine::turnKnob(int n, double delta) {
   if (n == kModelGain) {
+    m_gainShown = {};
     if (delta > 0 && m_panel.Value(n) >= 16383) return true;
     if (!m_ready.load(std::memory_order_relaxed)) m_panel.Receive(n, std::max(0, std::min(16383, m_panel.Value(n) + (int)std::lround(delta * 16383.0))), false);   // no DSP to say it
     n = kGenericGain;
@@ -4403,6 +4407,9 @@ void RackEngine::onDspValue(int id, int v) {
     }
     return;
   }
+  // While a rig loads the DSP first reports the amp model's gain worked out from half of the old rig, about 80 ms later the real
+  // one: the GAIN knob jumped and came back (2026-12-25). The rig's own value stays until then.
+  if (id == kModelGain && std::chrono::steady_clock::now() < m_gainShown) { m_gainLate = v; return; }
   // Anything else is a value: the profile's amp parameters after a measurement (edits: the rig changed, STORE
   // writes them), or what the DSP reports in passing (Return Level, LEDs, AmpModelGain...): the model only.
   const bool edit = id < 16000 && m_prof.phase == ProfPhase::Collecting;
