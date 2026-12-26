@@ -119,9 +119,10 @@ bool MiniSqlite::walk(uint32_t pn, const std::function<void(int64_t, const std::
   const uint16_t nCells = be16(h + 3);
   const uint8_t* ptrs = h + (type == 0x05 ? 12 : 8);
   const uint8_t* end = pg + m_usable;
+  if (ptrs + 2 * nCells > end) return false;
   for (uint16_t i = 0; i < nCells; ++i) {
     const uint16_t off = be16(ptrs + 2 * i);
-    if (off >= m_usable) return false;
+    if (off + 4u > m_usable) return false;
     const uint8_t* c = pg + off;
     if (type == 0x05) {          // interior table page: left child, rowid key
       if (!walk(be32(c), row, depth + 1)) return false;

@@ -56,6 +56,8 @@ echo "== iPlug2 patches (vst/patches/iplug2-*.patch) =="
 #   iplug2-app-select-channels.patch (2026-12-17): Preferences stored the chosen input / output channel pair (in1 / out1) but InitAudio always
 #   opened the stream at firstChannel 0, so an interface with more than 2 inputs / outputs could only use 1-2. Now the stream starts at the chosen
 #   channel. Also saves settings.ini as soon as the stream is running, not only when Preferences is closed with OK.
+#   iplug2-au-bypass.patch (2026-12-26): the Audio Unit's bypass switch deactivated the plug-in: the emulated DSP was torn down and bypass off meant
+#   1.5 s of silence. Also a preset name of more than 63 bytes in the state a host hands back was written past its buffer.
 #   iplug2-midi-out.patch (2026-12-24): the standalone app and the Audio Unit sent every MIDI message with three bytes; a Program
 #   Change has two, and the third was read as another Program Change (running status), to program 1. And in a VST3 host that takes
 #   no MIDI from the plug-in, the messages were kept forever.
@@ -65,6 +67,8 @@ echo "== iPlug2 patches (vst/patches/iplug2-*.patch) =="
 #   iplug2-vst3-program-change.patch (2026-12-13): iPlug2's VST3 wrapper has no Program Change in its IMidiMapping, so
 #   REAPER (which delivers PCs to a VST3 only that way) never reached ProcessMidiMsg. Adds a "Program Change" parameter
 #   (controller 130, program / 127), maps every MIDI channel to it, and reads kLegacyMIDICCOutEvent as MIDI too.
+#   2026-12-26: every point of a controller, in the order played (it took the last one per block), and value / 127 rounded (from a host that
+#   computes it in single precision half of the values arrived one too low, 1 as 0).
 #   iplug2-webview-site.patch (2026-12-22): iPlug2's macOS web view is made for a plug-in's own HTML UI; for a web site (Rig Exchange)
 #   it cancelled every key outside <input type=text> (no typing into a password field), gave Cmd+C / V / X / A to the host's menu
 #   (the standalone app has no Edit menu), took a download only by its MIME type, and lost the path of one of two downloads at a

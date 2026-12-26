@@ -142,6 +142,17 @@ if(WIN32)
   endforeach()
 endif()
 
+# VST3 has no MIDI Control Change events: a host sends each one as a parameter it asks the plug-in for, per channel. iPlug2 makes them for
+# channel 1 only, and its other channels came in as channel 1: with Settings > MIDI channel 2-16 a VST3 heard nothing (2026-12-26).
+if(TARGET ${PROJECT_NAME}-vst3)
+  target_compile_definitions(${PROJECT_NAME}-vst3 PRIVATE VST3_NUM_MIDI_IN_CHANS=16 VST3_NUM_CC_CHANS=16)
+endif()
+
+# The 128 "presets" are MIDI programs for a VST3 host (KernAmp.h, kNumPresets). In an Audio Unit host's preset menu they did nothing.
+if(TARGET ${PROJECT_NAME}-au)
+  target_compile_definitions(${PROJECT_NAME}-au PRIVATE AU_NO_PRESETS)
+endif()
+
 # Embed Windows resources (the Roboto font) into the VST3 too. iPlug2's iplug_add_plugin only
 # compiles resources/main.rc into the APP target -- the VST3 gets no embedded font, so LoadFont
 # fails in-host and text does not render (the UI looks all-black). Add the .rc to the VST3 here.

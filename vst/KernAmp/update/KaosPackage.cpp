@@ -196,7 +196,7 @@ bool UnpackKaos(const std::vector<uint8_t>& d, std::vector<KaosComponent>& comps
     while (!name.empty() && (name.front() == ' ' || name.front() == '\t')) name.erase(name.begin());
     std::replace(name.begin(), name.end(), '\\', '/');
     while (!name.empty() && name.front() == '/') name.erase(name.begin());
-    if (name.empty() || name.back() == '/' || dirs.count(name)) name = "unnamed_" + hex8(F) + ".bin";
+    if (name.empty() || name.back() == '/' || name.find("..") != std::string::npos || dirs.count(name)) name = "unnamed_" + hex8(F) + ".bin";
     if (written.count(name)) {
       int k = 2;
       while (written.count(name + "." + std::to_string(k))) ++k;
@@ -218,6 +218,7 @@ bool WriteComponents(const std::vector<KaosComponent>& comps, const std::string&
     std::ofstream f(path, std::ios::binary | std::ios::trunc);
     if (!f) { err = "cannot write " + path; return false; }
     f.write((const char*)c.data.data(), (std::streamsize)c.data.size());
+    f.close();   // a full disk shows here
     if (!f) { err = "cannot write " + path; return false; }
   }
   return true;

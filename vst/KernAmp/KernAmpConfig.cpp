@@ -16,6 +16,7 @@
 
 #include "KernAmpConfig.h"
 
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
@@ -192,7 +193,8 @@ bool SaveConfig(const Config& cfg)
     if (sep != std::string::npos)
         MakeDirsRecursive(path.substr(0, sep));
 
-    std::ofstream f(path, std::ios::binary | std::ios::trunc);
+    const std::string tmp = path + ".part";   // then renamed: a full disk or another instance reading now must not cost the settings
+    std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
     if (!f) return false;
 
     f << "{\n"
@@ -208,7 +210,12 @@ bool SaveConfig(const Config& cfg)
       << "  \"owner\": \"" << JsonEscape(cfg.owner) << "\",\n"
       << "  \"deviceName\": \"" << JsonEscape(cfg.deviceName) << "\"\n"
       << "}\n";
-    return f.good();
+    f.close();
+    if (!f) { std::remove(tmp.c_str()); return false; }
+#ifdef _WIN32
+    std::remove(path.c_str());   // its rename does not replace
+#endif
+    return std::rename(tmp.c_str(), path.c_str()) == 0;
 }
 
 } // namespace kernamp

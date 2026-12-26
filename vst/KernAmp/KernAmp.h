@@ -250,6 +250,13 @@ private:
   int mNrpnMsb = -1, mNrpnLsb = -1, mNrpnValMsb = 0, mModeBeforeTuner = -1;
   bool mTunerByVolume = false;   // the volume pedal opened the tuner
   void HandleMidiCC(int cc, int value);   // UI thread
+  void HandleMidi();                      // UI thread: what ProcessMidiMsg stored
+  void IdleRack(int settleMs);            // UI thread: mRack.Idle, and what follows a new rig
+  // Offline bounce, audio thread: see WaitForIdle. mIdles is odd while OnIdle runs
+  void WaitForIdle(int nFrames);
+  std::atomic<uint32_t> mIdles{0};
+  double mSinceIdle = 0;                  // seconds of audio since it waited
+  bool mNoIdle = false;                   // nobody idles in this bounce
 
   // Hero spectrum analyzer: the amp output is pushed from the audio thread; the FFT runs on the
   // main thread (OnIdle). Cheap -- it never touches the DSP.

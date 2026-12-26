@@ -49,6 +49,7 @@ bool writeFile(const fs::path& p, const std::vector<uint8_t>& d, std::string& er
     std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
     if (!f) { err = "cannot write " + tmp.u8string(); return false; }
     f.write((const char*)d.data(), (std::streamsize)d.size());
+    f.close();   // a full disk shows here
     if (!f) { err = "cannot write " + tmp.u8string(); fs::remove(tmp, ec); return false; }
   }
   fs::rename(tmp, p, ec);
@@ -239,7 +240,7 @@ int PerfBank::MetaValue(const std::vector<uint8_t>& meta, int id) {
   const int event = valueEvent(id, n);
   const uint8_t* p = MetaValues(const_cast<std::vector<uint8_t>&>(meta), event, n);   // only read
   int v = 0;
-  for (int k = 0; p && k < 5; ++k) v = v << 7 | p[5 * (id - event) + k];
+  for (int k = 0; p && k < 5; ++k) v = (int)((uint32_t)v << 7 | p[5 * (id - event) + k]);
   return v;
 }
 
@@ -253,7 +254,9 @@ void PerfBank::SetMetaValue(std::vector<uint8_t>& meta, int id, int value) {
     meta.resize(meta.size() + 5 * n, 0);
     meta.push_back(0xF7);
   }
-  uint8_t* p = MetaValues(meta, event, n) + 5 * (id - event);
+  uint8_t* p = MetaValues(meta, event, n);
+  if (!p) return;   // a damaged file: what is behind the damage is not found
+  p += 5 * (id - event);
   for (int k = 4; k >= 0; --k, value >>= 7) p[k] = (uint8_t)(value & 0x7F);
 }
 

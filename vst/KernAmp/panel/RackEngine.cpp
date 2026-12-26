@@ -129,9 +129,12 @@ bool writeFile(const std::string& path, const std::vector<uint8_t>& b) {
     std::ofstream o(tmp, std::ios::binary | std::ios::trunc);
     if (!o) return false;
     o.write((const char*)b.data(), (std::streamsize)b.size());
-    if (!o) return false;
+    o.close();   // a full disk shows here
+    if (!o) { std::remove(tmp.c_str()); return false; }
   }
-  std::remove(path.c_str());   // Windows rename does not replace
+#ifdef _WIN32
+  std::remove(path.c_str());   // its rename does not replace
+#endif
   return std::rename(tmp.c_str(), path.c_str()) == 0;
 }
 
@@ -782,6 +785,7 @@ void RackEngine::prepareRig(bool keepFirmware) {
   } else if (!m_settings.rigPath.empty()) {
     got = readFile(m_settings.rigPath, bytes);
     if (got) m_browseRig = m_settings.rigPath;
+    else if (m_error.empty()) m_error = "cannot read " + m_settings.rigPath;
   }
   m_panel.SetFirmware(&m_fw);
   std::map<int, int> edits;   // changes of the rig that are not in its file: what was changed before (m_unsaved), and locked modules
@@ -915,6 +919,12 @@ KemperCore* RackEngine::BeginBlock(bool offline, double budgetSec) {
   // Count the block in before looking at any engine state -- including the claim, which may start the
   // warm thread. releaseEngine waits for this count to drop before tearing anything down.
   m_inBlock.fetch_add(1, std::memory_order_seq_cst);
+  if (offline && budgetSec > 0) {   // now() goes at the pace of the audio
+    const auto t = std::chrono::steady_clock::now();
+    if (m_offlineAt.time_since_epoch().count())
+      m_offlineAhead.fetch_add(std::llround(budgetSec * 1e9) - std::chrono::nanoseconds(t - m_offlineAt).count(), std::memory_order_relaxed);
+    m_offlineAt = t;
+  } else m_offlineAt = {};
   // The engine is created at the first audio block, never in a constructor: hosts construct many plugin
   // instances while scanning. Every instance has its own engine. Until 2026-11-19 only one engine could
   // run per process (a process-wide claim, other instances showed "engine in use"), because dsp56kEmu kept
@@ -1097,6 +1107,10 @@ void RackEngine::DrainWrites(KemperCore& core) {
       if (onSent) onSent(-1, slot);
       continue;
     }
+    if (c.id == 16067) {   // PROFILER: an Abort right behind its Start (a double click) can crash the firmware's program, 256 frames later it never did
+      if (c.value || core.isRigLoading()) m_startAt = core.frameCount();
+      if (!c.value && core.frameCount() - m_startAt < 512) break;   // this and what follows it: in one of the next blocks
+    }
     send(c.id, c.value);
     if (c.id == 16000) m_inFrame = c.value != 0;
     for (Twice& w : m_twice)
@@ -1160,8 +1174,8 @@ bool RackEngine::Idle(int settleMs) {
     m_wahToVolume = now;
   }
   if (m_morphRamp.on) {   // CC 80 (morph button): ramp to the morph / base sound over the rig's Rise / Fall time
-    const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - m_morphRamp.start).count();
-    const double k = m_morphRamp.seconds > 0 ? std::min(1.0, t / m_morphRamp.seconds) : 1.0;
+    const double t = std::chrono::duration<double>(now() - m_morphRamp.start).count();
+    const double k = m_morphRamp.seconds > 0 ? std::max(0.0, std::min(1.0, t / m_morphRamp.seconds)) : 1.0;
     const int pos = m_morphRamp.from + (int)std::lround((m_morphRamp.to - m_morphRamp.from) * k);
     if (pos != m_morphPos) setMorph(pos);
     if (k >= 1.0) m_morphRamp.on = false;
@@ -1220,6 +1234,12 @@ bool RackEngine::Idle(int settleMs) {
   const bool force = m_forceReload;
   m_forceReload = false;
   if (target == m_settings.rigPath && !force) { m_dropChanges = false; return false; }
+  if (IsFilePath(target) && !std::ifstream(target).good()) {   // deleted since it was listed: what plays goes on
+    m_dropChanges = false;
+    notice("Load", "cannot read " + target.substr(target.find_last_of("\\/") + 1));
+    m_redraw = true;
+    return false;
+  }
   RackSettings s = m_settings;
   s.rigPath = target;
   ChangeRig(s);   // live into the running engine, or a re-warm
@@ -1814,6 +1834,7 @@ bool RackEngine::TextWanted(std::string& text) {
 }
 
 void RackEngine::TextEntered(const std::string& text) {
+  if (!IsRigText(text)) { notice("not stored", kRigTextOnly); return; }
   if (m_dlg == Dlg::Name) {
     m_typed = text;
     showName();
@@ -2305,6 +2326,7 @@ bool RackEngine::SetRigFileTag(const std::string& path, int id, const std::strin
 }
 
 bool RackEngine::RenameRig(const std::string& name) {
+  if (!IsRigText(name)) { notice("Rename", kRigTextOnly); return false; }
   if (!name.empty() && m_haveRig && IsFilePath(m_settings.rigPath)) {   // a rig file: the name goes into it now
     std::string err;
     if (SetRigFileTag(m_settings.rigPath, 1, name, err)) { notice("Rename", name); return true; }
@@ -2323,6 +2345,7 @@ std::string RackEngine::PerformanceName() const {
 
 // The performance's own name (extended string 16384 of its meta track)
 bool RackEngine::RenamePerformance(const std::string& name) {
+  if (!IsRigText(name)) { notice("Rename", kRigTextOnly); return false; }
   const bool ok = !name.empty() && SetPerformanceString(m_perfIndex, 16384, name);
   notice("Rename", ok ? name : name.empty() ? "empty name" : m_error);
   return ok;
@@ -2378,6 +2401,7 @@ bool RackEngine::editPerf(int index, const std::function<void(PerfBank::Perf&)>&
     std::copy_n(old.begin() + 12, 2, out.begin() + 12);
     if (!writeFile(file, out)) { m_error = "cannot write " + file; return false; }
   }
+  m_error.clear();
   m_perfLib.invalidate();
   Performances();
   if (Mode() == 3) updatePerformView();
@@ -2413,16 +2437,20 @@ bool RackEngine::StoreRig(bool asNew, std::string* written, const std::string& n
     ext = ".kipr";
     if (dir.empty()) { m_error = "store: no rig folder"; return false; }
   }
-  std::string path = m_settings.rigPath;
+  std::string path = m_settings.rigPath, backup;
   if (asNew) {
     path = uniquePath(dir, safeName(name.empty() ? RigName() : name), ext);
   } else {
     // keep the previous version: <folder>/Trash/<file> <date time>
     makeDir(dir + "/Trash");
-    const std::string backup = uniquePath(dir + "/Trash", stem + " " + timestamp(), ext);
+    backup = uniquePath(dir + "/Trash", stem + " " + timestamp(), ext);
     if (std::rename(m_settings.rigPath.c_str(), backup.c_str()) != 0) { m_error = "store: cannot back up " + m_settings.rigPath; return false; }
   }
-  if (!writeFile(path, out)) { m_error = "store: cannot write " + path; return false; }
+  if (!writeFile(path, out)) {
+    m_error = "store: cannot write " + path;
+    if (!backup.empty()) std::rename(backup.c_str(), path.c_str());   // the rig as it was
+    return false;
+  }
   KiprRig r;
   if (ParseKipr(out, r, err)) m_rig = r;   // the model keeps pointing at m_rig
   m_rigBytes = m_ownBytes = out;
@@ -2433,6 +2461,7 @@ bool RackEngine::StoreRig(bool asNew, std::string* written, const std::string& n
   m_panel.ClearEdits();
   if (path != m_settings.rigPath) setRigPath(path);
   if (written) *written = path;
+  m_error.clear();   // of a try before this one
   return true;
 }
 
@@ -2630,8 +2659,9 @@ bool RackEngine::putPerformance(int index, const Performance& from) {
 
 bool RackEngine::ExportRig(const std::string& rig, const std::string& to) {
   std::vector<uint8_t> b;
-  m_error = "cannot write " + to;
-  return readFile(rig, b) && writeFile(to, b);
+  const bool ok = readFile(rig, b) && writeFile(to, b);
+  m_error = ok ? "" : "cannot write " + to;   // the status line shows it
+  return ok;
 }
 
 bool RackEngine::ExportPerformance(int index, const std::string& to) {
@@ -2642,8 +2672,9 @@ bool RackEngine::ExportPerformance(int index, const std::string& to) {
   PerfBank::Perf p;
   p.meta = from.meta;
   for (size_t k = 0; k < 5; ++k) p.slots[k] = kiprTrack(from.slots[k].rig);
-  m_error = "cannot write " + to;
-  return writeFile(to, PerfBank::KipfFile(p));
+  const bool ok = writeFile(to, PerfBank::KipfFile(p));
+  m_error = ok ? "" : "cannot write " + to;
+  return ok;
 }
 
 bool RackEngine::MovePerformance(int from, int to) {
@@ -3797,7 +3828,7 @@ void RackEngine::toggleFavorite() {
   m_error = "not possible for this rig";
   const std::string tag = on ? m_owner : "";
   if (!(IsFilePath(path) ? SetRigFileTag(path, 5, tag, m_error) : SetRigString(5, tag))) notice("Favorite", m_error);
-  else ShowKnobValue("Favorite", on ? "Yes" : "No");
+  else { m_error.clear(); ShowKnobValue("Favorite", on ? "Yes" : "No"); }
 }
 
 PanelModel::KeyLook RackEngine::keyLook(const std::string& what) const {
@@ -3977,7 +4008,7 @@ void RackEngine::startMorphRamp(int to) {
   m_morphRamp.from = m_morphPos;
   m_morphRamp.to = to;
   m_morphRamp.seconds = morphRampSeconds(to > m_morphPos) * std::abs(to - m_morphPos) / 16383.0;
-  m_morphRamp.start = std::chrono::steady_clock::now();
+  m_morphRamp.start = now();
 }
 
 void RackEngine::morphButton(bool press) {
@@ -4013,9 +4044,8 @@ void RackEngine::effectButton(int i, bool press, bool latch) {
   // A quick press latches; held for a second or more the button is momentary: the release puts back what the press
   // switched (manual 14.2, "Latched / Momentary")
   auto& was = m_fxBtnWas[i];
-  const auto now = std::chrono::steady_clock::now();
-  if (press) { m_fxBtnAt[i] = now; was.clear(); }
-  if (!press && now - m_fxBtnAt[i] < std::chrono::seconds(1)) was.clear();
+  if (press) { m_fxBtnAt[i] = now(); was.clear(); }
+  if (!press && now() - m_fxBtnAt[i] < std::chrono::seconds(1)) was.clear();
   // freeze / infinity / rotary speed are playing controls (not rig edits), as with CC 33-35; the rest (module and
   // fixed-effect switches) are edits, as the module keys
 

@@ -959,7 +959,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   9 永远够不到（要重开插件）。现在 `PanelModel::PressSoftButton` 按值列表（`listText` + 参数 min / max）循环并回绕。验证：`FirmwareUi` 小 harness 读出
   `MainOutputSourceList` 0..10；**没有在真机 / 宿主里按键试过**。
 - **REAPER 里 Program Change 无效**：iPlug2 的 VST3 封装的 IMidiMapping 没有 Program Change；REAPER 对 VST3 实际是改插件的 program 参数（`kIsProgramChange`，
-  只有 `NPresets() > 0` 才有）。第一版补丁只加了控制器 130 的映射，所有者反馈仍无效。现在：`kNumPresets = 128`（"Program 1..128"，只为给宿主一个程序列表，
+  只有 `NPresets() > 0` 才有）。第一版补丁只加了控制器 130 的映射，所有者反馈仍无效。现在：`kNumPresets = 128`（"Program 1..128"，只为给宿主一个程序列表（2026-12-26 起 AU 没有），
   不是真预设），补丁给 `IPlugAPIBase` 加了虚函数 `OnHostProgramChange(idx)`，`IPlugVST3_ControllerBase` 收到 program 参数时先调它，`KernAmp` 重写成存进
   `mPendingProgram`（不走 `RestorePreset`，否则会把工程状态 / 宿主参数重置）。补丁（`vst/patches/iplug2-vst3-program-change.patch`，bootstrap 自动打）同时保留
   控制器 130 映射（所有通道）和 `kLegacyMIDICCOutEvent` 输入。补丁对固定版本 `git apply --check` 通过；**没有编译整个插件，没在 REAPER 里试**。
@@ -1868,3 +1868,38 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   - 新的 `tests/uitest/midi_test.py`（macOS 构建每次跑，只是信息）：真的 App + 一个虚拟的 CoreMIDI 踏板。后插上的 1.6 s 听到，拔了再插 2.8 s（run 51845855237 旁边只跑这个测试的临时 workflow，用 run 51844319065 构建的 App；已删）。它的第三项（重开 App）没过，因此找到了上面同名设备那个错；修好后全部通过（run 51846062518，`7d7083e`；引擎单元测试、`exchange_test`、auval 也都通过）。
   - `rack_e2e` 336 通过，失败的只有和以前一样的 7 项；随机测试插件 + App 约 18000 步没有不一致。
 - **没验证**：真机对照听感、真实踏板。
+
+## 2026-12-26 再找一轮 bug（所有者：“หาbugละแก้อีกรอบ เอาแบบละเอียดๆ”）
+
+办法：上一轮的随机测试之外，换几个没查过的地方：真实的 VST3 封装（在 Linux 上编译 iPlug2 的封装 + VST3 SDK，自己当宿主）、离线导出时的 MIDI、8–384 kHz 和各种块大小、文件不见 / 磁盘满 / 泰文名字、损坏的文件（变异测试 + ASan / UBSan）、
+真实界面上随机乱点（音频线程和真实固件同时跑）。下面除了注明“只读代码”的，都是先看到错再改的。
+
+- **VST3：MIDI 通道和 CC 的值不对**（`iplug2-vst3-program-change.patch` 扩充，`CMakeLists.txt` 的 `VST3_NUM_MIDI_IN_CHANS / VST3_NUM_CC_CHANS = 16`）：VST3 没有 CC 事件，宿主把 CC 当参数送来，按通道分开；iPlug2 只为通道 1 做了参数，其他通道都变成通道 1，
+  所以 Settings... > MIDI channel 选 2–16 时 VST3 什么都收不到。值也取整错：宿主用单精度算时一半的值小 1（1 变成 0）；同一块里同一个 CC 只取最后一个点（踏板的 127 和 0 只剩 0）。现在 16 个通道各有参数、四舍五入、所有点按先后送。18432 种组合：以前错 17280，现在 0。
+  代价：宿主看到的（不能自动化的）参数 144 → 2109 个（JUCE 插件也是这样）；自己的参数号没变。
+- **AU**（只读代码，新补丁 `iplug2-au-bypass.patch`、`AU_NO_PRESETS`）：宿主按 bypass 会把 DSP 拆掉，关掉 bypass 要静音约 1.5 s；预设名超过 63 字节写出缓冲区；预设菜单里的 128 个 "Program n" 没有作用，去掉了。
+- **离线导出时 MIDI 和 Morph 晚到**：它们由界面线程每 20 ms 处理，导出比实时快几倍就晚几倍（Rise 2 s 变成 2.9 s；PC 晚 20–30 ms）。现在导出时音频线程等界面线程（`KernAmp::WaitForIdle`，只在有 MIDI 或 Morph 渐变时；等不到 300 ms 就不再等：有的宿主在界面线程上导出），
+  Morph 渐变和效果键的“按住 1 s”用跟着音频走的时钟（`RackEngine::now()`）。实时播放不变。
+- **和 Program Change 同时发的 CC 丢了**：“换这个音色，并打开 Morph”放在同一点时，CC 先给了旧音色。现在 `KernAmp::HandleMidi`：先 CC 32，再换音色并立刻加载，再按顺序做其他 CC。
+- **PROFILER 里很快地按两下 Start 会让 DSP 死掉**（从此没有声音，直到重新加载）：Start 和 Abort（16067 = 1 / 0）在同一个音频块里紧挨着到达时，固件的程序会跳到不存在的地址（解释器和 JIT 都一样；同一段录音 10 个时刻里 4 个；隔 256 帧以上 70 次一次也没有）。真机会不会这样不知道。
+  现在 `DrainWrites` 让 Abort 至少等 512 帧（12 ms）。找法：把 `KemperCore` 收到的全部东西录下来重放，再二分去掉消息，最后只剩这两条。
+- **文件**：
+  - 音色文件不见了（移走、改名、外接硬盘没插）：以前不出声地换成别的或什么都没有。现在在播放的继续播放并提示；重开工程找不到音色时状态栏写 "the project's rig is not there: <路径>"。
+  - 磁盘满：以前可能留下写了一半的音色 / 演出 / config.json。现在写完检查，再改名；Replace 写失败时把原件从 Trash 放回去。
+  - 重新导入 kaos.bin 会把用户改过的出厂音色盖掉：现在已有的文件留着（删掉的和空的会补回来）。
+  - **名字只能用英文**（音色文件里是 7 位字符）：以前泰文名字存成 "????"。现在拒绝并说明。文件名和文件夹名可以是泰文。
+  - 损坏的演出文件会崩溃（`PerfBank::SetMetaValue`），损坏的 `factory.db` 会越界读（`MiniSqlite`）；更新包里带 ".." 的组件名不再当作路径。
+- **状态栏里不对的错误**：导出成功、加星成功之后仍写着 "cannot write ..." / "not possible for this rig"，直到下次换音色。
+- 宿主给的块比它声明的大时会越界（只读代码；`ProcessBlock` 的 1:1 路径现在先加大缓冲）。
+
+**检查**（Linux，真实 14.2.2 固件）：
+- `rack_e2e` 加了 5 条：341 通过，失败的只有和以前一样的 7 项。`profile_e2e` 通过。`rm_net_test` 仍是 Linux 文件时间的那 4 项。
+- 随机测试：插件约 16000 步、App 约 5500 步，没有不一致。真实界面乱点：ASan 6 个种子、普通构建约 10 个，每个约 1000–1700 步；只找到上面 PROFILER 那个。
+- 变异测试（ASan / UBSan）：音色约 6 万个、演出 2.4 万个、CBOR 17 万个、更新包 130 个、损坏的工程 755 个，没有崩溃。
+- 8–384 kHz、块 1–1024：220 Hz 仍是 220.0 Hz，没有 NaN 和欠载。MIDI / Morph 的时刻在实时和离线下都量过（ThreadSanitizer 没有报告）。同一个更新包导入两次。Rig Manager 的 772 项和面板的旧测试通过（我自己脚本里 10 条过时的预期在旧代码上也一样失败）。
+- 12 个 iPlug2 补丁在固定版本的干净副本上按顺序都能打上。
+- 看到、没改的：稳定正弦在 "2 - Crunch" 里电平会慢慢漂 3.5 dB（所有采样率一样，推测是音色里很慢的调制）。
+
+- macOS 构建通过（run 51948972140，`bb08708`，全部代码）：引擎单元测试（arm64 和 Rosetta）、`rm_net_test`、`exchange_test`、`midi_test` 和 auval 也都通过。
+
+**没验证**：在 DAW 里（VST3 的通道、AU 的 bypass、各宿主的导出）；真实踏板；真机对照。

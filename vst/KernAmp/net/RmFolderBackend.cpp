@@ -494,6 +494,7 @@ bool putFile(const fs::path& p, const std::vector<uint8_t>& d) {
   std::ofstream f(p, std::ios::binary | std::ios::trunc);
   if (!f) return false;
   f.write((const char*)d.data(), (std::streamsize)d.size());
+  f.close();
   return (bool)f;
 }
 

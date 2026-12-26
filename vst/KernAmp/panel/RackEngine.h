@@ -416,6 +416,7 @@ class RackEngine {
   // warms synchronously), then -- only if it returned an engine -- DrainWrites + render, then EndBlock.
   // budgetSec: the host block's length (nFrames / sample rate), for the Dropouts count; 0 = not measured.
   KemperCore* BeginBlock(bool offline, double budgetSec = 0);
+  bool Morphing() const { return m_morphRamp.on; }   // any thread: a Morph ramp is on its way (Idle moves it)
   void EndBlock();
   void DrainWrites(KemperCore& core);
   // A program change for an external MIDI device, sent when a performance slot is loaded; false: none is waiting. Every block.
@@ -515,6 +516,7 @@ class RackEngine {
   struct Twice { int id; bool due = false; uint16_t value = 0; size_t at = 0; };   // at: the frame it had gone in by; 0 = not yet
   Twice m_twice[3] = {{1287}, {1545}, {1546}};   // audio thread, but for the ids
   bool m_inFrame = false;                        // audio thread
+  size_t m_startAt = 0;                          // audio thread: the frame PROFILER's Start went out
   // What the engine has been told on top of its rig stream, so a new engine for the same rig can be told
   // again (Release; see warm()). m_dspWrites: UI side, the last value per NRPN queued for the DSP since the
   // rig was loaded (Configure clears it). m_replay: the copy Release hands to the next warm-up; like
@@ -659,7 +661,14 @@ class RackEngine {
   // DSP like any write. The rig's Morph values are in the model (PanelModel::MorphTargets).
   double m_morphAcc = 0;               // fractional steps of EditMorphTarget
   int m_morphPos = 0;
-  struct MorphRamp { bool on = false; int from = 0, to = 0; double seconds = 0; std::chrono::steady_clock::time_point start; } m_morphRamp;
+  // The clock of what is timed in the music (Morph's Rise / Fall, a held effect button): in an offline bounce it goes at the pace of the
+  // audio. By the wall clock a Morph took as many times longer as the bounce was faster than real time (2026-12-26).
+  std::chrono::steady_clock::time_point now() const {
+    return std::chrono::steady_clock::now() + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::nanoseconds(m_offlineAhead.load(std::memory_order_relaxed)));
+  }
+  std::atomic<int64_t> m_offlineAhead{0};                  // ns
+  std::chrono::steady_clock::time_point m_offlineAt{};     // audio thread: the last offline block
+  struct MorphRamp { std::atomic<bool> on{false}; int from = 0, to = 0; double seconds = 0; std::chrono::steady_clock::time_point start; } m_morphRamp;
   void setMorph(int position);
   void sendMorph();
   double morphRampSeconds(bool rise) const;
