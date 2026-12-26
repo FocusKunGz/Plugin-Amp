@@ -764,13 +764,24 @@ int main(int argc, char** argv) {
     check(d.lookahead == RackEngine::kLiveLookahead && d.lookaheadMismatches == 0 && R.rms() > -50,
           "LIVE: output 64 frames early, every early sample final, still audible",
           std::to_string(d.lookahead) + " frames, " + std::to_string(d.lookaheadMismatches) + " mismatches, " + fmtd(R.rms()) + " dBFS");
+    {   // with Constant Latency off the firmware laid its blocks out again every 4 s, a jump in the output; the looped input does not show it
+      const std::vector<int32_t> was = R.input;
+      R.input.resize(44100 * 3 + 17);
+      uint32_t x = 1;
+      for (size_t i = 0; i < R.input.size(); ++i) {   // bursts of noise that die away
+        x = x * 1664525u + 1013904223u;
+        R.input[i] = (int32_t)(0.3 * (int32_t)x / 256.0 * std::exp(-(double)(i % 30011) / 4000.0));
+      }
+      R.pos = 0;
+      R.render(10);
+      const uint64_t jumps = e.GetDspInfo().lookaheadMismatches - d.lookaheadMismatches;
+      check(jumps == 0, "no jump in the output while playing", std::to_string(jumps) + " frames");
+      R.input = was;
+      R.pos = 0;
+    }
     act(R, [&] { e.HandleKnob(RackKnob::Gain, 0.3); });
     const auto list = e.BrowseList();
     const std::string before = e.Settings().rigPath;
-    // Counted across the rig change only (2026-11-20). Until rig changes went into the running engine, the change
-    // re-warmed and the new engine's count started at 0. On 6505 #2 with this input the engine itself hands out
-    // ~70 early frames that are not final every few seconds, with or without edits (latency_probe, WAV input,
-    // 6.8 s: 70 frames at -81 dBFS output, difference -87.6 dBFS -- inaudible); that is not what this checks.
     const uint64_t mm0 = e.GetDspInfo().lookaheadMismatches;
     for (const auto& p : list) if (p != before) { e.SelectRig(p, false); break; }
     e.Idle(0);
@@ -779,6 +790,21 @@ int main(int argc, char** argv) {
     check(e.Settings().rigPath != before && d.lookahead == RackEngine::kLiveLookahead && d.lookaheadMismatches == mm0,
           "LIVE: a rig change after a GAIN edit, no mismatch from the change", e.Settings().rigPath.substr(e.Settings().rigPath.find_last_of('/') + 1) +
           ", " + std::to_string(d.lookahead) + " frames, " + std::to_string(d.lookaheadMismatches - mm0) + " new mismatches (" + std::to_string(mm0) + " before)");
+    {   // a wah (in this other rig, which is left right after): Manual and Pedal Range reach the DSP as they are, but not past the top of its sweep
+      if (e.Model().OpenModule() != Module::X) e.HandleButton(RackButton::X);
+      e.Model().SetType(1);
+      const auto send = [&](int manual, int range) {
+        e.Model().SetValue(7168 + 8, manual);
+        e.Model().SetValue(7168 + 10, range);
+        e.Flush(nullptr);
+        R.render(1);
+        return std::pair<int, int>(R.delivered[7168 + 8], R.delivered[7168 + 10]);
+      };
+      const auto mid = send(6881, 10158), top = send(16383, 16383), low = send(0, 16383);
+      check(mid == std::pair<int, int>(6881, 10158) && top == std::pair<int, int>(kWahTop, 8192) && low == std::pair<int, int>(0, 8192 + kWahTop / 2),
+            "wah: Manual and Pedal Range as in the rig, up to the end of the sweep", std::to_string(top.first) + " / " + std::to_string(low.second));
+      e.HandleButton(RackButton::Exit);
+    }
     e.SelectRig(before, false);
     e.Idle(0);
     e.SetLiveMode(false);
@@ -2778,7 +2804,8 @@ int main(int argc, char** argv) {
         RackSettings sb = s2;
         sb.rigPath = rigB;
         RackEngine d;
-        d.Configure(sb, &text);
+        const std::string old = text + "set 16291 0\n";   // Constant Latency off, in a project from before 2026-12-26: not taken over
+        d.Configure(sb, &old);
         const bool same = d.HaveRig() && amp.count(0x11) && d.Rig().blobs.count(0x11) && d.Rig().blobs.at(0x11) == amp.at(0x11) && d.Rig().blobs.at(0x31) != amp.at(0x31);
         check(d.IsLocked(Module::Amp) && same && d.Model().Value(nGain) == 2222 && d.Session() == text, "switched off and on: the locked amp plays in the next rig, with its profile", std::to_string(text.size()) + " bytes");
         click(RackButton::Lock);

@@ -185,8 +185,9 @@ std::string uniquePath(const std::string& dir, const std::string& stem, const st
   return p;
 }
 
-// The device's own settings among the DSP's parameters: the tuner's mute; volumes, outputs, options (ProfMIDI.xml)
-bool isSetting(int n) { return n == 16081 || n == 16083 || (n >= 16256 && n < 16384); }
+// The device's own settings among the DSP's parameters: the tuner's mute; volumes, outputs, options (ProfMIDI.xml).
+// Not Constant Latency, which queueDsp holds on (projects saved before that have it as 0)
+bool isSetting(int n) { return n == 16081 || n == 16083 || (n >= 16256 && n < 16384 && n != 16291); }
 
 std::string toHex(const std::vector<uint8_t>& b) {
   std::string s;
@@ -1058,10 +1059,12 @@ void RackEngine::Flush(const Mirror& mirror) {
 }
 
 void RackEngine::queueDsp(int n, int v) {
-  for (int base : kSlots) {   // wah Manual: see IsSqueezedWahType (Kipr.h)
-    if (IsSqueezedWahType(m_panel.Value(base, 0))) {
-      if (n == base + 8) v = WahManualToDsp(v);
-      else if (n == base + 10) v = WahRangeToDsp(v);
+  for (int base : kSlots) {   // see IsCappedWahType (Kipr.h)
+    if (IsCappedWahType(m_panel.Value(base, 0))) {
+      if (n == base + 8) {
+        v = WahManualToDsp(v);
+        if (m_panel.Value(base + 10, -1) >= 0) queueDsp(base + 10, m_panel.ShownValue(base + 10));   // its limit moved
+      } else if (n == base + 10) v = WahRangeToDsp(m_panel.ShownValue(base + 8), v);
     }
     if (n == base)   // to or from such a type: what the DSP has for these two is another number, even if they stay the same here
       for (int k : {8, 10})
@@ -1069,6 +1072,10 @@ void RackEngine::queueDsp(int n, int v) {
   }
   if (n == 512 && tempoParam() != 512) v = perfTempo();
   if (v && std::find(std::begin(kFixedFx), std::end(kFixedFx), n - 1) != std::end(kFixedFx)) queueDsp(n - 1, 1);   // a fixed effect: switched on, it has to be armed
+  // Constant Latency stays on (2026-12-26). Off, the firmware tries every 2758 blocks (4 s) to play its blocks earlier, going by how
+  // busy the DSP measures itself. On the emulated DSP the first step of that already reads as an overload, so it goes back and lays
+  // its blocks out again: the output jumped, on every rig, mostly in the quiet end of a note. The latency never got lower.
+  if (n == 16291) v = 1;
   m_unsent[n] = v;
   // Profiling/StopStart and Profiling/PostProfiling are commands (start / abort a measurement, refine), not
   // settings: a new engine must not be told to start measuring again. Everything else is a state.

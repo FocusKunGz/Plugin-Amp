@@ -97,15 +97,11 @@ std::vector<int> padValues(int nrpnbase, const std::vector<int>& vals, const Fir
   return out;
 }
 
-// Wah Manual (unit offset 8) of the wah types: see IsSqueezedWahType in Kipr.h. The DSP maps it through a pitch table whose top
-// interval (Y:$400AC) puts the resonance above Nyquist (the whole sound disappears from about 15800 up), and the owner finds the
-// useful sweep ends at 3 on the 0..10 knob. Same rule in tools/kipr2stream.py and RackEngine::queueDsp.
-std::vector<int> limitWahManual(std::vector<int> v) {
-  if (v.size() > 8 && IsSqueezedWahType(v[0])) v[8] = WahManualToDsp(v[8]);
-  if (v.size() > 10 && IsSqueezedWahType(v[0])) v[10] = WahRangeToDsp(v[10]);
+// see IsCappedWahType in Kipr.h
+std::vector<int> limitWah(std::vector<int> v) {
+  if (v.size() > 10 && IsCappedWahType(v[0])) { v[10] = WahRangeToDsp(v[8], v[10]); v[8] = WahManualToDsp(v[8]); }
   return v;
 }
-
 
 int rigTempo(const KiprRig& r) {
   int v = 7680;   // 120 bpm
@@ -141,7 +137,7 @@ std::vector<Msg> rigPayload(const KiprRig& r, const FirmwareUi& fw, bool fixedFx
   }
   if (const auto* v = get(1152)) if (!v->empty()) m.push_back(encMulti(1152, padValues(1152, *v, fw)));
   for (int n : {1280, 1408, 1536}) m.push_back(encMulti(n, padValues(n, getOr(n, {}), fw)));
-  for (int n : kFxUnits) m.push_back(encMulti(n, limitWahManual(padValues(n, getOr(n, {}), fw))));
+  for (int n : kFxUnits) m.push_back(encMulti(n, limitWah(padValues(n, getOr(n, {}), fw))));
   if (fixedFx)
     for (int n : kFixedFx) {
       std::vector<int> v = getOr(n, FixedFxUnit(n, r));
@@ -152,6 +148,7 @@ std::vector<Msg> rigPayload(const KiprRig& r, const FirmwareUi& fw, bool fixedFx
   return m;
 }
 
+// 16291 = Constant Latency, always on: see RackEngine::queueDsp
 std::vector<Msg> postRigSettings(bool slim, int tempo) {
   std::vector<Msg> m;
   m.push_back(encSingle(16000, 2));
@@ -164,7 +161,7 @@ std::vector<Msg> postRigSettings(bool slim, int tempo) {
     m.push_back(encMulti(16268, {8192, 8192, 8192, 8192, 0, 8192, 8192, 8192, 8192, 16383, 9, 12, 9, 7, 2, 0, 0}));
     m.push_back(encMulti(16287, {8192}));
     m.push_back(encMulti(16288, {0, 0, 0}));
-    m.push_back(encMulti(16291, {0}));
+    m.push_back(encMulti(16291, {1}));
     m.push_back(encMulti(16292, {4915, 1}));
     m.push_back(encMulti(16300, {0, 8192}));
     m.push_back(encMulti(16306, {0, 4915}));
@@ -178,7 +175,7 @@ std::vector<Msg> postRigSettings(bool slim, int tempo) {
     m.push_back(encMulti(16268, {8192, 8192, 8192, 8192, 0, 8192, 8192, 8192, 8192, 16383, 9, 12, 9, 7, 2, 0, 0}));
     m.push_back(encMulti(16287, {8192}));
     m.push_back(encMulti(16288, {0, 0, 0}));
-    m.push_back(encMulti(16291, {0}));
+    m.push_back(encMulti(16291, {1}));
     m.push_back(encMulti(16292, {4915, 1}));
     m.push_back(encMulti(16294, {0, 0, 0, 8192, 0}));
     m.push_back(encMulti(16300, {0, 8192}));
