@@ -1928,3 +1928,10 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   - 2277 个流 C++ = Python；759 个音色不改值时逐字节还原；随机测试插件 + App 约 27000 步没有不一致；整个插件（没有窗口）的工程 / 旧工程 / 独立 App / 两次随机操作通过；clang + libc++ `-fsyntax-only` 通过。
   - 上一节“看到、没改的”那个 3.5 dB 的漂移：把 "2 - Crunch" 的效果关掉就没有了（−43.1 dBFS 一直不变），是音色里效果的慢调制，不是错。
 - **没验证**：没在 DAW / 真机上听过；真实踏板；真机对照（手册说 Constant Latency 关着时真机的延迟会变，真机上有没有这种跳动不知道）。
+- **`rack_e2e` 一直失败的 7 项，查清了原因（都不是插件的错；以前写的“推测是合成输入”是错的，换两种输入失败的还是这几项）**。用的音色是 DR - Pea V 6505 #2：
+  - steady state、ON/OFF of B、ON/OFF of REV、EFFECTS bypasses：这个音色的 Easy Reverb 自己在动，所以两秒的输出不会相同（−35 dB；关掉混响 −83 dB），小的改变淹没在里面（用 RB - Sold SLO100 Rock 时这四项都通过）。直接量：B 开 / 关差 −20 dB，音符后的尾音 REVERB 关掉低 44 dB，EFFECTS 关掉低 36 dB。
+  - it plays like the engine warmed：换到的音色（Sold S+L+O crunch）自己也在动（两秒之间 −21.7 dB），达不到 −30；从别的音色换过去时通过。没有关掉它的效果再量过。
+  - Bass min：测试音低频少，总电平几乎不变；60 / 100 Hz 从中间拧到最小低 9 / 8 dB。
+  - the loaded slot reloads：Linux 的文件时间（见 2026-12-22 和 23 的记录）。
+  测试没有改。
+- macOS 构建（run 51998682584）三次都没有等到 Mac（“not acquired by Runner”，GitHub 的容量问题，一步都没跑）。
