@@ -1900,4 +1900,6 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - 12 个 iPlug2 补丁在固定版本的干净副本上按顺序都能打上。
 - 看到、没改的：稳定正弦在 "2 - Crunch" 里电平会慢慢漂 3.5 dB（所有采样率一样，推测是音色里很慢的调制）。
 
+- macOS 构建通过（run 51948972140，`bb08708`，全部代码）：引擎单元测试（arm64 和 Rosetta）、`rm_net_test`、`exchange_test`、`midi_test` 和 auval 也都通过。
+
 **没验证**：在 DAW 里（VST3 的通道、AU 的 bypass、各宿主的导出）；真实踏板；真机对照。
