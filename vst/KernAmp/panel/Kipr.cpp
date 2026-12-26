@@ -84,7 +84,7 @@ constexpr int kRigVersion = 0x4100, kRigVersionNow = 16;   // of 14.2
 
 // UpdateKipr: `x` (0..16383) through curve `at` of the ones ArmDisplay read, which has `steps` steps
 int UpdateCurve(const std::vector<float>& curves, size_t at, int steps, int x) {
-  if (curves.size() < at + (size_t)steps + 1) return x;
+  if (curves.size() < at + (size_t)steps + 1 || x < 0 || x > 16383) return x;
   const float f = x * steps / 16384.f, part = f - (int)f;
   return (int)(((1 - part) * curves[at + (size_t)f] + part * curves[at + (size_t)f + 1]) * 16383);
 }

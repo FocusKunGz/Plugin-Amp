@@ -91,12 +91,18 @@ bool ImportUpdate(const std::string& kaosPath, const std::string& baseDir, Impor
       rigs.push_back(std::move(k));
     });
     if (!rigs.empty()) {
-      if (!WriteComponents(rigs, r.rigDir, err)) return false;
       r.rigs = (int)rigs.size();
       std::vector<std::string> sorted;
       for (const auto& k : rigs) sorted.push_back(k.name);
       std::sort(sorted.begin(), sorted.end());
       r.firstRig = r.rigDir + "/" + sorted.front();
+      // Imported again: what is there may have been changed and stored since (until 2026-12-26 the factory's went over it)
+      std::error_code ec;
+      rigs.erase(std::remove_if(rigs.begin(), rigs.end(), [&](const KaosComponent& k) {
+        const auto size = std::filesystem::file_size(std::filesystem::u8path(r.rigDir + "/" + k.name), ec);
+        return !ec && size > 0;
+      }), rigs.end());
+      if (!WriteComponents(rigs, r.rigDir, err)) return false;
     }
   }
   return true;

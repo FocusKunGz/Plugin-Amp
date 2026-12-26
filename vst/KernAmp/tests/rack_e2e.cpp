@@ -3083,9 +3083,31 @@ int main(int argc, char** argv) {
         click(RackButton::Soft2);
         push();
         check(muted == 0 && sent(nMute) == 1, "PROFILER: ON/OFF mutes the reference amp until the next key", std::to_string(muted) + " " + std::to_string(sent(nMute)));
+        // Start and Abort at once (a double click): in one audio block they could crash the DSP program (2026-12-26)
+        click(RackButton::Soft3);
+        click(RackButton::Soft3);
+        e.Idle(0);
+        R.renderFrames(256);
+        const int first = sent(16067);
+        R.renderFrames(1024);
+        check(first == 1 && sent(16067) == 0, "PROFILER: an Abort right behind its Start waits a moment", std::to_string(first) + " " + std::to_string(sent(16067)));
         e.SetMode(2);
         push();
       }
+    }
+    {   // files that are gone, names a rig file cannot hold, a message that is not true any more
+      e.SetMode(2);
+      e.Idle(0);
+      const std::string was = e.Settings().rigPath, name = e.RigName();
+      e.SelectRig(was + ".gone.kipr");
+      const bool loads = e.Idle(0);
+      check(!loads && e.Settings().rigPath == was && e.HaveRig(), "a rig that is gone does not take the place of the one that plays");
+      check(!e.RenameRig("\xE0\xB9\x80\xE0\xB8\xAA") && e.RigName() == name, "a name the rig file cannot hold is refused, not stored as ????", e.RigName());
+      const bool out = e.ExportRig(was, tmp + "/exported.kipr");
+      check(out && e.Error().empty() && !e.ExportRig(was, tmp + "/no such folder/x.kipr") && !e.Error().empty(), "Export: an error only when there is one", e.Error());
+      std::vector<uint8_t> meta = {0x00, 0xF0, 0x7F, 0x00};   // cut off in its first event
+      PerfBank::SetMetaValue(meta, 16417, 7680);
+      check(PerfBank::MetaValue(meta, 16417) == 0, "a damaged performance is left alone");
     }
     e.SetMode(2);
     e.Idle(0);

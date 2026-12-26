@@ -1375,6 +1375,8 @@ void RigManagerView::OnTextEntryCompletion(const char* str, int valIdx) {
   if (e.kind == 0) {
     m_search = text;
     m_scroll = 0;
+  } else if (!IsRigText(text)) {
+    m_note = std::string("not stored: ") + kRigTextOnly;
   } else if (text != e.was && !(text.empty() && (e.id == 1 || (e.id >= 16384 && e.id < 16390)))) {   // written at once; a name is never empty
     if (e.kind == 1) setTag(e.path, e.id, text);
     else if (e.kind == 3) said(m_engine.StorePreset(text), "preset stored: " + text);

@@ -53,6 +53,7 @@ bool ExtractDspSegments(const std::vector<uint8_t>& fw, const std::string& outDi
         const char b[3] = {(char)(v >> 16), (char)(v >> 8), (char)v};
         f.write(b, 3);
       }
+      f.close();
       if (!f) { err = std::string("cannot write ") + name; return false; }
     }
     count = (int)segs.size();

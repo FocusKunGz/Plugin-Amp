@@ -46,6 +46,7 @@ extern const int kUiFontSize;
 #include <map>
 #include <sstream>
 #include <string>
+#include <thread>
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -754,6 +755,7 @@ int KernAmp::UnserializeState(const IByteChunk& chunk, int startPos)
     mRack.Configure(rs, &text);
     SeedParamsFromModel(false);
   }
+  mImportNote = exists || path.empty() ? "" : "the project's rig is not there: " + path;   // until 2026-12-26 it played another one without a word
   if (exists)
   {
     bool missing = false;
@@ -1098,6 +1100,7 @@ void KernAmp::OnActivate(bool active)
 
 void KernAmp::OnIdle()
 {
+  struct Count { std::atomic<uint32_t>& n; Count(std::atomic<uint32_t>& a) : n(a) { ++n; } ~Count() { ++n; } } count{mIdles};
   mSender.TransmitData(*this);   // push analyzer data + run the FFT (main thread)
 #if IPLUG_EDITOR
   UpdateStatusText();
@@ -1113,36 +1116,8 @@ void KernAmp::OnIdle()
   UpdateRmLinkButton();   // turned on in another instance: this one went off
 #endif
   UpdateLiveButton();     // the host may have restored the parameter
-  // MIDI Program Change (stored by ProcessMidiMsg): the rig its MIDI assignment names, or by default the
-  // n-th rig in browse order (panel/MidiAssign.h). Loaded like a rig chosen in the browser -- SelectRig,
-  // applied by mRack.Idle() just below. In PERFORM mode it picks a performance slot instead (Bank Select LSB + program,
-  // RackEngine::SelectPerformanceProgram).
-  // MIDI Control Changes (stored by ProcessMidiMsg), in order
-  for (uint32_t t = mCcTail.load(std::memory_order_relaxed); t != mCcHead.load(std::memory_order_acquire); ++t)
-  {
-    const uint16_t m = mCcRing[t % kCcRing];
-    mCcTail.store(t + 1, std::memory_order_release);
-    HandleMidiCC(m >> 8, m & 0x7f);
-  }
-  const int program = mPendingProgram.exchange(-1);
-  if (program >= 0) mRack.MidiSeen(true);
-  if (program >= 0 && mRack.Performing())
-    mRack.SelectPerformanceProgram(program, true);   // an empty / missing slot goes to the nearest one (2026-12-13, app and plug-in alike)
-  else if (program >= 0)
-  {
-    const std::string rig = kernamp::RigForProgram(mRack.BrowseFolder(), mRack.BrowseList(), program);
-    if (!rig.empty() && rig != mRack.Settings().rigPath) mRack.SelectRig(rig, false);
-  }
-  // pushes writes the ring had no room for; applies a debounced rig step (BROWSE / RIG keys)
-  if (mRack.Idle())
-  {
-    // a performance slot ("perf:...") is not a file: the config keeps the last rig file
-    if (kernamp::RackEngine::IsFilePath(mRack.Settings().rigPath)) mConfig.rigStream = mRack.Settings().rigPath;
-    StoreConfig();
-    SaveSession();
-    SeedParamsFromModel(true);
-    RedrawPanel();
-  }
+  HandleMidi();
+  IdleRack(250);   // pushes writes the ring had no room for; applies a debounced rig step (BROWSE / RIG keys)
   if (mRack.TakePedalLinksChanged())   // a pedal link toggled on the SYSTEM page: kept like the device keeps it
   {
     mConfig.pedalLinks = mRack.PedalLinks();
@@ -1166,6 +1141,69 @@ void KernAmp::OnIdle()
 #if defined(APP_API)
   KernAmpReconnectMIDI();   // a MIDI device plugged in after the start
 #endif
+}
+
+void KernAmp::IdleRack(int settleMs)
+{
+  if (!mRack.Idle(settleMs)) return;
+  mImportNote.clear();
+  // a performance slot ("perf:...") is not a file: the config keeps the last rig file
+  if (kernamp::RackEngine::IsFilePath(mRack.Settings().rigPath)) mConfig.rigStream = mRack.Settings().rigPath;
+  StoreConfig();
+  SaveSession();
+  SeedParamsFromModel(true);
+  RedrawPanel();
+}
+
+// Program Change: the rig its MIDI assignment names, or by default the n-th rig in browse order (panel/MidiAssign.h), loaded like
+// a rig chosen in the browser. In PERFORM mode it picks a performance slot (Bank Select LSB + program,
+// RackEngine::SelectPerformanceProgram). Then the Control Changes, in order.
+// A rig picked here is loaded before the other messages that came with it: a sequencer sends "this rig, with Morph on" at one point
+// of the song, and until 2026-12-26 the Morph went to the rig before and was gone with it.
+void KernAmp::HandleMidi()
+{
+  const uint32_t head = mCcHead.load(std::memory_order_acquire);   // before mPendingProgram: a program sent ahead of these is seen
+  uint32_t t = mCcTail.load(std::memory_order_relaxed);
+  const std::string pending = mRack.PendingRig();
+  if (const int program = mPendingProgram.exchange(-1); program >= 0)
+  {
+    for (uint32_t k = t; k != head; ++k)   // its bank
+      if (const uint16_t m = mCcRing[k % kCcRing]; m >> 8 == 32) HandleMidiCC(32, m & 0x7f);
+    mRack.MidiSeen(true);
+    if (mRack.Performing())
+      mRack.SelectPerformanceProgram(program, true);   // an empty / missing slot goes to the nearest one (2026-12-13, app and plug-in alike)
+    else
+    {
+      const std::string rig = kernamp::RigForProgram(mRack.BrowseFolder(), mRack.BrowseList(), program);
+      if (!rig.empty() && rig != mRack.Settings().rigPath) mRack.SelectRig(rig, false);
+    }
+  }
+  for (; t != head; ++t)
+  {
+    const uint16_t m = mCcRing[t % kCcRing];
+    const int cc = m >> 8;
+    mCcTail.store(t + 1, std::memory_order_release);
+    const bool selects = cc == 32 || (cc >= 47 && cc <= 54);
+    if (!selects && mRack.PendingRig() != pending) IdleRack(0);
+    HandleMidiCC(cc, m & 0x7f);
+  }
+}
+
+// MIDI and Morph are the UI thread's work, every 20 ms. A bounce that runs ahead of real time waits for it, so that they land as in
+// playback: until 2026-12-26 they came as many times later as it was faster.
+void KernAmp::WaitForIdle(int nFrames)
+{
+  if (!GetRenderingOffline()) { mSinceIdle = 0; mNoIdle = false; return; }
+  mSinceIdle += nFrames / GetSampleRate();
+  if (mNoIdle || mSinceIdle < 0.02) return;
+  if (!mRack.Morphing() && mPendingProgram.load() < 0 && mCcHead.load() == mCcTail.load()) return;
+  mSinceIdle = 0;
+  const uint32_t from = mIdles.load();
+  for (int ms = 0; mIdles.load() - from < (from & 1 ? 3u : 2u); ++ms)   // one that began after this
+  {
+    if (ms == 300) { mNoIdle = true; return; }   // the host bounces on the UI thread
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
 }
 
 void KernAmp::ProcessMidiMsg(const IMidiMsg& msg)
@@ -1224,6 +1262,7 @@ void KernAmp::HandleMidiCC(int cc, int v)
 
 void KernAmp::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
 {
+  WaitForIdle(nFrames);
   const int nOut = NOutChansConnected();
   const int nIn = NInChansConnected();
 
@@ -1313,6 +1352,8 @@ void KernAmp::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
   if (native)
   {
     // 1:1 fast path (the tested configuration).
+    if (mDspIn.size() < (size_t)nFrames)   // a host block above GetBlockSize()
+      for (auto* v : {&mDspIn, &mDspOutL, &mDspOutR, &mDspRet, &mDspSend}) v->resize((size_t)nFrames);
     for (int s = 0; s < nFrames; ++s)
       mDspIn[s] = ToDsp24(nIn > 0 ? inputs[0][s] : (sample)0);
     for (int s = 0; s < nFrames; ++s)

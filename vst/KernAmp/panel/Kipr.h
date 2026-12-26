@@ -100,4 +100,12 @@ bool WriteKipr(const std::vector<uint8_t>& original, const std::map<int, int>& v
                const std::map<int, std::string>& strings, std::vector<uint8_t>& out, std::string& err,
                const std::map<int, std::vector<uint8_t>>& blobs = {});
 
+// Names and comments are 7-bit text in the Profiler's files. Anything else typed would be stored as "????" (it was until
+// 2026-12-26): say so instead.
+inline bool IsRigText(const std::string& s) {
+  for (unsigned char c : s) if (c < 0x20 || c >= 0x7F) return false;
+  return true;
+}
+inline constexpr const char* kRigTextOnly = "English letters, digits and signs only: Profiler files hold no others";
+
 }  // namespace kernamp
