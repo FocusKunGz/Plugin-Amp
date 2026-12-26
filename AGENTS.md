@@ -1934,4 +1934,4 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   - Bass min：测试音低频少，总电平几乎不变；60 / 100 Hz 从中间拧到最小低 9 / 8 dB。
   - the loaded slot reloads：Linux 的文件时间（见 2026-12-22 和 23 的记录）。
   测试没有改。
-- macOS 构建（run 51998682584）三次都没有等到 Mac（“not acquired by Runner”，GitHub 的容量问题，一步都没跑）。
+- macOS 构建通过（run 51998682584，`bf7b5da`，全部代码；前四次都没有等到 Mac，第五次才跑）：引擎单元测试（arm64 和 Rosetta）、`rm_net_test`、`exchange_test`、`midi_test` 和 auval 也都通过。
