@@ -1996,3 +1996,12 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - **检查**（Linux，真实的界面、没有屏幕，真实 14.2.2 固件，App 和插件各一遍）：每个选项点一遍（config.json、引擎、显示都跟着）；2 / 3 / 5 / 8 / 16 个输出；没有重叠和出界；三种窗口大小；和 Rig Manager / DSP Info 互相关闭；看过截图。
 - macOS 构建通过（run 52122393674，`34f8f43`，全部代码）：引擎单元测试、`exchange_test`、`midi_test`、`outputs_test` 和 auval 也都通过（它们不点这一页）。
 - **没验证**：在 Mac 上点过（尤其是从这一页打开 Preferences）；DAW 里从 Display 改窗口大小。
+
+## 2026-12-27 MK1 的 Transpose 会一直失效（所有者：“mk 1 transpose ใช้ไม่ได้ ขา input”）
+
+- **原因**：MK1 没有固定效果，只有 RIG 第 1 页的 Transpose 旋钮（总是有效）。但音色里的效果键可以指着 MK 2 的 Fixed Transpose（所有者的音色里多数是 IIII）：在 MK1 下按一次开、再按一次关，641 = 0 就发给了 DSP；
+  MK1 的音色流不带 640–684，所以之后每个音色的 Transpose 都不出声，旋钮照样转，直到引擎重建。
+- **改动**：`RackEngine::queueDsp` 在 MK1 时不发 640–684（`HasFixedFx()` 假）。在 MK1 下按这样的效果键没有作用（灯仍会变）。MK2 不变：Transpose 在 IN 后面的 FX 格 / RIG 的 Transpose 页，要把 On/Off 打开才出声。
+- **检查**（Linux，真实 14.2.2 固件，220.5 Hz 正弦）：改前按两次 IIII 后 −5 变成 0，换音色仍是 0；改后一直是 −5；MK2 和改前相同，先 MK2 再切到 MK1 也对。面板旋钮、Rig Manager 旋钮、A–D 里的 Transpose 效果在 MK1 / MK2 下都量过，本来就对。
+  `rack_e2e` 加了 1 条；失败的只有和以前一样的 7 项。
+- **没验证**：所有者遇到的是不是就是这一个（没说怎么操作的）；真机 MK1 上这样的效果键怎样没有查到。

@@ -1079,6 +1079,9 @@ void RackEngine::queueDsp(int n, int v) {
       for (int k : {8, 10})
         if (m_panel.Value(base + k, -1) >= 0) queueDsp(base + k, m_panel.ShownValue(base + k));   // with Morph on: the Morph value
   }
+  // The fixed effects are the MK 2's (its rig streams carry them). An MK 1 has RIG > Transpose, always on: switched off once by a
+  // rig's effect button, the DSP kept it off over every rig change until 2026-12-27, and the knob did nothing.
+  if (n >= kFixedFx[0] && n < 685 && !m_panel.HasFixedFx()) return;
   if (n == 512 && tempoParam() != 512) v = perfTempo();
   if (v && std::find(std::begin(kFixedFx), std::end(kFixedFx), n - 1) != std::end(kFixedFx)) queueDsp(n - 1, 1);   // a fixed effect: switched on, it has to be armed
   // Constant Latency stays on (2026-12-26). Off, the firmware tries every 2758 blocks (4 s) to play its blocks earlier, going by how

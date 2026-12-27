@@ -2889,6 +2889,19 @@ int main(int argc, char** argv) {
               fmtd(waits.second) + " dB, then " + fmtd(down.second) + " dB");
         check(stored && unit.size() >= 2 && unit[0] == 1 && unit[1] == 1 && other == 0 && again && up.second > -6 && R.residual() < -15,
               "...stored with the rig, off in the next one, on again with this one", fmtd(up.second) + " dB when it is switched off, then " + fmtd(R.residual()) + " dB from the plain sound");
+        RackSettings mk1 = s2;   // no fixed effects there: the button must not take RIG > Transpose away (until 2026-12-27 the DSP kept it off)
+        mk1.model = "MK1";
+        e.Configure(mk1);
+        R.render(1);
+        { std::lock_guard<std::mutex> g(R.m); R.delivered.clear(); }
+        press();
+        press();
+        push();
+        R.render(2);
+        const auto still = act(R, [&] { e.Model().SetValue(nPitch, e.Model().Value(nPitch) == 52 ? 64 : 52); });
+        check(still.second > -6 && R.delivered.count(nPitch) && !R.delivered.count(nOn), "an MK 1: Transpose plays, whatever an effect button did to the MK 2's", fmtd(still.second) + " dB");
+        e.Configure(s2);
+        R.render(1);
       }
       auto tag = [&](int id) { const auto& t = e.Rig().strings; return t.count(id) ? t.at(id) : std::string("-"); };
       auto unit = [&](Module m) { std::vector<int> v; for (int n : e.Model().ModuleUnit(m)) v.push_back(e.Model().Value(n)); return v; };
