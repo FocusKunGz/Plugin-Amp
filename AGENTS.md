@@ -1962,4 +1962,6 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - Rig Manager 772 项通过；面板的旧测试里失败的 10 条是过时的预期，和上一轮相同。真实界面随机点击 5 个种子没有问题。12 个旧补丁加新的一个在固定版本上按顺序都能打上。
 - CI 的 `exchange_test` 多了一条：Rig Manager 的窗口放得进屏幕、没有空白条。
 
-**没验证**：`ScreenFit.mm` 和新的 iPlug2 补丁只能在 Mac 上编译（见这次 PR 的构建结果）；DAW、真实踏板、只有 48 kHz 的声卡。
+- macOS 构建通过（run 52106979584，`4db096a`，全部代码）：引擎单元测试（arm64 和 Rosetta）、`rm_net_test`、`exchange_test`（窗口 896 × 649，屏幕可用 1024 × 677）、`midi_test` 和 auval 也都通过。
+
+**没验证**：DAW、真实踏板、只有 48 kHz 的声卡（那个补丁只确认了能编译）。
