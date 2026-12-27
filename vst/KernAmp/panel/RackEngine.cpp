@@ -1043,19 +1043,22 @@ void RackEngine::pushUnsent() {
 void RackEngine::Flush(const Mirror& mirror) {
   // NRPNs >= 16384 are ARM-side settings the DSP never sees: they stay in the model only.
   bool morph = false, buttons = false;
+  std::vector<int> noMorph;
   const auto writes = m_panel.TakePendingWrites();
   if (!m_frame && isOneChange(writes)) m_frame = 1;
   for (const auto& w : writes) {
     buttons |= w.first >= 0x5200 && w.first < 0x5280;   // ModMatrix
     if (w.first >= kMorphId) {   // a Morph value: sendMorph; one taken away: the parameter's own value again
-      if (w.second < 0 && m_morphPos) queueDsp(w.first - kMorphId, m_panel.Value(w.first - kMorphId));
+      if (w.second < 0 && m_morphPos) noMorph.push_back(w.first - kMorphId);
       morph = true;
       continue;
     }
+    morph |= m_panel.ShownValue(w.first) != m_panel.Value(w.first);   // UNDO of its own value while Morph plays another one
     if (linkWrite(w.first, w.second) || lockWrite(w.first, w.second) || perfWrite(w.first, w.second)) continue;
     if (mirror && mirror(w.first, w.second)) continue;
     if (w.first >= 0 && w.first < 16384) queueDsp(w.first, w.second);
   }
+  for (int n : noMorph) queueDsp(n, m_panel.Value(n));   // after the rest: another effect type sends what was shown so far
   if (morph) sendMorph();
   if (buttons && m_haveRig) {   // an effect button switches something else now: locked with that module or not (until 2026-12-27 only looked at when
     lockButtons(m_lock[lockSet(m_loadedPath)]);   // a module was locked, and a project lost the assignment)
@@ -1162,8 +1165,10 @@ std::string RackEngine::FormatValue(const char* path, int value) const {
 
 void RackEngine::syncJacks() {
   static const int slots[] = {2 * 8 + 3, 1 * 8 + 1, 0, 6 * 8 + 7};
-  const int out = Mode() == 4 ? 0 : PlugOutput();
-  m_outSlots.store(out == 1 && m_panel.Value(16284) ? 1 * 8 + 0 : slots[out & 3], std::memory_order_relaxed);   // Global/MonitorStereoEnable
+  for (int p = 0; p < kOutPairs; ++p) {
+    const int out = p == 0 && Mode() == 4 ? 0 : PlugOutput(p);
+    m_outSlots[p].store(out < 0 ? -1 : out == 1 && m_panel.Value(16284) ? 1 * 8 + 0 : slots[out & 3], std::memory_order_relaxed);   // Global/MonitorStereoEnable
+  }
   m_altInput.store(m_panel.Value(16300) == 1, std::memory_order_relaxed);                                      // Global/InputSource
 }
 

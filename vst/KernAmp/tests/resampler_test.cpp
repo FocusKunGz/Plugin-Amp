@@ -32,10 +32,11 @@ void check(bool ok, const char* what, double value) {
   (ok ? g_passed : g_failed)++;
 }
 
-// identity DSP: L = R = main input, Send = second input
+// identity DSP: L = R = main input, Send = second input, the other outputs that are asked for = main input
 struct Identity {
-  void operator()(const double* in0, const double* in1, int k, double* o0, double* o1, double* o2) const {
-    for (int i = 0; i < k; ++i) { o0[i] = in0[i]; o1[i] = in0[i]; o2[i] = in1[i]; }
+  void operator()(const double* in0, const double* in1, int k, double* const* o) const {
+    for (int c = 0; c < HostRateBridge::kOuts; ++c)
+      for (int i = 0; o[c] && i < k; ++i) o[c][i] = c == 2 ? in1[i] : in0[i];
   }
 };
 
@@ -45,13 +46,19 @@ std::vector<double> run(double rate, const std::vector<double>& x, Next next, ui
   HostRateBridge b;
   if (!b.Setup(rate, kDsp, 2048)) { printf("  Setup failed for %.0f\n", rate); ++g_failed; return {}; }
   if (latency) *latency = b.LatencyHostFrames();
-  std::vector<double> y(x.size()), y1(x.size()), y2(x.size());
+  // output 5 all the time, output 7 only now and then (an output of the interface that is switched on while it plays), others off
+  std::vector<double> y(x.size()), y1(x.size()), y2(x.size()), y5(x.size()), y7(x.size());
+  int block = 0;
   size_t pos = 0;
   while (pos < x.size()) {
     const int n = (int)std::min<size_t>((size_t)next(), x.size() - pos);
-    b.Process(&x[pos], &x[pos], n, &y[pos], &y1[pos], &y2[pos], Identity{});
+    double* outs[HostRateBridge::kOuts] = {&y[pos], &y1[pos], &y2[pos]};
+    outs[5] = &y5[pos];
+    if (++block & 1) outs[7] = &y7[pos];
+    b.Process(&x[pos], &x[pos], n, outs, Identity{});
     pos += (size_t)n;
   }
+  if (y != y1 || y != y2 || y != y5) { printf("  the outputs differ\n"); ++g_failed; }
   if (underruns) *underruns = b.Underruns();
   return y;
 }

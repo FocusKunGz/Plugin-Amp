@@ -73,6 +73,7 @@ struct Rig {
   std::mutex m;
   bool dspReports = false;       // hand the DSP's reports to the engine after every block, as the plugin does
   size_t muteFrames = 0;         // the next frames rendered get silence (the looped input still advances)
+  std::vector<int32_t> jacks;    // the last window of the outputs 3-4 of an audio interface, left and right in turn
   bool second = false;           // the plug-in's second input gets the looped input too, muted or not
 
   explicit Rig(RackEngine& eng) : e(eng) {
@@ -85,6 +86,8 @@ struct Rig {
     std::vector<int32_t> in(B), in2(B), l(B), r(B);
     prevWindow.swap(lastWindow);
     lastWindow.clear();
+    jacks.clear();
+    std::vector<int32_t> all(B * KemperCore::kJackSlots);
     while (frames) {
       const size_t n = std::min(B, frames);
       for (size_t k = 0; k < n; ++k) {
@@ -98,12 +101,15 @@ struct Rig {
       core->setOutputLookahead(e.LiveMode() ? RackEngine::kLiveLookahead : 0);   // as the plugin does
       core->setOutputSlots(e.OutputSlots() / 8, e.OutputSlots() % 8);
       core->setProfilingIo(in2.data(), nullptr);
+      const int pair = e.OutputSlots(1);
+      core->setJackCapture(pair < 0 ? nullptr : all.data());
       e.DrainWrites(*core);
       e.SendHostTempo(*core);   // as the plugin does (no-op until a test gives a host tempo)
       core->renderBlock(in.data(), l.data(), r.data(), n);
       if (dspReports) e.AfterRender(*core);
       e.EndBlock();
       for (size_t k = 0; k < n; ++k) lastWindow.push_back(l[k] / 8388608.f);
+      for (size_t k = 0; pair >= 0 && k < 2 * n; ++k) jacks.push_back(all[k / 2 * KemperCore::kJackSlots + (size_t)(k % 2 ? pair % 8 : pair / 8)]);
       frames -= n;
     }
     return true;
@@ -1664,6 +1670,18 @@ int main(int argc, char** argv) {
         check(t.count(nGain) && on == t.at(nGain) && half == g0 + (((on - g0) * 8192 + 0x2000) >> 14) && off == g0 && gone == g0 && e.Model().Value(nGain) == g0,
               "a Morph value set in the Rig Manager reaches the DSP with the morph on, UNDO takes it away",
               std::to_string(off) + " / " + std::to_string(half) + " / " + std::to_string(on) + ", undone " + std::to_string(gone));
+        e.EditMorphTarget(nGain, g0 > 8192 ? -0.3 : 0.3);
+        e.Model().SetValue(nGain, g0 > 8192 ? g0 - 500 : g0 + 500);
+        e.Flush(nullptr);
+        const int plays = at(16383);
+        e.Model().Undo();   // the knob's own value
+        e.Flush(nullptr);
+        R.render(1);
+        check(plays != g0 && sent(nGain) == plays && e.Model().ShownValue(nGain) == plays && e.Model().Value(nGain) == g0, "UNDO of a knob's own value with the morph on: the Morph value goes on playing",
+              std::to_string(plays) + " / " + std::to_string(sent(nGain)) + ", shown " + std::to_string(e.Model().ShownValue(nGain)) + ", own " + std::to_string(e.Model().Value(nGain)));
+        e.Model().Undo();
+        e.Flush(nullptr);
+        e.SetMorphPosition(0);
       }
       {   // with the rig's tempo on the morph times are note values and follow it (manual 14.2, "Morphing")
         const int nOn = fw.nrpnFor("Patch/TempoEnable"), nT = fw.nrpnFor("Patch/Tempo"), nRise = fw.nrpnFor("Patch/MorphRampRise");
@@ -3086,10 +3104,20 @@ int main(int argc, char** argv) {
         const int vol = e.Model().Value(16258);   // Monitor's own volume: otherwise only how the effects move would tell the two apart
         e.Model().SetGlobal(16258, vol / 2);
         push();
+        const bool off = e.OutputSlots(1) == -1;   // the interface's outputs 3-4: nothing until they are given a jack
         e.SetPlugOutput(1);
+        e.SetPlugOutput(1, 1);
         R.render(1);
         const double monitor = R.rms();
+        bool same = off && R.jacks.size() == 2 * R.lastWindow.size();
+        for (size_t k = 0; same && k < R.lastWindow.size(); ++k) same = R.jacks[2 * k] == R.jacks[2 * k + 1] && R.jacks[2 * k] / 8388608.f == R.lastWindow[k];
         e.SetPlugOutput(0);
+        R.render(1);
+        double jack = 0;
+        for (int32_t v : R.jacks) jack += (double)v * v;
+        jack = Rig::db(jack / std::max<size_t>(1, R.jacks.size()) / 8388608.0 / 8388608.0);
+        check(same && R.rms() > main - 3 && std::fabs(jack - monitor) < 3, "outputs 3-4 of an audio interface: Monitor Out there, Main Out on 1-2", fmtd(R.rms()) + " / " + fmtd(jack) + " dBFS");
+        e.SetPlugOutput(-1, 1);
         e.Model().SetGlobal(16258, vol);
         push();
         R.second = true;

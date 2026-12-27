@@ -41,3 +41,6 @@ page and rigs of its own; the macOS build runs it.
 virtual one); the macOS build runs it.
 
 The engine-level counterpart without any UI is `rack_e2e` (tests/rack_e2e.cpp).
+
+`outputs_test.py <KernAmp.app>` checks that the app opens every output of an audio interface (macOS, with the virtual device BlackHole
+16ch); the macOS build runs it.

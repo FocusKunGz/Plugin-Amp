@@ -198,7 +198,7 @@ private:
   double mHostSampleRate = 44100.0;
   kernamp::HostRateBridge mHostRate;
   bool mHostRateOn = false;                // mHostRate is set up for the current host rate
-  std::vector<double> mHrIn0, mHrIn1, mHrOut0, mHrOut1, mHrOut2;   // host-rate scratch for it
+  std::vector<double> mHrIn0, mHrIn1, mHrOut[kernamp::HostRateBridge::kOuts];   // host-rate scratch for it
   std::chrono::steady_clock::time_point mNoAudioSince{};   // UI: kWarming without an audio block since then
   double mDspFramesAccum = 0.0;          // fractional 44.1k frames carried across blocks
 
@@ -206,6 +206,7 @@ private:
   std::vector<int32_t> mDspOutL, mDspOutR; // stereo 24-bit output @ 44.1k
   // PROFILER mode: the Return (input R -> RX slot 2) and the Send (TX slot 0 -> output R), 24-bit @ 44.1k
   std::vector<int32_t> mDspRet, mDspSend;
+  std::vector<int32_t> mDspJacks;        // KemperCore::setJackCapture, for the outputs after the first two
   std::vector<sample> mLoopBuf;          // KERNAMP_PROFLOOP: last block's Send, at the host rate
 
   // Parameter -> live NRPN. Sent from the audio thread only (no cross-thread race). We send a

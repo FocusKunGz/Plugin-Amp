@@ -1746,7 +1746,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   Rig Manager：AMP / CABINET 的菜单多了 "Amp + Cabinet"，IN / OUT 的右键 = 它们的预设。
 - **User Scales**（`Module::Scales`，15104 / 15116 各 12 个值，属于音色）：Harmonic Pitch / Dual Harmonic 页里有一个声部用 User Scale 时出现软键 Edit Scale 1 / 2，EXIT 回到效果页。DSP 里听得到（12 个音逐个量过，实时改 = 存好再加载）。
 - **输入和输出**（TX / RX slot 用 14.2.2 量的）：输出 slot 0 = Direct Out（Monitor 立体声时是它的右声道）、1 = Monitor、2 / 3 = Main、6 / 7 = 耳机；输入 slot 2 = Return、3 = Alternative Input。
-  - Settings... 新增 "Plug-in output"（Main / Monitor / Direct / Headphones，`RackEngine::SetPlugOutput` → `KemperCore::setOutputSlots`，存在设备设置里）：OUTPUT 页里各输出的源、EQ、音量因此都听得到。
+  - Settings... 新增 "Plug-in output"（Main / Monitor / Direct / Headphones，`RackEngine::SetPlugOutput` → `KemperCore::setOutputSlots`，存在设备设置里）：OUTPUT 页里各输出的源、EQ、音量因此都听得到。（独立 App 里声卡有两个以上输出时，2026-12-27 起每一对各选一个，见文末。）
   - 插件的第二个输入（右）平时就是 Return 和 Alternative Input：INPUT 的 Source（16300）、第 2 页的 Reamp Sens（16301，只在 Source = Return / S/PDIF 时有）、效果回路（121–123）、Sidechain 压缩器（51）、OUTPUT 的 Aux 音量都用得上。
     默认设置下第二个输入上有多大的噪声输出都逐位不变；所有者和出厂的 759 个音色没有一个用回路或 Sidechain。S/PDIF 在另一个核上，没有模拟。
 - **修好的声音错误：加载音色后第一次改 Clarity（从 0）、Low Cut、High Cut 没有效果**，要改第二次才有：DSP 收到第一个值时只把那一级接进来，不用这个值。重开工程、离线导出、UNDO 时尤其明显（只写一次）。
@@ -1965,3 +1965,19 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - macOS 构建通过（run 52106979584，`4db096a`，全部代码）：引擎单元测试（arm64 和 Rosetta）、`rm_net_test`、`exchange_test`（窗口 896 × 649，屏幕可用 1024 × 677）、`midi_test` 和 auval 也都通过。
 
 **没验证**：DAW、真实踏板、只有 48 kHz 的声卡（那个补丁只确认了能编译）。
+
+## 2026-12-27 独立 App：声卡的每一对输出各选一个（所有者：“อยากให้ setting มีแยก output เหมือน monitor out ไปออกoutput 3-4 … audio interface มากกว่า 2 out”）
+
+- **以前**：App 总是只打开声卡的两个输出，Settings... 只能选这一对放哪个输出。
+- **现在**：App 打开声卡从 Preferences 选的那一对开始的全部输出（最多 16 个；声卡拒绝时退回两个），Settings... 的 "Audio interface outputs" 每一对一个子菜单：Off / Main Out / Monitor Out / Direct Out / Send / Headphones（第一对没有 Off，其余默认 Off）。
+  只有两个输出（或 3 个）时菜单和以前一样。同一个输出可以放到几对上；各自的音量 / EQ / 源在 OUTPUT 页。存在设备设置里（`kPlugOutput + 对`，`session.txt`）。
+- **插件（VST3 / AU）没有做**：多输出要加总线，会改变已有工程的布局；AU 效果在 Logic 里也没有多输出。`PLUG_CHANNEL_IO` 只在 `APP_API` 下是 "2-16"。
+- 做法：`KemperCore::setJackCapture`（全部 8 个 TX slot，和 outL / outR 一样受 Live 模式提前）；`HostRateBridge` 现在 11 路（L、R、Send、8 个 slot；没用的给空指针，不做卷积）；`KernAmp::ProcessBlock` 的 `fillJacks`；补丁 `iplug2-app-wide-output.patch`（名字排在 `vector-chunks` 之后）。
+  Direct Out 在 PROFILER 模式就是 Send，用 DSP 自己的电平（不加 8.69 + 5 dB）。没有整数比的采样率（旧的线性插值）只有第一对有声音。界面测试的 dump 多一行 `outputs <n> from <first>`。
+- **随机测试找到并修好的两个旧错（Morph 开着时按 UNDO）**：(1) 退回旋钮自己的值时，DSP 收到的是那个值，面板却显示 Morph 值：`Flush` 现在重发 Morph 值；(2) 移动 / 粘贴哇音再 UNDO，Pedal Range 停在旧的 Morph 值：去掉的 Morph 值改为在其他写入之后才发。
+- **检查**（Linux，真实 14.2.2 固件）：
+  - 整个 App（没有窗口）：四对各放一个输出，每一对和“只选那个输出时的第一对”**逐位相同**，44.1 / 48 kHz、Live 开 / 关都一样；第一对不受影响；Monitor 音量拧到 0 只有 3-4 没声音；OFF 全部静音；PROFILER；重开后还在。
+  - 补丁里的函数接假的 RtAudio（ASan）：1–32 个输出、四种起始通道、三种缓冲、拒绝多通道的声卡，216 种都对。13 个旧补丁加新的一个按顺序都能打上。菜单在真实的界面（没有屏幕）里点过。
+  - 主输出和改前逐字节相同（3 个音色）。`resampler_test` 24 项通过（加了更多输出）。`rack_e2e` 加了 2 条，失败的只有和以前一样的 7 项。随机测试改后插件 + App 约 70000 步没有不一致。
+  - CI 新增 `tests/uitest/outputs_test.py`（只是信息）：虚拟的 16 路声卡（BlackHole），App 打开 16 个；选 3-4 时从第 3 个开始打开 14 个。
+- **没验证**：真实的多输出声卡（有的声卡第 3 个以后的输出要在它自己的混音软件里放开）。

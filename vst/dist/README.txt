@@ -88,6 +88,9 @@ Good to know
 - The guitar goes into input 1. Input 2 is the device's Return and Alternative Input; it is only heard where the
   rig or the INPUT and OUTPUT pages use it. Settings... > Plug-in output chooses which of the device's outputs
   you hear (Main Out unless you change it).
+- Standalone app with an audio interface that has more than two outputs: Settings... lists its output pairs, and
+  each can play Main Out, Monitor Out, Direct Out / Send or Headphones - for example Main on 1-2 for the PA and
+  Monitor on 3-4. Each of them has its own volume and EQ on the OUTPUT pages.
 - The keys I-IIII in the bottom bar (MIDI CC 75-78) switch what the rig has assigned to them, or modules A-D if
   it has nothing. Right-click a key to choose something else, then STORE the rig to keep it.
 - KernAmp is a working prototype. It has not been compared systematically with a real Profiler. Classic

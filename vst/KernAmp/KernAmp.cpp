@@ -513,6 +513,7 @@ float KernAmp::UiScale()
 #if defined(APP_API)
 void KernAmpOpenAppPreferences();   // AppPrefs.cpp
 void KernAmpReconnectMIDI();        // vst/patches/iplug2-app-keep-midi.patch
+void KernAmpAppOutputs(int& first, int& count);   // vst/patches/iplug2-app-wide-output.patch
 #endif
 
 // The file is shared by all instances: only what this one changed goes in, not the state it was opened with
@@ -537,7 +538,8 @@ void KernAmp::ApplySettingsFromConfig()
 
 // Settings... menu. One flat list (a popup's sub-menus report their choice differently on each platform): item tags
 // 100 + n = MIDI channel n (0 = omni), 200 / 201 = input 1 / 2 is the guitar, 400 / 401 = MIDI pedal momentary / latching,
-// 500 + n = the plug-in's output (RackEngine::PlugOutput), 300 = audio / MIDI devices (standalone).
+// 500 + n = the plug-in's output (RackEngine::PlugOutput), 300 = audio / MIDI devices (standalone). An audio interface with more
+// than two outputs (standalone): one sub-menu for each pair instead, 501 + 10 * pair + n, n = -1 nothing.
 void KernAmp::ShowSettingsMenu(IControl* caller)
 {
   using Item = IPopupMenu::Item;
@@ -552,10 +554,20 @@ void KernAmp::ShowSettingsMenu(IControl* caller)
   mSettingsMenu.AddItem(new Item("Input 1 (L)", sel == 0 ? Item::kChecked : Item::kNoFlags, 200));
   mSettingsMenu.AddItem(new Item("Input 2 (R)", sel == 1 ? Item::kChecked : Item::kNoFlags, 201));
   mSettingsMenu.AddSeparator();
-  mSettingsMenu.AddItem(new Item("Plug-in output", Item::kTitle, -1));
   const char* const jack[] = {"Main Out", "Monitor Out", "Direct Out / Send", "Headphones"};
-  for (int n = 0; n < 4; ++n)
-    mSettingsMenu.AddItem(new Item(jack[n], mRack.PlugOutput() == n ? Item::kChecked : Item::kNoFlags, 500 + n));
+  int first = 0, outs = 0;
+#if defined(APP_API)
+  KernAmpAppOutputs(first, outs);
+#endif
+  mSettingsMenu.AddItem(new Item(outs > 3 ? "Audio interface outputs" : "Plug-in output", Item::kTitle, -1));
+  for (int p = 0; p < kernamp::RackEngine::kOutPairs && (p == 0 || 2 * p + 1 < outs); ++p)
+  {
+    const int now = mRack.PlugOutput(p);
+    auto* pair = outs > 3 ? new IPopupMenu() : nullptr;   // owned by its item
+    for (int n = p ? -1 : 0; n < 4; ++n)
+      (pair ? *pair : mSettingsMenu).AddItem(new Item(n < 0 ? "Off" : jack[n], now == n ? Item::kChecked : Item::kNoFlags, 501 + 10 * p + n));
+    if (pair) mSettingsMenu.AddItem(("Output " + std::to_string(first + 2 * p + 1) + "-" + std::to_string(first + 2 * p + 2) + ":  " + (now < 0 ? "Off" : jack[now])).c_str(), pair);
+  }
   const bool latch = mConfig.latchPedal == "1";
   mSettingsMenu.AddSeparator();
   mSettingsMenu.AddItem(new Item("MIDI pedal switches", Item::kTitle, -1));
@@ -572,9 +584,9 @@ void KernAmp::ShowSettingsMenu(IControl* caller)
     if (tag >= 100 && tag <= 116) mConfig.midiChannel = std::to_string(tag - 100);
     else if (tag == 200 || tag == 201) mConfig.inputChannel = tag == 200 ? "1" : "2";
     else if (tag == 400 || tag == 401) mConfig.latchPedal = tag == 401 ? "1" : "0";
-    else if (tag >= 500 && tag <= 503)   // of this instance, in the project
+    else if (tag >= 500 && tag < 500 + 10 * kernamp::RackEngine::kOutPairs)   // of this instance, in the project
     {
-      mRack.SetPlugOutput(tag - 500);
+      mRack.SetPlugOutput(tag % 10 - 1, (tag - 500) / 10);
       return;
     }
 #if defined(APP_API)
@@ -1104,7 +1116,9 @@ void KernAmp::OnActivate(bool active)
     mDspFramesAccum = 0.0;
     // another host rate: the streaming resampler (starts empty: its FIFO holds the head start, see HostRate.h)
     mHostRateOn = mHostRate.Setup(mHostSampleRate, kDspSampleRate, GetBlockSize());
-    for (auto* v : {&mHrIn0, &mHrIn1, &mHrOut0, &mHrOut1, &mHrOut2}) v->assign((size_t)GetBlockSize() + 8, 0.0);
+    for (auto* v : {&mHrIn0, &mHrIn1}) v->assign((size_t)GetBlockSize() + 8, 0.0);
+    for (auto& v : mHrOut) v.assign((size_t)GetBlockSize() + 8, 0.0);
+    mDspJacks.assign(cap * KemperCore::kJackSlots, 0);
   }
   else
   {
@@ -1282,8 +1296,10 @@ void KernAmp::HandleMidiCC(int cc, int v)
 void KernAmp::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
 {
   WaitForIdle(nFrames);
-  const int nOut = NOutChansConnected();
+  // nOut = the main pair; the others (standalone app, an audio interface with more outputs) are filled at the end
+  const int nAll = NOutChansConnected(), nOut = std::min(nAll, 2);
   const int nIn = NInChansConnected();
+  for (int c = nOut; c < nAll; ++c) std::fill_n(outputs[c], nFrames, (sample)0);
 
   // Settings > Guitar input: input 2 as the guitar swaps the two inputs, and so does INPUT's Source = Alternative Input (the
   // other one is the RETURN and the ALTERNATIVE INPUT). A local pointer pair: the host's own array is not ours to change.
@@ -1317,7 +1333,7 @@ void KernAmp::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
   // mode knob at OFF: the device is off -- silence (runs before EndBlock: declared after blockGuard)
   struct OffGuard { kernamp::RackEngine& r; sample** o; int nc, nf; ~OffGuard() {
     if (r.Mode() == 0) for (int c = 0; c < nc; ++c) for (int s = 0; s < nf; ++s) o[c][s] = (sample)0; } }
-    offGuard{mRack, outputs, nOut, nFrames};
+    offGuard{mRack, outputs, nAll, nFrames};
   // Host tempo for the rig tempo and the TAP light. The standalone app has no host: its "tempo" is a fixed
   // default, so it keeps the rig's tempo.
 #if defined(APP_API)
@@ -1368,6 +1384,28 @@ void KernAmp::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
   const sample* retIn = profIo && kProfLoop ? mLoopBuf.data() : (nIn > 1 ? inputs[1] : nullptr);
   const bool native = std::fabs(mHostSampleRate - kDspSampleRate) < 1.0;
 
+  // The outputs after the first two: slot[c] = the DSP's output slot channel c plays, -1 = nothing
+  int slot[2 * kernamp::RackEngine::kOutPairs];
+  unsigned jacks = 0;   // bits: the slots in use
+  for (int c = 2; c < std::min(nAll, 2 * kernamp::RackEngine::kOutPairs); ++c)
+  {
+    const int both = mRack.OutputSlots(c / 2);
+    slot[c] = both < 0 ? -1 : c % 2 ? both % 8 : both / 8;
+    if (both >= 0) jacks |= 1u << slot[c];
+  }
+  auto jackBuf = [&](size_t frames) -> int32_t* {
+    if (!jacks) return nullptr;
+    if (mDspJacks.size() < frames * KemperCore::kJackSlots) mDspJacks.resize(frames * KemperCore::kJackSlots);
+    return mDspJacks.data();
+  };
+  // in(slot, s): the sample at the DSP's scale. PROFILER: slot 0 is the Send, at the DSP's own level
+  auto fillJacks = [&](auto&& in) {
+    if (jacks)
+      for (int c = 2; c < std::min(nAll, 2 * kernamp::RackEngine::kOutPairs); ++c)
+        for (int s = 0; slot[c] >= 0 && s < nFrames; ++s)
+          outputs[c][s] = (sample)(in(slot[c], s) / k24BitScale * (profIo && slot[c] == 0 ? 1.0 : outGain));
+  };
+
   if (native)
   {
     // 1:1 fast path (the tested configuration).
@@ -1379,6 +1417,7 @@ void KernAmp::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
       mDspRet[s] = ToDsp24(retIn ? retIn[s] : (sample)0);
 
     core->setProfilingIo(mDspRet.data(), profIo ? mDspSend.data() : nullptr);
+    core->setJackCapture(jackBuf((size_t)nFrames));
     core->renderBlock(mDspIn.data(), mDspOutL.data(), mDspOutR.data(), (size_t)nFrames);
     mRack.AfterRender(*core);
     if (profIo) mRack.MeterProfilingIo(mDspSend.data(), mDspRet.data(), (size_t)nFrames);
@@ -1397,6 +1436,7 @@ void KernAmp::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
         if (nOut > 1) outputs[1][s] = snd;
       }
     }
+    fillJacks([&](int sl, int s) { return (double)mDspJacks[(size_t)s * KemperCore::kJackSlots + (size_t)sl]; });
     AccumulateOutput(outputs, nOut, nFrames);
     FeedAnalyzer(inputs, outputs, nIn, nFrames);
     return;
@@ -1406,13 +1446,16 @@ void KernAmp::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
   if (mHostRateOn)
   {
     if ((int)mHrIn0.size() < nFrames)   // a host block above GetBlockSize(): allowed by nothing, but cheap to survive
-      for (auto* v : {&mHrIn0, &mHrIn1, &mHrOut0, &mHrOut1, &mHrOut2}) v->assign((size_t)nFrames, 0.0);
+    {
+      for (auto* v : {&mHrIn0, &mHrIn1}) v->assign((size_t)nFrames, 0.0);
+      for (auto& v : mHrOut) v.assign((size_t)nFrames, 0.0);
+    }
     for (int s = 0; s < nFrames; ++s)
     {
       mHrIn0[(size_t)s] = nIn > 0 ? (double)inputs[0][s] : 0.0;
       mHrIn1[(size_t)s] = retIn ? (double)retIn[s] : 0.0;
     }
-    auto render = [&](const double* i0, const double* i1, int k, double* o0, double* o1, double* o2)
+    auto render = [&](const double* i0, const double* i1, int k, double* const* o)
     {
       if ((size_t)k > mDspIn.size()) { mDspIn.resize((size_t)k); mDspOutL.resize((size_t)k); mDspOutR.resize((size_t)k); mDspRet.resize((size_t)k); mDspSend.resize((size_t)k); }
       for (int j = 0; j < k; ++j)
@@ -1421,37 +1464,44 @@ void KernAmp::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
         mDspRet[(size_t)j] = ToDsp24(i1[j]);
       }
       core->setProfilingIo(mDspRet.data(), profIo ? mDspSend.data() : nullptr);
+      core->setJackCapture(jackBuf((size_t)k));
       if (k > 0) core->renderBlock(mDspIn.data(), mDspOutL.data(), mDspOutR.data(), (size_t)k);   // k can be 0 for a tiny host block
       mRack.AfterRender(*core);
       if (profIo && k > 0) mRack.MeterProfilingIo(mDspSend.data(), mDspRet.data(), (size_t)k);
       for (int j = 0; j < k; ++j)
       {
-        o0[j] = (double)mDspOutL[(size_t)j];
-        o1[j] = (double)mDspOutR[(size_t)j];
-        o2[j] = profIo ? (double)mDspSend[(size_t)j] : 0.0;
+        o[0][j] = (double)mDspOutL[(size_t)j];
+        o[1][j] = (double)mDspOutR[(size_t)j];
+        o[2][j] = profIo ? (double)mDspSend[(size_t)j] : 0.0;
       }
+      for (int sl = 0; sl < 8; ++sl)
+        for (int j = 0; o[3 + sl] && j < k; ++j) o[3 + sl][j] = (double)mDspJacks[(size_t)j * KemperCore::kJackSlots + (size_t)sl];
     };
-    mHostRate.Process(mHrIn0.data(), mHrIn1.data(), nFrames, mHrOut0.data(), mHrOut1.data(), mHrOut2.data(), render);
+    double* hrOut[kernamp::HostRateBridge::kOuts];
+    for (int c = 0; c < kernamp::HostRateBridge::kOuts; ++c) hrOut[c] = c < 3 || jacks >> (c - 3) & 1 ? mHrOut[c].data() : nullptr;
+    mHostRate.Process(mHrIn0.data(), mHrIn1.data(), nFrames, hrOut, render);
     for (int s = 0; s < nFrames; ++s)
     {
-      const sample l = (sample)(mHrOut0[(size_t)s] / k24BitScale * outGain);
-      const sample r = (sample)(mHrOut1[(size_t)s] / k24BitScale * outGain);
+      const sample l = (sample)(mHrOut[0][(size_t)s] / k24BitScale * outGain);
+      const sample r = (sample)(mHrOut[1][(size_t)s] / k24BitScale * outGain);
       if (nOut > 0) outputs[0][s] = l;
       for (int c = 1; c < nOut; ++c) outputs[c][s] = r;
       if (profIo)
       {
-        const sample snd = (sample)(mHrOut2[(size_t)s] / k24BitScale);   // the Send at the DSP's own level, as at 44.1 kHz
+        const sample snd = (sample)(mHrOut[2][(size_t)s] / k24BitScale);   // the Send at the DSP's own level, as at 44.1 kHz
         mLoopBuf[(size_t)s] = snd;
         if (nOut > 1) outputs[1][s] = snd;
       }
     }
+    fillJacks([&](int sl, int s) { return mHrOut[3 + sl][(size_t)s]; });
     AccumulateOutput(outputs, nOut, nFrames);
     mSender.ProcessBlock(outputs, nFrames, kCtrlSpectrum, nOut);
     return;
   }
 
   // A host rate with no small integer ratio to 44.1 kHz: block-local linear resample (the old v0 path; aliases and
-  // glitches at block boundaries, see HostRate.h -- kept only so such a host still gets sound).
+  // glitches at block boundaries, see HostRate.h -- kept only so such a host still gets sound; the main pair only).
+  core->setJackCapture(nullptr);
   mDspFramesAccum += nFrames * (kDspSampleRate / mHostSampleRate);
   int k = (int)std::floor(mDspFramesAccum);
   mDspFramesAccum -= k;
@@ -1598,6 +1648,11 @@ void KernAmp::DumpUiTestState(const std::string& name)
   o << "gain.model " << mRack.Model().Value(kParamNRPN[kGain], -1) << "\ngain.param " << std::lround(GetParam(kGain)->GetNormalized() * 16383.0)
     << "\ngain.led " << KnobValue(kernamp::RackKnob::Gain) << "\n";
   o << "audio.frames " << dn << "\naudio.rms_db " << (dn > 0 ? 10.0 * std::log10(de / dn + 1e-30) : -999.0) << "\n";
+#if defined(APP_API)
+  int first = 0, outs = 0;
+  KernAmpAppOutputs(first, outs);
+  o << "outputs " << outs << " from " << first << "\n";   // of the audio interface
+#endif
   o << "nrpn.sent " << mNrpnSent.load() << "\nnrpn.last " << mLastNrpn.load() << " " << mLastNrpnValue.load() << "\n";
 }
 

@@ -18,7 +18,13 @@
 #define SHARED_RESOURCES_SUBPATH "KernAmp"
 
 // Mono OR stereo in -> stereo out (main out = DSP TX slot2 / slot3; in PROFILER mode right in = Return, right out = Send).
+// The standalone app has up to 8 output pairs (2026-12-27): it opens as many as the audio interface has, and Settings... says what
+// the ones after the first play. In a plug-in more buses would change the layout in existing projects.
+#if defined(APP_API)
+#define PLUG_CHANNEL_IO "2-16"
+#else
 #define PLUG_CHANNEL_IO "1-2 2-2"
+#endif
 
 #define PLUG_LATENCY 0
 #define PLUG_TYPE 0
