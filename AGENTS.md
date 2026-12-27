@@ -1994,4 +1994,5 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - **加一个设置**：只改 `KernAmp::SettingRows`（一行 = 名字、说明、选项、现在是哪个、选了做什么）；`SettingsView` 不知道内容。最多放得下 8 行（没有说明的）。选择在松开鼠标时才算：Preferences 是模态框，按下时打开会丢掉松开事件。
   声卡和 MIDI 设备仍在 iPlug2 自己的 Preferences 对话框里选，没有搬进来。界面测试命令 `settings`（开 / 关）。
 - **检查**（Linux，真实的界面、没有屏幕，真实 14.2.2 固件，App 和插件各一遍）：每个选项点一遍（config.json、引擎、显示都跟着）；2 / 3 / 5 / 8 / 16 个输出；没有重叠和出界；三种窗口大小；和 Rig Manager / DSP Info 互相关闭；看过截图。
+- macOS 构建通过（run 52122393674，`34f8f43`，全部代码）：引擎单元测试、`exchange_test`、`midi_test`、`outputs_test` 和 auval 也都通过（它们不点这一页）。
 - **没验证**：在 Mac 上点过（尤其是从这一页打开 Preferences）；DAW 里从 Display 改窗口大小。
