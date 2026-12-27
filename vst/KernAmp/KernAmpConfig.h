@@ -34,7 +34,7 @@ struct Config {
     // SYSTEM > pedal links (a device setting, all instances): 4 digits, WahPedal>Volume, WahPedal>Pitch, MorphPedal>Wah,
     // MorphPedal>Pitch (1 = on); empty = the firmware's defaults (0011). RackEngine::SetPedalLinks
     std::string pedalLinks;
-    // Settings... menu (2026-12-13), all instances. midiChannel: "0" = omni (all channels, the device's default), "1".."16" = only
+    // Settings page (2026-12-13), all instances. midiChannel: "0" = omni (all channels, the device's default), "1".."16" = only
     // that channel. inputChannel: "1" / "2" = which plug-in input is the guitar (the other one stays the Return).
     std::string midiChannel = "0";
     std::string inputChannel = "1";

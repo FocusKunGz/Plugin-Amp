@@ -106,6 +106,7 @@ iplug_add_plugin(${PROJECT_NAME}
     panel/RackPanel.cpp
     panel/RigManagerView.cpp
     panel/DspInfoView.cpp
+    panel/SettingsView.cpp
     panel/EffectButtonsView.cpp
     panel/RackPanel.h
     KernAmp.h

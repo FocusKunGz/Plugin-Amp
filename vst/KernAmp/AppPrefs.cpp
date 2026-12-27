@@ -13,7 +13,7 @@ extern HWND gHWND;   // the app's main window, defined in iPlug2's IPlugAPP_main
 void KernAmpOpenAppPreferences()
 {
   static constexpr int kPreferencesCmd = 40006;   // ID_PREFERENCES in resources/resource.h
-  // Posted, not sent: the dialog is modal and this is called from inside a popup menu's callback.
+  // Posted, not sent: the dialog is modal and this is called from inside a mouse click.
   if (gHWND) PostMessage(gHWND, WM_COMMAND, kPreferencesCmd, 0);
 }
 #endif

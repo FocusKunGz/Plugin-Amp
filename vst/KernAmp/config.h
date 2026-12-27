@@ -43,8 +43,8 @@
 #define PLUG_FPS 60
 #define PLUG_SHARED_RESOURCES 0
 // Host resizing on (2026-11-19): with it off, a VST3 host that resizes the view after the plug-in asked for it
-// (the Size menu: IGraphics::Resize -> plugFrame->resizeView -> view->onSize) got kResultFalse from iPlug2's
-// onSize and put the window back -- the Size menu worked in the app only. KernAmp turns any host size into a
+// (the window size setting: IGraphics::Resize -> plugFrame->resizeView -> view->onSize) got kResultFalse from iPlug2's
+// onSize and put the window back -- it worked in the app only. KernAmp turns any host size into a
 // scale of the fixed 1400 x 440 layout (OnParentWindowResize) and keeps the aspect (ConstrainEditorResize).
 #define PLUG_HOST_RESIZE 1
 #define PLUG_MIN_WIDTH (PLUG_WIDTH * 2 / 5)

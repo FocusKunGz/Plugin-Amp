@@ -19,7 +19,6 @@
 #include "HostRate.h"
 #include "IPlug_include_in_plug_hdr.h"
 #include "ISender.h"
-#include "IGraphicsPopupMenu.h"
 
 #include "KemperCore.h"
 #include "KernAmpConfig.h"
@@ -27,6 +26,7 @@
 #include "panel/RackPanel.h"
 #include "panel/RigManagerView.h"
 #include "panel/DspInfoView.h"
+#include "panel/SettingsView.h"
 #include "panel/EffectButtonsView.h"
 
 #include <array>
@@ -75,11 +75,11 @@ enum EControlTags
   kCtrlDspInfo,   // DSP info page (over the panel)
   kCtrlLiveBtn,   // "Live" button (Live mode)
   kCtrlDspInfoBtn, // "DSP Info" button
-  kCtrlSizeBtn,   // "Size" button: window scale menu
   kCtrlRmLinkBtn, // "RM Link" button: Rig Manager network device on / off (this instance)
   kCtrlFxButtons, // effect buttons I-IIII (the Remote's), with LEDs; right-click: assignment page
   kCtrlSegmentsBtn, // "Segments..." button: the folder with the user's DSP segment files
-  kCtrlSettingsBtn  // "Settings..." button: MIDI channel, guitar input, (standalone) audio / MIDI devices
+  kCtrlSettingsBtn, // "Settings" button
+  kCtrlSettings     // the settings page (over the panel)
 };
 
 using namespace iplug;
@@ -108,6 +108,7 @@ public:
   // Rig Manager opens as a taller window (kRigMgrDesignH design units high) and the rack size comes back on close
   void SetRigMgrLayout(bool open);
   void ToggleDspInfo();
+  void ToggleSettings();
   void ImportKaos(const std::string& kaosPath);   // the "Import kaos.bin..." step without the file dialog
   // Uses dir as the DSP segment folder if it holds segment files (saved, engine re-warmed); false = none there.
   bool SetSegmentFolder(const std::string& dir);
@@ -151,25 +152,21 @@ private:
   void RequestRewarm();          // mRack.Configure(current config) + seed the mirrored host params
   static std::string SessionPath();
   void SaveSession();
-  // Window scale: "auto" = 1.3x shrunk to fit the screen, else the factor stored in the config (Size menu)
+  // Window scale: "auto" = 1.3x shrunk to fit the screen, else the factor stored in the config (Settings > Display)
   float UiScale();
-  void ShowSizeMenu(IControl* caller);
 #if IPLUG_EDITOR
   void OnParentWindowResize(int width, int height) override;   // host size -> scale of the fixed layout
   bool ConstrainEditorResize(int& w, int& h) const override;   // keep 1400:mDesignH
 #endif
-  IPopupMenu mSizeMenu;
   int mDesignH = PLUG_HEIGHT;        // design height of the window now: PLUG_HEIGHT (rack), taller while Rig Manager is open (UI thread)
   bool mRigMgrLayout = false;
   float mScaleBeforeRigMgr = 0.f;    // draw scale to go back to on close (0 = UiScale())
-  // Settings... (2026-12-13): MIDI channel filter, which input is the guitar, and in the standalone app the audio / MIDI
-  // device dialog (iPlug2's Preferences). Both values are in config.json (all instances); the atomics are what the
-  // audio thread reads.
-  void ShowSettingsMenu(IControl* caller);
+  // The Settings page's rows (panel/SettingsView). MIDI channel, guitar input, pedal type and window size are in config.json (all
+  // instances); the atomics are what the audio thread reads.
+  std::vector<kernamp::SettingRow> SettingRows(int section);
   void ApplySettingsFromConfig();         // mConfig.midiChannel / inputChannel -> the atomics
   void StoreConfig();                     // mConfig -> config.json
   void CloseTuner() { if (Mode() == 1) SetMode(mModeBeforeTuner > 1 ? mModeBeforeTuner : mRack.Performing() ? 3 : 2); }
-  IPopupMenu mSettingsMenu;
   std::atomic<int> mMidiChan{0};          // 0 = omni, 1..16 = only that MIDI channel
   std::atomic<int> mInputSel{0};          // 0 = input 1 is the guitar (default), 1 = input 2
   void UpdateStatusText();

@@ -269,12 +269,9 @@ KernAmp::KernAmp(const InstanceInfo& info)
       "DSP Info", kStyle.WithShowLabel(true), true), kCtrlDspInfoBtn);
     x += 96.f;
     // status: engine state, firmware version, DSP load (the NRPN debug sender was removed 2026-11-19)
-    pGraphics->AttachControl(new IVButtonControl(cell(x, 80), [this](IControl* c) { SplashClickActionFunc(c); ShowSizeMenu(c); },
-      "Size...", kStyle.WithShowLabel(true), true), kCtrlSizeBtn);
-    x += 88.f;
-    // Settings (2026-12-13): MIDI channel, guitar input, and in the standalone app the audio / MIDI devices
-    pGraphics->AttachControl(new IVButtonControl(cell(x, 90), [this](IControl* c) { SplashClickActionFunc(c); ShowSettingsMenu(c); },
-      "Settings...", kStyle.WithShowLabel(true), true), kCtrlSettingsBtn);
+    // Settings (a menu until 2026-12-27): audio, outputs, MIDI, window size
+    pGraphics->AttachControl(new IVButtonControl(cell(x, 90), click([this] { ToggleSettings(); }),
+      "Settings", kStyle.WithShowLabel(true), true), kCtrlSettingsBtn);
     x += 96.f;
     // Live mode (2026-11-19): the "Live Mode" parameter
     pGraphics->AttachControl(new IVButtonControl(cell(x, 90), click([this] { ToggleLiveMode(); }),
@@ -308,6 +305,10 @@ KernAmp::KernAmp(const InstanceInfo& info)
       [this]() { RedrawPanel(); });
     pGraphics->AttachControl(dspInfo, kCtrlDspInfo);
     dspInfo->Hide(true);
+    auto* settings = new kernamp::SettingsView(b.GetFromTop(kernamp::RackPanel::kH), {"Audio", "Outputs", "MIDI", "Display"},
+      [this](int section) { return SettingRows(section); }, [this]() { RedrawPanel(); });
+    pGraphics->AttachControl(settings, kCtrlSettings);
+    settings->Hide(true);
 
     UpdateStatusText();
     UpdateRmLinkButton();
@@ -354,8 +355,20 @@ void KernAmp::ToggleDspInfo()
   auto* v = dynamic_cast<kernamp::DspInfoView*>(g->GetControlWithTag(kCtrlDspInfo));
   if (!v) return;
   if (auto* rm = g->GetControlWithTag(kCtrlRigMgr)) { rm->Hide(true); SetRigMgrLayout(false); }
+  if (auto* st = g->GetControlWithTag(kCtrlSettings)) st->Hide(true);
   if (v->IsHidden()) v->Open();
   else v->Hide(true);
+  RedrawPanel();
+}
+
+void KernAmp::ToggleSettings()
+{
+  IGraphics* g = GetUI();
+  IControl* v = g ? g->GetControlWithTag(kCtrlSettings) : nullptr;
+  if (!v) return;
+  if (auto* rm = g->GetControlWithTag(kCtrlRigMgr)) { rm->Hide(true); SetRigMgrLayout(false); }
+  if (auto* di = g->GetControlWithTag(kCtrlDspInfo)) di->Hide(true);
+  v->Hide(!v->IsHidden());
   RedrawPanel();
 }
 
@@ -390,8 +403,8 @@ void KernAmp::SetRigMgrLayout(bool open)
   mDesignH = newH;
   g->Resize(PLUG_WIDTH, newH, s);
   const float dy = (float)(newH - oldH);
-  static const int kBarTags[] = {kCtrlLoadUi, kCtrlSegmentsBtn, kCtrlLoadRig, kCtrlRigMgrBtn, kCtrlDspInfoBtn, kCtrlSizeBtn,
-                                 kCtrlSettingsBtn, kCtrlLiveBtn, kCtrlRmLinkBtn, kCtrlFxButtons, kCtrlStatus};
+  static const int kBarTags[] = {kCtrlLoadUi, kCtrlSegmentsBtn, kCtrlLoadRig, kCtrlRigMgrBtn, kCtrlDspInfoBtn, kCtrlSettingsBtn,
+                                 kCtrlLiveBtn, kCtrlRmLinkBtn, kCtrlFxButtons, kCtrlStatus};
   for (int tag : kBarTags)
     if (IControl* c = g->GetControlWithTag(tag)) c->SetTargetAndDrawRECTs(c->GetRECT().GetTranslated(0.f, dy));
   const float barH = (float)PLUG_HEIGHT - kernamp::RackPanel::kH;
@@ -409,7 +422,8 @@ void KernAmp::ToggleRigManager()
   if (!g) return;
   auto* v = dynamic_cast<kernamp::RigManagerView*>(g->GetControlWithTag(kCtrlRigMgr));
   if (!v) return;
-  if (auto* di = g->GetControlWithTag(kCtrlDspInfo)) di->Hide(true);
+  for (int tag : {kCtrlDspInfo, kCtrlSettings})
+    if (auto* c = g->GetControlWithTag(tag)) c->Hide(true);
   if (v->IsHidden()) { SetRigMgrLayout(true); v->Open(); }
   else { v->Hide(true); SetRigMgrLayout(false); }
   RedrawPanel();
@@ -498,7 +512,7 @@ void KernAmp::RequestRewarm()
 // ---- window size ----------------------------------------------------------------
 // The whole UI scales (vector panel, LCD texture, controls). "auto": 1.3x where the screen has room -- at 1x
 // the LCD's 416 dots are under one point each and the dot matrix is hard to see -- shrunk to fit smaller
-// screens. A fixed factor from the Size menu is kept in the config (all instances, next start too).
+// screens. A fixed factor from Settings > Display is kept in the config (all instances, next start too).
 float KernAmp::UiScale()
 {
   if (mConfig.uiScale != "auto")
@@ -536,104 +550,76 @@ void KernAmp::ApplySettingsFromConfig()
   mRack.SetLatchPedal(mConfig.latchPedal == "1");
 }
 
-// Settings... menu. One flat list (a popup's sub-menus report their choice differently on each platform): item tags
-// 100 + n = MIDI channel n (0 = omni), 200 / 201 = input 1 / 2 is the guitar, 400 / 401 = MIDI pedal momentary / latching,
-// 500 + n = the plug-in's output (RackEngine::PlugOutput), 300 = audio / MIDI devices (standalone). An audio interface with more
-// than two outputs (standalone): one sub-menu for each pair instead, 501 + 10 * pair + n, n = -1 nothing.
-void KernAmp::ShowSettingsMenu(IControl* caller)
+// The Settings page, section by section (0 Audio, 1 Outputs, 2 MIDI, 3 Display, as given to SettingsView)
+std::vector<kernamp::SettingRow> KernAmp::SettingRows(int section)
 {
-  using Item = IPopupMenu::Item;
-  const int chan = mMidiChan.load(), sel = mInputSel.load();
-  mSettingsMenu.Clear();
-  mSettingsMenu.AddItem(new Item("MIDI channel (in)", Item::kTitle, -1));
-  mSettingsMenu.AddItem(new Item("Omni (all channels)", chan == 0 ? Item::kChecked : Item::kNoFlags, 100));
-  for (int n = 1; n <= 16; ++n)
-    mSettingsMenu.AddItem(new Item(("Channel " + std::to_string(n)).c_str(), chan == n ? Item::kChecked : Item::kNoFlags, 100 + n));
-  mSettingsMenu.AddSeparator();
-  mSettingsMenu.AddItem(new Item("Guitar input", Item::kTitle, -1));
-  mSettingsMenu.AddItem(new Item("Input 1 (L)", sel == 0 ? Item::kChecked : Item::kNoFlags, 200));
-  mSettingsMenu.AddItem(new Item("Input 2 (R)", sel == 1 ? Item::kChecked : Item::kNoFlags, 201));
-  mSettingsMenu.AddSeparator();
-  const char* const jack[] = {"Main Out", "Monitor Out", "Direct Out / Send", "Headphones"};
-  int first = 0, outs = 0;
-#if defined(APP_API)
-  KernAmpAppOutputs(first, outs);
-#endif
-  mSettingsMenu.AddItem(new Item(outs > 3 ? "Audio interface outputs" : "Plug-in output", Item::kTitle, -1));
-  for (int p = 0; p < kernamp::RackEngine::kOutPairs && (p == 0 || 2 * p + 1 < outs); ++p)
-  {
-    const int now = mRack.PlugOutput(p);
-    auto* pair = outs > 3 ? new IPopupMenu() : nullptr;   // owned by its item
-    for (int n = p ? -1 : 0; n < 4; ++n)
-      (pair ? *pair : mSettingsMenu).AddItem(new Item(n < 0 ? "Off" : jack[n], now == n ? Item::kChecked : Item::kNoFlags, 501 + 10 * p + n));
-    if (pair) mSettingsMenu.AddItem(("Output " + std::to_string(first + 2 * p + 1) + "-" + std::to_string(first + 2 * p + 2) + ":  " + (now < 0 ? "Off" : jack[now])).c_str(), pair);
-  }
-  const bool latch = mConfig.latchPedal == "1";
-  mSettingsMenu.AddSeparator();
-  mSettingsMenu.AddItem(new Item("MIDI pedal switches", Item::kTitle, -1));
-  mSettingsMenu.AddItem(new Item("Momentary (127 press, 0 release)", latch ? Item::kNoFlags : Item::kChecked, 400));
-  mSettingsMenu.AddItem(new Item("Latching (127 / 0 on alternate presses)", latch ? Item::kChecked : Item::kNoFlags, 401));
-#if defined(APP_API)
-  mSettingsMenu.AddSeparator();
-  mSettingsMenu.AddItem(new Item("Audio / MIDI devices...", Item::kNoFlags, 300));
-#endif
-  mSettingsMenu.SetFunction([this](IPopupMenu* menu) {
-    const IPopupMenu::Item* it = menu->GetChosenItem();
-    if (!it) return;
-    const int tag = it->GetTag();
-    if (tag >= 100 && tag <= 116) mConfig.midiChannel = std::to_string(tag - 100);
-    else if (tag == 200 || tag == 201) mConfig.inputChannel = tag == 200 ? "1" : "2";
-    else if (tag == 400 || tag == 401) mConfig.latchPedal = tag == 401 ? "1" : "0";
-    else if (tag >= 500 && tag < 500 + 10 * kernamp::RackEngine::kOutPairs)   // of this instance, in the project
-    {
-      mRack.SetPlugOutput(tag % 10 - 1, (tag - 500) / 10);
-      return;
-    }
-#if defined(APP_API)
-    else if (tag == 300)
-    {
-      KernAmpOpenAppPreferences();   // iPlug2's standalone Preferences dialog (AppPrefs.cpp)
-      return;
-    }
-#endif
-    else return;
+  std::vector<kernamp::SettingRow> rows;
+  auto store = [this](std::string kernamp::Config::* field, const std::string& value) {
+    mConfig.*field = value;
     ApplySettingsFromConfig();
     StoreConfig();
-  });
-  float x, y;
-  caller->GetUI()->GetMouseDownPoint(x, y);
-  caller->GetUI()->CreatePopupMenu(*caller, mSettingsMenu, x, y);
-}
-
-void KernAmp::ShowSizeMenu(IControl* caller)
-{
-  static const struct { const char* label; const char* value; } kSizes[] = {
-    {"Auto (fit the screen)", "auto"}, {"50 %", "0.5"}, {"60 %", "0.6"}, {"70 %", "0.7"}, {"80 %", "0.8"}, {"90 %", "0.9"},
-    {"100 %", "1"}, {"115 %", "1.15"}, {"130 %", "1.3"}, {"150 %", "1.5"}, {"175 %", "1.75"}, {"200 %", "2"}};
-  mSizeMenu.Clear();
-  // The tag carries the index. Note IPopupMenu::AddItem(str, index, flags) takes an insert *position*, not a
-  // tag (the tag stays -1): until 2026-11-19 the menu was built that way and every choice was dropped below.
-  for (int i = 0; i < (int)(sizeof kSizes / sizeof kSizes[0]); ++i)
-    mSizeMenu.AddItem(new IPopupMenu::Item(kSizes[i].label,
-                                           mConfig.uiScale == kSizes[i].value ? IPopupMenu::Item::kChecked : IPopupMenu::Item::kNoFlags, i));
-  mSizeMenu.SetFunction([this](IPopupMenu* menu) {
-    const IPopupMenu::Item* it = menu->GetChosenItem();
-    IGraphics* g = GetUI();
-    if (!it || !g) return;
-    const int i = it->GetTag();
-    if (i < 0 || i >= (int)(sizeof kSizes / sizeof kSizes[0])) return;
-    mConfig.uiScale = kSizes[i].value;
-    StoreConfig();
-    mScaleBeforeRigMgr = 0.f;   // an explicit size wins over the one to go back to
-    g->Resize(PLUG_WIDTH, mDesignH, UiScale());
-  });
-  float x, y;
-  caller->GetUI()->GetMouseDownPoint(x, y);
-  caller->GetUI()->CreatePopupMenu(*caller, mSizeMenu, x, y);
+  };
+#if defined(APP_API)
+  auto devices = [&](const char* label, const char* hint) {   // iPlug2's standalone Preferences dialog (AppPrefs.cpp)
+    rows.push_back({label, hint, {"Open Preferences..."}, -1, [](int) { KernAmpOpenAppPreferences(); }});
+  };
+#endif
+  if (section == 0)
+  {
+#if defined(APP_API)
+    devices("Audio device", "Interface, sample rate and buffer size.");
+#endif
+    rows.push_back({"Guitar input", "The other input is Return / Alternative Input.", {"Input 1 (L)", "Input 2 (R)"}, mInputSel.load(),
+                    [store](int n) { store(&kernamp::Config::inputChannel, n ? "2" : "1"); }});
+  }
+  else if (section == 1)   // of this instance, kept in the project
+  {
+    int first = 0, outs = 0;
+#if defined(APP_API)
+    KernAmpAppOutputs(first, outs);
+#endif
+    if (outs < 4)
+      rows.push_back({"Plug-in output", "Volume, EQ and source of each one: the OUTPUT pages.", {"Main Out", "Monitor Out", "Direct Out / Send", "Headphones"},
+                      mRack.PlugOutput(), [this](int n) { mRack.SetPlugOutput(n); }});
+    else   // an audio interface with more than two outputs: each pair plays one
+      for (int p = 0; p < kernamp::RackEngine::kOutPairs && 2 * p + 1 < outs; ++p)
+      {
+        const int off = p ? 1 : 0;   // the first pair cannot be off
+        std::vector<std::string> jacks = {"Main Out", "Monitor Out", "Direct Out / Send", "Headphones"};
+        if (off) jacks.insert(jacks.begin(), "Off");
+        rows.push_back({"Output " + std::to_string(first + 2 * p + 1) + "-" + std::to_string(first + 2 * p + 2), "", jacks, mRack.PlugOutput(p) + off,
+                        [this, p, off](int n) { mRack.SetPlugOutput(n - off, p); }});
+      }
+  }
+  else if (section == 2)
+  {
+#if defined(APP_API)
+    devices("MIDI device", "The foot controller's MIDI input.");
+#endif
+    std::vector<std::string> channels = {"Omni"};
+    for (int n = 1; n <= 16; ++n) channels.push_back(std::to_string(n));
+    rows.push_back({"MIDI channel", "Omni: all channels.", channels, mMidiChan.load(),
+                    [store](int n) { store(&kernamp::Config::midiChannel, std::to_string(n)); }});
+    rows.push_back({"Pedal switches", "Momentary: 127 pressed, 0 released.   Latching: 127 and 0 on alternate presses.", {"Momentary", "Latching"},
+                    mConfig.latchPedal == "1" ? 1 : 0, [store](int n) { store(&kernamp::Config::latchPedal, n ? "1" : "0"); }});
+  }
+  else
+  {
+    static const std::vector<std::string> kSizes = {"auto", "0.5", "0.6", "0.7", "0.8", "0.9", "1", "1.15", "1.3", "1.5", "1.75", "2"};
+    rows.push_back({"Window size", "Auto fits the screen.",
+                    {"Auto", "50 %", "60 %", "70 %", "80 %", "90 %", "100 %", "115 %", "130 %", "150 %", "175 %", "200 %"},
+                    (int)(std::find(kSizes.begin(), kSizes.end(), mConfig.uiScale) - kSizes.begin()),
+                    [this](int n) {
+                      mConfig.uiScale = kSizes[(size_t)n];
+                      StoreConfig();
+                      if (IGraphics* g = GetUI()) g->Resize(PLUG_WIDTH, mDesignH, UiScale());
+                    }});
+  }
+  return rows;
 }
 
 #if IPLUG_EDITOR
-// The host resized the window (a drag in the DAW, or its answer to the Size menu): the layout is fixed at
+// The host resized the window (a drag in the DAW, or its answer to Settings > Display): the layout is fixed at
 // PLUG_WIDTH x PLUG_HEIGHT design units, so a window size is a scale. iPlug2's default would make the window
 // size the new design size at scale 1, which stretches the bottom bar and leaves the panel alone.
 void KernAmp::OnParentWindowResize(int width, int height)
@@ -1671,13 +1657,16 @@ void KernAmp::RunUiTestStep()
   // clicks go to the rig manager while it is open (it lies over the panel), else to the panel
   auto* rigMgr = dynamic_cast<kernamp::RigManagerView*>(g->GetControlWithTag(kCtrlRigMgr));
   IControl* dspInfo = g->GetControlWithTag(kCtrlDspInfo);
+  IControl* settings = g->GetControlWithTag(kCtrlSettings);
   IControl* target = rigMgr && !rigMgr->IsHidden() ? static_cast<IControl*>(rigMgr)
+                     : settings && !settings->IsHidden() ? settings
                      : dspInfo && !dspInfo->IsHidden() ? dspInfo : static_cast<IControl*>(panel);
   if (cmd == "click") { in >> x >> y; target->OnMouseDown(x, y, mod); target->OnMouseUp(x, y, mod); }
   else if (cmd == "down") { in >> x >> y; target->OnMouseDown(x, y, mod); }   // a key that is held: down, wait 600, up
   else if (cmd == "up") { in >> x >> y; target->OnMouseUp(x, y, mod); }
   else if (cmd == "rigmgr") { ToggleRigManager(); }   // the "Rig Manager" button
   else if (cmd == "dspinfo") { ToggleDspInfo(); }     // the "DSP Info" button
+  else if (cmd == "settings") { ToggleSettings(); }   // the "Settings" button
   else if (cmd == "rmlink") { ToggleRmLink(); }       // the "RM Link" button
   else if (cmd == "live") { ToggleLiveMode(); }       // the "Live" button
   else if (cmd == "fx") { int i = 0, v = 0; in >> i >> v; mRack.EffectButton(i, v != 0); FlushPanelWrites(); RedrawPanel(); }   // effect key press 1 / release 0

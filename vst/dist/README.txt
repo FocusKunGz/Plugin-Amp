@@ -86,9 +86,9 @@ Good to know
 - Rig Manager: right-click a block of the signal chain for other effects and their presets (amplifiers, cabinets
   and the output have presets too).
 - The guitar goes into input 1. Input 2 is the device's Return and Alternative Input; it is only heard where the
-  rig or the INPUT and OUTPUT pages use it. Settings... > Plug-in output chooses which of the device's outputs
+  rig or the INPUT and OUTPUT pages use it. Settings > Outputs chooses which of the device's outputs
   you hear (Main Out unless you change it).
-- Standalone app with an audio interface that has more than two outputs: Settings... lists its output pairs, and
+- Standalone app with an audio interface that has more than two outputs: Settings > Outputs lists its pairs, and
   each can play Main Out, Monitor Out, Direct Out / Send or Headphones - for example Main on 1-2 for the PA and
   Monitor on 3-4. Each of them has its own volume and EQ on the OUTPUT pages.
 - The keys I-IIII in the bottom bar (MIDI CC 75-78) switch what the rig has assigned to them, or modules A-D if

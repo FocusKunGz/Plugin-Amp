@@ -478,7 +478,7 @@ Finish 全部走通（插件内部 Send→Return 回路）。RM 编辑器里改�
 - **PROFILER 页的 Send / Return 电平表**：音频线程 `MeterProfilingIo` 记峰值，页面显示 dBFS；Return 没信号时直接提示接线。
   测试开关 `KERNAMP_PROFLOOP=1`：插件内部把上一块的 Send 回送成 Return（宿主采样率路径，含重采样）。2026-11-19 在 48 kHz 的 App 里
   这样跑完一次 Classic Profiling（码 7）。所有者实际使用时卡在 Return −16.0 dB（DSP 收不到 Return），是接线 / 路由问题。
-- **界面缩放**：配置 `uiScale`（"auto" = 1.3 倍并按屏幕缩小，或固定比例），底栏 "Size..." 菜单 50%–200%，立即生效，所有实例共用。
+- **界面缩放**：配置 `uiScale`（"auto" = 1.3 倍并按屏幕缩小，或固定比例），底栏 "Size..." 菜单（2026-12-27 起在 Settings > Display）50%–200%，立即生效，所有实例共用。
   界面测试命令 `scale <比例>` 只改窗口不写配置。注意：界面测试里换音色会把当前音色写回用户的 `config.json`，测完要恢复。
 - **换音色不重建引擎**（2026-11-20，所有者要求"切音色不卡顿"）：以前每次换音色都销毁引擎、重新预热（本机约 1.5 s 静音）。真机不会断：
   手册 "Rig Change Crossfade Time" 写明 PROFILER 在 Browse 和 Performance 模式下都在新旧音色间交叉淡化，DLY / REV 尾音延续（spillover）。
@@ -1003,6 +1003,8 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   同一天 CI 的 `nm ... | grep -q` 在 `pipefail` 下因 Broken pipe 误报失败，已改成先存到变量再 grep；workflow 的 push 分支加了 `main`。
 
 ## 2026-12-13 Settings... 菜单：MIDI 通道过滤、吉他输入选择、standalone 的音频 / MIDI 设备入口（所有者要求：让程序能调 MIDI 和 audio 设置）
+
+（**2026-12-27 起 Settings... 是一个分栏的页面，见文末**）
 
 - **背景**：standalone app 本来就有 iPlug2 的 Preferences 对话框（`resources/main.rc` 的 `IDD_DIALOG_PREF`：驱动、输入 / 输出设备、buffer、采样率、
   输入 / 输出声道、MIDI 输入 / 输出设备和通道；Windows 在 File > Preferences，macOS 在 KernAmp > Preferences…，⌘,）。VST3 / AU 的音频设备由宿主管，插件里没法选。
@@ -1969,7 +1971,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 ## 2026-12-27 独立 App：声卡的每一对输出各选一个（所有者：“อยากให้ setting มีแยก output เหมือน monitor out ไปออกoutput 3-4 … audio interface มากกว่า 2 out”）
 
 - **以前**：App 总是只打开声卡的两个输出，Settings... 只能选这一对放哪个输出。
-- **现在**：App 打开声卡从 Preferences 选的那一对开始的全部输出（最多 16 个；声卡拒绝时退回两个），Settings... 的 "Audio interface outputs" 每一对一个子菜单：Off / Main Out / Monitor Out / Direct Out / Send / Headphones（第一对没有 Off，其余默认 Off）。
+- **现在**：App 打开声卡从 Preferences 选的那一对开始的全部输出（最多 16 个；声卡拒绝时退回两个），Settings... 的 "Audio interface outputs"（下一节起是 Settings > Outputs 页）每一对一个子菜单：Off / Main Out / Monitor Out / Direct Out / Send / Headphones（第一对没有 Off，其余默认 Off）。
   只有两个输出（或 3 个）时菜单和以前一样。同一个输出可以放到几对上；各自的音量 / EQ / 源在 OUTPUT 页。存在设备设置里（`kPlugOutput + 对`，`session.txt`）。
 - **插件（VST3 / AU）没有做**：多输出要加总线，会改变已有工程的布局；AU 效果在 Logic 里也没有多输出。`PLUG_CHANNEL_IO` 只在 `APP_API` 下是 "2-16"。
 - 做法：`KemperCore::setJackCapture`（全部 8 个 TX slot，和 outL / outR 一样受 Live 模式提前）；`HostRateBridge` 现在 11 路（L、R、Send、8 个 slot；没用的给空指针，不做卷积）；`KernAmp::ProcessBlock` 的 `fillJacks`；补丁 `iplug2-app-wide-output.patch`（名字排在 `vector-chunks` 之后）。
@@ -1982,3 +1984,14 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   - CI 新增 `tests/uitest/outputs_test.py`（只是信息）：虚拟的 16 路声卡（BlackHole），App 打开 16 个；选 3-4 时从第 3 个开始打开 14 个。
 - macOS 构建通过（run 52118281485，`99b7d90`，全部代码）：引擎单元测试（arm64 和 Rosetta）、`resampler_test`、`rm_net_test`、`exchange_test`、`midi_test`、`outputs_test`（16 路虚拟声卡，两项）和 auval 也都通过。
 - **没验证**：真实的多输出声卡（有的声卡第 3 个以后的输出要在它自己的混音软件里放开）。
+
+## 2026-12-27 Settings 是一个分栏的页面（所有者发来 Claude 的设置窗口截图：“ทำแยกแบบนี้ได้ไหมนิ”、“พวกหน้าsetting”）
+
+- **以前**：底栏的 Settings... 是一个约 30 项的长菜单，窗口大小是另一个菜单 Size...。
+- **现在**（`panel/SettingsView`，盖在面板上，和 DSP Info 一样）：左边四栏，右边一行一个设置，所有选项并排、点一下就换：
+  Audio（App：打开 Preferences；吉他输入）、Outputs（每一对输出；只有两个输出或在宿主里 = 一行 "Plug-in output"）、MIDI（App：打开 Preferences；通道；踏板类型）、Display（窗口大小）。× / Esc / 再按 Settings 关闭。
+  Size... 按钮去掉了（移到 Display），底栏的状态行多了位置。设置本身、存的地方（config.json / 工程）和以前一样。
+- **加一个设置**：只改 `KernAmp::SettingRows`（一行 = 名字、说明、选项、现在是哪个、选了做什么）；`SettingsView` 不知道内容。最多放得下 8 行（没有说明的）。选择在松开鼠标时才算：Preferences 是模态框，按下时打开会丢掉松开事件。
+  声卡和 MIDI 设备仍在 iPlug2 自己的 Preferences 对话框里选，没有搬进来。界面测试命令 `settings`（开 / 关）。
+- **检查**（Linux，真实的界面、没有屏幕，真实 14.2.2 固件，App 和插件各一遍）：每个选项点一遍（config.json、引擎、显示都跟着）；2 / 3 / 5 / 8 / 16 个输出；没有重叠和出界；三种窗口大小；和 Rig Manager / DSP Info 互相关闭；看过截图。
+- **没验证**：在 Mac 上点过（尤其是从这一页打开 Preferences）；DAW 里从 Display 改窗口大小。
