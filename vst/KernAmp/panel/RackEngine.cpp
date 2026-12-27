@@ -900,6 +900,7 @@ void RackEngine::warm() {
   // sent here, where ring writes land too, -45 dB 3 s after ready and falling, and -70 dB -- as close as two
   // ring switches 1 s apart -- once the reference is given the same extra frames this wait costs. The firmware
   // is apparently still setting the rig up for a while after the last message.
+  if (onSent) onSent(-1, 0);
   if (!m_replay.empty() && !m_abortWarm.load(std::memory_order_relaxed)) {
     for (const Cmd& c : m_replay) {
       uint8_t msg[8];
@@ -1041,10 +1042,11 @@ void RackEngine::pushUnsent() {
 
 void RackEngine::Flush(const Mirror& mirror) {
   // NRPNs >= 16384 are ARM-side settings the DSP never sees: they stay in the model only.
-  bool morph = false;
+  bool morph = false, buttons = false;
   const auto writes = m_panel.TakePendingWrites();
   if (!m_frame && isOneChange(writes)) m_frame = 1;
   for (const auto& w : writes) {
+    buttons |= w.first >= 0x5200 && w.first < 0x5280;   // ModMatrix
     if (w.first >= kMorphId) {   // a Morph value: sendMorph; one taken away: the parameter's own value again
       if (w.second < 0 && m_morphPos) queueDsp(w.first - kMorphId, m_panel.Value(w.first - kMorphId));
       morph = true;
@@ -1055,6 +1057,10 @@ void RackEngine::Flush(const Mirror& mirror) {
     if (w.first >= 0 && w.first < 16384) queueDsp(w.first, w.second);
   }
   if (morph) sendMorph();
+  if (buttons && m_haveRig) {   // an effect button switches something else now: locked with that module or not (until 2026-12-27 only looked at when
+    lockButtons(m_lock[lockSet(m_loadedPath)]);   // a module was locked, and a project lost the assignment)
+    showLocks();
+  }
   pushUnsent();
 }
 
@@ -2958,8 +2964,12 @@ void RackEngine::handleDialog(RackButton b) {
     return;
   } else if (d == Dlg::StorePreset && b == B::Soft1) {
     const Preset p = m_preset[open];
-    if (DeleteRig(&path, p.file) && storePreset(p.file)) notice(m_fw.uiText(T::Replace), p.name);   // the one before goes to Trash
-    else notice("Store failed", m_error);
+    const bool moved = DeleteRig(&path, p.file);   // the one before goes to Trash
+    if (moved && storePreset(p.file)) notice(m_fw.uiText(T::Replace), p.name);
+    else {
+      if (moved) std::rename(path.c_str(), p.file.c_str());   // and comes back
+      notice("Store failed", m_error);
+    }
   } else if (d == Dlg::StoreSlot && b == B::Soft4) {
     if (exportRig(path)) notice("Export Rig", fileName(path));
     else notice("Store failed", m_error);
@@ -3211,6 +3221,8 @@ void RackEngine::sendMorph() {
     if (v != a) shown[n] = v;
   }
   m_panel.SetMorphShown(shown);
+  if (onMorphShown) onMorphShown();   // before the audio thread can get them
+  for (int base : kSlots) if (IsCappedWahType(m_panel.Value(base, 0))) queueDsp(base + 10, m_panel.ShownValue(base + 10));   // its limit is the Manual's as it is now
   m_redraw = true;
 }
 
@@ -3252,6 +3264,13 @@ double RackEngine::morphRampSeconds(bool rise) const {
 
 bool RackEngine::HandleMidiCC(int cc, int v) {
   v = std::max(0, std::min(127, v));
+  // A floorboard that never sends the release: the second press without a 0 in between tells. From then on a press is a whole one, as
+  // from a latching pedal; held, TAP started the beat scanner after the last tap, and CC 48 / 49 in PERFORM scrolled on for ever.
+  if (cc == 30 || cc == 81 || cc == 82 || (Performing() && (cc == 48 || cc == 49))) {
+    if (!v) { m_ccDown.erase(cc); m_ccZeros = true; }
+    m_ccNoRelease = v && (!m_ccDown.insert(cc).second || m_ccNoRelease);
+  }
+  const bool single = m_latchPedal || m_ccNoRelease;
   switch (cc) {
     case 32: m_midiBank = std::max(1, std::min(5, v)); return false;   // Bank Select LSB (the MSB, CC 0, stays 1: ignored)
     case 1: case 4: case 7: case 11: movePedal(cc, Midi7To14(v)); return true;   // the wah, pitch, volume and morph pedals
@@ -3259,7 +3278,7 @@ bool RackEngine::HandleMidiCC(int cc, int v) {
     // Record / Play / Overdub and Stop (NRPN 125/88, 125/89). A latching pedal sends one message per press, here and below.
     case 81: case 82:
       looperKey(cc - 81, v != 0 || m_latchPedal);
-      if (m_latchPedal) looperKey(cc - 81, false);
+      if (single) looperKey(cc - 81, false);
       return true;
     case 80:   // the morph button (1 press / 0 release; Momentary per rig); from a latching pedal the value is the state
       if (m_latchPedal) startMorphRamp(v != 0 ? 16383 : 0);
@@ -3290,7 +3309,7 @@ bool RackEngine::HandleMidiCC(int cc, int v) {
     case 30: {   // TAP: 1 on press, 0 on release (one tap per press), or a lone 0 from a floorboard that sends one event
       // Into the DSP's own TAP (dspTap): it measures the taps, and held (no 0 for a while) it runs its beat scanner.
       // Following the host's tempo, TAP only moves the beat (tap()).
-      if (m_latchPedal) { tapOnce(); return true; }
+      if (single) { m_ccTapHeld = false; tapOnce(); return true; }
       const bool dsp = !HostTempoActive() && !m_softTap.load(std::memory_order_relaxed);
       if (v != 0) { if (dsp) dspTap(true); else tap(); m_ccTapHeld = true; }
       else if (m_ccTapHeld) { m_ccTapHeld = false; dspTap(false); }
@@ -3321,12 +3340,12 @@ bool RackEngine::HandleMidiCC(int cc, int v) {
       return true;
     case 48: case 49: {
       const int dir = cc == 48 ? 1 : -1;
-      if (m_latchPedal) v = 0;   // one step
+      if (m_latchPedal || (single && Performing())) v = 0;   // one step
       if (Performing()) {   // the preselected performance: 0 = one step; 1 = one step, then (held) scrolling until the 0
         if (v == 0 && m_ccPerfHeld) { m_ccPerfHeld = false; m_perfScroll.on = false; return true; }
         m_ccPerfHeld = v != 0;
         perfPreselectStep(dir);
-        if (v != 0) {   // "after a timeout the PROFILER starts to scroll": 600 ms, then a step every 200 ms (inferred)
+        if (v != 0 && m_ccZeros) {   // "after a timeout the PROFILER starts to scroll": 600 ms, then a step every 200 ms (inferred); not before a 0 has shown that one can stop it
           m_perfScroll.on = true;
           m_perfScroll.dir = dir;
           m_perfScroll.next = std::chrono::steady_clock::now() + std::chrono::milliseconds(600);
@@ -4665,6 +4684,7 @@ void RackEngine::SendHostTempo(KemperCore& core) {
   // tempo says. The device follows a MIDI clock there too, so this does; the panel keeps showing the rig's own switch.
   if (m_tempoSent < 0 || gen != m_tempoGen) send(514, 1);
   send(m_tempoNrpn.load(std::memory_order_relaxed), v);
+  m_hostTempoIn.store(true, std::memory_order_relaxed);
   m_tempoSent = v;
   m_tempoGen = gen;
 }
@@ -4674,7 +4694,7 @@ bool RackEngine::FollowHostTempo() {
   // edit, not undoable; its write reaches the DSP through the ring once the caller flushes.
   const int v = hostTempoValue();
   const int n = m_tempoNrpn.load(std::memory_order_relaxed);
-  if (m_tempoFollowed && v < 0) {   // the rig's own switch counts again, and the performance's tempo
+  if (v < 0 && (m_hostTempoIn.exchange(false, std::memory_order_relaxed) || m_tempoFollowed)) {   // the rig's own switch counts again, and the performance's tempo
     queueDsp(514, m_panel.Value(514));
     queueDsp(512, m_panel.Value(512));
   }

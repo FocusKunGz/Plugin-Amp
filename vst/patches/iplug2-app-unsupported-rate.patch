@@ -1,0 +1,24 @@
+diff --git a/IPlug/APP/IPlugAPP_host.cpp b/IPlug/APP/IPlugAPP_host.cpp
+index 4ad8d1c..a08a8e8 100644
+--- a/IPlug/APP/IPlugAPP_host.cpp
++++ b/IPlug/APP/IPlugAPP_host.cpp
+@@ -9,6 +9,7 @@
+ */
+ 
+ #include "IPlugAPP_host.h"
++#include <algorithm>
+ 
+ #ifdef OS_WIN
+ #include <sys/stat.h>
+@@ -486,6 +487,11 @@ bool IPlugAPPHost::TryToChangeAudio()
+ 
+   if (inputID && outputID)
+   {
++    // KernAmp patch: a device that does not have the chosen rate (44.1 kHz at the first start; many interfaces and headsets are 48 kHz
++    // only) is opened at its own rate instead of not at all, without a word
++    const RtAudio::DeviceInfo out = mDAC->getDeviceInfo(outputID.value());
++    if (out.preferredSampleRate && std::find(out.sampleRates.begin(), out.sampleRates.end(), mState.mAudioSR) == out.sampleRates.end())
++      mState.mAudioSR = out.preferredSampleRate;
+     // KernAmp patch: save the choice as soon as the stream runs (it was only saved when Preferences was closed with OK)
+     const bool ok = InitAudio(inputID.value(), outputID.value(), mState.mAudioSR, mState.mBufferSize);
+     if (ok)

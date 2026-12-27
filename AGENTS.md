@@ -1256,7 +1256,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 
 ## 2026-12-17 Rig Manager 改成真机样子，打开时窗口变高（所有者：像截图里的 Kemper Rig Manager；不用跟 rack 一样大，打开就放大，关掉回到 rack）
 
-- **窗口**（`KernAmp::SetRigMgrLayout`，`kRigMgrDesignH = 780`）：打开 Rig Manager 时设计高度 440 → 780（宽度仍 1400，缩放保持；放不进屏幕时按 `GetScaleForScreen` 缩小——**macOS 上它恒为 1，见文末“Rig Manager 里的 Rig Exchange”最后一条**），底栏 11 个控件（按 tag 列表）整体下移 `dy`，
+- **窗口**（`KernAmp::SetRigMgrLayout`，`kRigMgrDesignH = 780`）：打开 Rig Manager 时设计高度 440 → 780（宽度仍 1400，缩放保持；放不进屏幕时按 `GetScaleForScreen` 缩小——**macOS 上它恒为 1，2026-12-27 起用自己的 `ScreenFit.mm`，见文末**），底栏 11 个控件（按 tag 列表）整体下移 `dy`，
   Rig Manager 的矩形改成 1400 × (780 − 48)，RackPanel `Hide(true)`；关闭（× / Esc / 再按底栏 "Rig Manager" / 打开 DSP Info）则全部还原，缩放回到打开前的值（`mScaleBeforeRigMgr`；中途用 Size 菜单选过大小则用 `UiScale()`）。
   `mDesignH` 取代了 `ConstrainEditorResize` / `OnParentWindowResize` / Size 菜单 / `scale` 测试命令里的 `PLUG_HEIGHT`；`mMakeGraphicsFunc` 每次新建编辑器窗口都复位成 rack 尺寸。`config.h` 的 `PLUG_MAX_HEIGHT` 改为 780 × 2。
 - **外观**（`panel/RigManagerView.{h,cpp}` 重写，对着所有者给的 Rig Manager 截图）：标题栏（"Rigs (Local Library)" / "Performances (Local Library)"，右上 ×）；左边源列表（All Rigs > Local Library > 固件的筛选项（原来的筛选 chips），
@@ -1443,7 +1443,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - **没改、锁存式踏板同样会碰到的**（**2026-12-25 起都改了，见文末“自己找 bug”一节**）（小 harness 实测，两种设置都一样）：TAP（CC 30，独立 App 的软件 TAP）隔一次才算，按 240 bpm 踩量出 119.9；演出模式的 CC 48 / 49 踩一次就一直滚动到下一踩（2 s 走了 8 个演出）。Looper（CC 81 / 82）的 0 会被当作长按后的松开（只读代码得出，没测）。所有者没提到这几个，已告知。
   **补充（同日，所有者说自己的踏板 TAP 每次都发 CC 30 = 127，没有 0）**：这种发法 TAP 是正常的，没改。实测：独立 App（软件 TAP）240 → 239.6 bpm；插件走 DSP 的 TAP（没有宿主速度时）120 → 119.9、100 → 99.9、80 → 80.0、60 → 60.3，
   和 127 / 0 成对发的结果相同；之后换音色，速度是新音色自己的，也不算修改。一个没修的例外（只在插件、不跟随宿主速度时）：DSP 收到过一次松开之后（例如先点过面板的 TAP 键），踏板只踩一下就停，DSP 认为一直按住，Beat Scanner 开着直到下一踩。
-  CC 48 / 49 若也是每次 127、没有 0，演出模式里会一直滚动，再踩也不停（实测 3 s 走 13 个，再踩一次后继续走）。还没改，已问所有者；想法：Latching 时每条消息走一步、不滚动。
+  CC 48 / 49 若也是每次 127、没有 0，演出模式里会一直滚动，再踩也不停（实测 3 s 走 13 个，再踩一次后继续走）。**已在文末 2026-12-27 一节修好**（没见过 0 就不滚动）。
 - **检查**：`rack_e2e` 加了两条（没分配的 I：127 / 0 / 127 / 0 → A 开 / 关 / 开 / 关，底栏单击仍只翻转一次；分配的 II：DLY Toggle + DLY Freeze Thru + REV Toggle（相反状态），第一条消息是 0）：改前的引擎上这两条失败（`0011 0`、`100 011 001 110 100`），改后通过；
   其余逐条结果相同（243 通过 / 7 失败，失败的 7 项和改前一样）。`EffectButtonsView.cpp` 用真实 iPlug2 头文件 `-fsyntax-only` 通过。
 - **没验证**：`KernAmp.cpp`（只改了菜单标题的字符串）没编译；没在 App / 宿主里点过，没接真实踏板。
@@ -1470,7 +1470,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - **没验证**：登录后从网站真正下载一个音色（要账号）；在 DAW 里（VST3 / AU）打开这个页面、在里面打字（有的宿主会截走按键，例如空格）；macOS 26 以外的系统；Windows 上的“打开浏览器”（没编译）。
 - **给以后的代理：怎么看到真实界面**。GitHub 的 Mac runner 可以运行 `KernAmp.app/Contents/MacOS/KernAmp --no-io`（不要声卡）+ `KERNAMP_UITEST` 脚本，`screencapture -x` 和 CGEvent 都有权限。Actions 的 artifact 在这里下载不了（blob 域名不通），但 job 日志可以
   （`gh api repos/<owner>/<repo>/actions/jobs/<id>/logs`）：临时加一步把截图 `sips` 缩小后 `base64` 打进日志，本地解出来看，合并前删掉。
-- **看截图时发现、没改**：独立 App 里打开 Rig Manager，屏幕放不下时窗口右边有一条空白（浅色模式是白的，深色模式几乎看不出）。原因：macOS 上 iPlug2 的 `GetScaleForScreen` 是恒返回 1 的桩（`IGraphics_include_in_plug_hdr.h`），窗口按原宽度要，系统把高度压到屏幕内，
+- **看截图时发现、当时没改（已在文末 2026-12-27 一节修好）**：独立 App 里打开 Rig Manager，屏幕放不下时窗口右边有一条空白（浅色模式是白的，深色模式几乎看不出）。原因：macOS 上 iPlug2 的 `GetScaleForScreen` 是恒返回 1 的桩（`IGraphics_include_in_plug_hdr.h`），窗口按原宽度要，系统把高度压到屏幕内，
   `OnParentWindowResize` 再按高度缩小界面，宽度就多出来一截。
 
 ## 2026-12-22 效果键 I–IIII 可以指定成 A–D 以外的 / CC 80 在 Latching 时按值 / 对照 Main Manual 14.2（所有者的两个问题，随后给了手册 PDF）
@@ -1813,7 +1813,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   3. QUICK 设成 Midi Settings 时打开的是 Cabinet Tweaks（2026-12-24 在 SYSTEM 前面加了一页，页码没跟着改）：现在是 Pedal Links。
 - **检查**（Linux，真实 14.2.2 固件）：`rack_e2e` 加了 2 条，分三部分同时跑：失败的只有和以前一样的 7 项（合成输入 6 项，Linux 的文件时间 1 项）；旧代码上第 2 条打开的是 "slot 5"，第 3 条是 Cabinet Tweaks。`RackEngine.cpp`、`LcdRaster.cpp` 用 clang + libc++ `-fsyntax-only` 通过；1 和 2 在真实的界面（没有屏幕）里看过。
 - **怎么拍手册的图**：上一节那种“真实的界面，没有屏幕”，画之前 `SetScreenScale(2)`（窗口比例也是 2，得到 5600 像素宽），再用 PIL 裁剪、标号码；Rig Manager 状态栏里的本机路径要盖掉。
-- 看到、没改的：Rig Manager 效果链里蓝色系效果（Rotary Speaker、Vibrato、Chorus）的名字在深色背景上几乎看不清。
+- 看到、当时没改的（已在文末 2026-12-27 一节修好）：Rig Manager 效果链里蓝色系效果（Rotary Speaker、Vibrato、Chorus）的名字在深色背景上几乎看不清。
 - **没验证**：没有在 Mac 上构建过这三处（推送时跳过了 CI，合并 PR 时会构建）；DAW、真实踏板、真实音箱；手册里 Logic 的步骤是这类插件的一般做法，没试过。
 
 ## 2026-12-25 GAIN 旋钮在加载 rig 时不再跳（所有者：“พอมันเปลี่ยนไป slot อื่นตรง perform ตรง gain ชอบเด้งไป 5 ละหมุนกลับค่าเดิม แต่เสียงไม่เปลี่ยน”）
@@ -1851,7 +1851,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - 随机测试：改完后插件 + App 约 31000 步，没有不一致。发现时约每 1000–30000 步一处，靠它才看得到。
 - 759 个音色：不改值时 `WriteKipr` 逐字节还原，2277 个流 C++ = Python。App 在 44.1 / 48 / 96 kHz 都读 A4。UNDO / REDO 随机 450 轮、面板和 Rig Manager 的旧测试、整个插件（工程、旧工程、独立 App、三次随机操作）通过；ThreadSanitizer 只剩测试程序自己的两处（TSan 下预热要好几秒，运行在预热中途结束时“still running”会失败，换个时长就过）。
 - 更新前后的声音量了 4 个出厂槽：电平相同（那几个槽变的值本来就几乎听不到）。iPlug2 的 10 个补丁在固定版本的干净副本上按顺序都能打上。面板代码用 clang + libc++ `-fsyntax-only` 通过。
-- 看到、没改的：宿主速度只出现一个音频块（< 20 ms）又消失时，DSP 停在那个速度。
+- 看到、当时没改的（已在文末 2026-12-27 一节修好）：宿主速度只出现一个音频块（< 20 ms）又消失时，DSP 停在那个速度。
 
 **没验证**：没有在 Mac 上构建和点过（推送时跳过 CI，合并 PR 时会构建）；MIDI 设备的补丁只检查了能打上、没有编译；没有真机对照（旧音色的转换只对照了反汇编）；真实踏板、DAW。
 
@@ -1866,7 +1866,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - **独立 App：后来才插上、或拔了再插的 MIDI 设备自动打开**（以前要开一次 Preferences）：`iplug2-app-keep-midi.patch` 的 `IPlugAPPHost::ReconnectMIDI`，`KernAmp::OnIdle` 调用，约每秒看一次设备数量，变了才找选着的那个；打不开时不会崩溃，等下一次变化。只看数量：同一秒里拔一个、插另一个看不到。
   音频接口没有这样做（仍要重启或在 Preferences 里选）。
 - **独立 App：第二次启动没有声音，如果输入和输出是两个同名的设备**（耳机、蓝牙耳机常见；CI 的 Mac 上就是这样）：`settings.ini` 只存名字，按名字找时两边都拿到第一个，打开失败，也没有提示。新补丁 `iplug2-app-twin-devices.patch`：要有那个方向的通道才算。
-  看到、没改的：第一次启动用 44.1 kHz，只支持 48 kHz 的设备打不开（状态栏提示 "waiting for audio"，要在 Preferences 里选采样率）。
+  看到、当时没改的（已在文末 2026-12-27 一节修好）：第一次启动用 44.1 kHz，只支持 48 kHz 的设备打不开（状态栏提示 "waiting for audio"，要在 Preferences 里选采样率）。
 - **检查**：
   - 补丁里的函数接假的 RtMidi 编译运行，13 种情况（启动时在 / 不在、后插、拔插、换位置、别的设备来去、off、虚拟端口、打不开）都对；11 个补丁在固定版本上按顺序都能打上。
   - 新的 `tests/uitest/midi_test.py`（macOS 构建每次跑，只是信息）：真的 App + 一个虚拟的 CoreMIDI 踏板。后插上的 1.6 s 听到，拔了再插 2.8 s（run 51845855237 旁边只跑这个测试的临时 workflow，用 run 51844319065 构建的 App；已删）。它的第三项（重开 App）没过，因此找到了上面同名设备那个错；修好后全部通过（run 51846062518，`7d7083e`；引擎单元测试、`exchange_test`、auval 也都通过）。
@@ -1935,3 +1935,31 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   - the loaded slot reloads：Linux 的文件时间（见 2026-12-22 和 23 的记录）。
   测试没有改。
 - macOS 构建通过（run 51998682584，`bf7b5da`，全部代码；前四次都没有等到 Mac，第五次才跑）：引擎单元测试（arm64 和 Rosetta）、`rm_net_test`、`exchange_test`、`midi_test` 和 auval 也都通过。
+
+## 2026-12-27 再找 bug，找到没有新的为止（所有者：“หาบัคจนกว่าจะไม่มีบัคแล้ว”）
+
+办法：把面板、引擎封装、插件主文件、`net/` 会话和 `update/` 的代码从头读一遍；随机测试换新种子（插件 + App，共约 13 万步，最后三轮没有新的错误）；三个实例一起跑、反复开关、加载音色时看内存；RM Link 的会话接变异过的消息（ASan / UBSan，200 万条，没有崩溃）；真实界面截图。
+
+**修好的**：
+- **Morph 回到 0 的同时，宿主自动化 / 旋钮改同一个参数（GAIN、VOLUME 等 8 个镜像参数），DSP 留在旧值**，停用再激活后也是。原因：旧值走环，新值走宿主参数，旧的后到。现在 `onSent` 记下环里送出的镜像参数（`mRingSent`），`SyncChangedParams` 照它比较；`mMorphed` 在 Morph 值上路之前就更新（`NoteMorphed`）。
+- **先锁定模块、后把效果键指给它，那个键没有跟着锁**：以前只在按 LOCK 时看。结果是存工程再打开后，键的分配变了、`E` 不见了。现在 ModMatrix 的值一变就重算（`Flush`）。
+- **只发 127、从不发 0 的踏板**（所有者的就是）：CC 48 / 49 在演出模式里会一直滚动。现在没见过 0 就不滚动（`m_ccZeros`）；同一个 CC 连着两次非 0 = 这种踏板，TAP（30）、Looper（81 / 82）、48 / 49 每条算一次完整的按下（`m_ccNoRelease`），不用选 Latching。
+  代价：会发 0 的踏板，开机后第一次按住 48 / 49 也不滚动（发过一次 0 之后才滚）。
+- **宿主速度只出现一瞬间，DSP 停在那个速度**：现在看的是“真的发给过 DSP 没有”（`m_hostTempoIn`）。
+- **Morph 改变哇音的 Manual 时，Range 的上限没有跟着变**：`sendMorph` 重发 Range。
+- **覆盖自己的预设时写失败（磁盘满），旧的留在 Trash 里**：放回去。
+- **内存**：`sendSysEx` 的队列一直留着发过的全部字节（每次换音色约 9 KB，还会在音频线程上整个复制）。现在发完就清。DSP 程序万一死掉时输出静音，不再重复最后一块。
+- **窗口大小（macOS）**：iPlug2 的 `GetScaleForScreen` 在 macOS 上恒为 1，所以 "Auto" 在每台 Mac 上都是 1820 点宽，Rig Manager 太高时右边有空白条。现在用自己的 `ScreenFit.mm`（主屏幕减菜单栏 / Dock，再减 60 点标题栏）。
+- 开着 Rig Manager 关掉编辑器窗口再打开：机架的 Amp 页不再是 Rig Manager 的排法（`SetAmpWithEq(false)`）。
+- **独立 App：只支持 48 kHz 的声卡 / 耳机第一次启动没有声音**：新补丁 `iplug2-app-unsupported-rate.patch`，用设备自己的采样率打开。
+- 看得清：Rig Manager 效果链里蓝色和红色效果的名字调亮；列表的 Date 不再截断。
+
+**看到、没改的**：在已经打过补丁的 iPlug2 上再跑一次 `bootstrap.sh` 会失败（有两个补丁认不出已经打过）；CI 每次都是新的，不受影响，本机删掉 `vst/iPlug2` 再跑。
+
+**检查**（Linux，真实 14.2.2 固件）：
+- `rack_e2e` 加了 3 条、改了 2 条（48 按住滚动之前先发一次 0；Monitor 的输出检查以前靠效果自己的起伏才通过，现在改它自己的音量 16258；16257 是耳机）：346 通过，失败的只有和以前一样的 7 项。`profile_e2e` 通过。
+- `KemperCore` 改动前后 5 个音色各 8 s 的输出逐字节相同。396 个音色挨个换没有静音块；连续放 4 分钟，电平和内存不变。ThreadSanitizer 只剩测试程序自己的两处。
+- Rig Manager 772 项通过；面板的旧测试里失败的 10 条是过时的预期，和上一轮相同。真实界面随机点击 5 个种子没有问题。12 个旧补丁加新的一个在固定版本上按顺序都能打上。
+- CI 的 `exchange_test` 多了一条：Rig Manager 的窗口放得进屏幕、没有空白条。
+
+**没验证**：`ScreenFit.mm` 和新的 iPlug2 补丁只能在 Mac 上编译（见这次 PR 的构建结果）；DAW、真实踏板、只有 48 kHz 的声卡。

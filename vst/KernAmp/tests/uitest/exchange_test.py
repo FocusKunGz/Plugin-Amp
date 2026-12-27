@@ -21,6 +21,9 @@ if CommandLine.arguments[1] == "quit" { key(12, .maskCommand); exit(0) }
 let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as! [[String: Any]]
 let window = windows.first { $0["kCGWindowOwnerName"] as? String == "KernAmp" && $0["kCGWindowLayer"] as? Int == 0 }
 let b = window!["kCGWindowBounds"] as! [String: CGFloat]
+let screen = AppKit.NSScreen.main!.visibleFrame
+print("window", b["Width"]!, b["Height"]!, "screen", screen.width, screen.height)
+if CommandLine.arguments[1] == "size" { exit(0) }
 let page = CGPoint(x: b["X"]! + b["Width"]! * 0.6, y: b["Y"]! + b["Height"]! * 0.3)
 for _ in 0..<2 {   // the first click may only bring the app to the front
   for type in [CGEventType.leftMouseDown, .leftMouseUp] {
@@ -126,6 +129,10 @@ app = subprocess.Popen([bundle + "/Contents/MacOS/KernAmp", "--no-io"],
 try:
     for name, data in RIGS.items():
         check(until(lambda: content(rigs + "/" + name) == data, 20), name + " is in the rig folder")
+    size = subprocess.run([tmp + "/events", "size"], capture_output=True, text=True).stdout.split()
+    if len(size) == 6:   # the Rig Manager is 1400 x 964, under a title bar of about 30
+        w, h, sw, sh = map(float, (size[1], size[2], size[4], size[5]))
+        check(abs((h - 30) * 1400 / 964 - w) < 12 and w <= sw and h <= sh, "the Rig Manager's window fits the screen and has no empty strip: " + " ".join(size))
     if len(sys.argv) > 2:
         subprocess.run(["screencapture", "-x", sys.argv[2]])
     subprocess.run(["pbcopy"], input=b"XYZ")

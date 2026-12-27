@@ -38,7 +38,7 @@ constexpr float kTitleH = 30, kSideW = 250, kDetW = 300, kTopH = 40, kColH = 26,
 
 // columns: label, share of the width, sort key (RackEngine sort code / 2; -1 = not sortable)
 struct Col { const char* label; float w; int key; };
-const Col kCols[] = {{"Name", 0.27f, 0}, {"Date", 0.16f, 2}, {"Author", 0.14f, 1}, {"Gain", 0.1f, 4}, {"Favorite", 0.07f, -1}, {"Amp Name", 0.13f, 3},
+const Col kCols[] = {{"Name", 0.26f, 0}, {"Date", 0.17f, 2}, {"Author", 0.14f, 1}, {"Gain", 0.1f, 4}, {"Favorite", 0.07f, -1}, {"Amp Name", 0.13f, 3},
                      {"Cabinet Name", 0.13f, -1}};
 const Col kPerfCols[] = {{"#", 0.07f, -1}, {"Name", 0.31f, -1}, {"Date", 0.21f, -1}, {"Author", 0.17f, -1}, {"Comment", 0.24f, -1}};
 constexpr float kCardH = 81, kCardLowH = 42, kCardHeadH = 24;   // a slot card of the right column (low on the Rigs page), and its title row
@@ -494,7 +494,10 @@ void RigManagerView::drawChain(IGraphics& g) {
     const bool amp = c.chain == 4;
     const uint32_t rgb = st.moduleLed[(size_t)c.mod].rgb;
     IColor col = kDim;
-    if (open && !empty && on && rgb > 1) col = IColor(255, (rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
+    if (open && !empty && on && rgb > 1) {
+      col = IColor(255, (rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
+      if (0.3f * col.R + 0.59f * col.G + 0.11f * col.B < 80.f) col = IColor(255, (2 * col.R + 255) / 3, (2 * col.G + 255) / 3, (2 * col.B + 255) / 3);   // the blue and red ones: hardly readable on the grey
+    }
     else if ((amp || cab) && on) col = kText;
     const auto fixedOn = c.part ? L.fixedOn[(size_t)c.part - 1] : std::vector<std::string>();
     if (!fixedOn.empty()) col = kText;
@@ -545,7 +548,7 @@ void RigManagerView::drawChain(IGraphics& g) {
     const float tx = m_morphBar.L + m_morphBar.W() * (float)m_engine.MorphPosition() / 16383.f;
     g.FillRoundRect(IColor(255, 70, 70, 74), IRECT(tx - 6, m_morphBar.T - 4, tx + 6, m_morphBar.B + 4), 2.f);
     g.DrawRoundRect(IColor(255, 170, 170, 176), IRECT(tx - 6, m_morphBar.T - 4, tx + 6, m_morphBar.B + 4), 2.f, nullptr, 1.f);
-    g.DrawText(IText(11.f, kDim, "Roboto-Regular", EAlign::Near, EVAlign::Middle), "Morph", IRECT(m_morphBar.L + 6, m_morphBar.T, m_morphBar.L + 60, m_morphBar.B));
+    g.DrawText(IText(11.f, kDim, "Roboto-Regular", EAlign::Near, EVAlign::Middle), "Morph", IRECT(m_morphBar.L + 10, m_morphBar.T, m_morphBar.L + 64, m_morphBar.B));
     m_hits.push_back({m_morphBar.GetPadded(8.f), 14, 0});
   }
   const float sbW = 8.f;

@@ -217,8 +217,10 @@ private:
   // What the loaded rig itself has for each mirrored param (14-bit, -1 = not in the rig), recorded when
   // the params are seeded from the rig (UI thread) and read when an engine is primed (audio thread).
   std::atomic<int> mRigValue[kNumNrpnParams];
-  // The ones Morph plays at another value now (bits, set by OnIdle): the host's value is the rig's own and waits until Morph is back at 0
+  unsigned mRingSent = 0;                // bits: mLastSent came past the parameter, since the last rig stream (onSent)
+  // The ones Morph plays at another value now (bits, set before that value is on its way: NoteMorphed): the host's value is the rig's own and waits until Morph is back at 0
   std::atomic<unsigned> mMorphed{0};
+  void NoteMorphed();
   void SyncChangedParams(KemperCore& core);   // encode + sendSysEx changed params (audio thread)
 
 

@@ -195,7 +195,11 @@ KernAmp::KernAmp(const InstanceInfo& info)
     mRack.Configure(rs, &session);
     SeedParamsFromModel(false);
   }
-  mRack.onSent = [this](int n, int v) {   // audio thread; feeds the test driver's dumps
+  mRack.onMorphShown = [this] { NoteMorphed(); };
+  mRack.onSent = [this](int n, int v) {   // audio thread (or the warming one, before the engine plays); the dumps of the test driver too
+    if (n < 0) mRingSent = 0;             // a rig: from here on its own values
+    for (int p = 0; p < kNumNrpnParams; ++p)
+      if (kParamNRPN[p] == n) { mLastSent[p] = v; mRingSent |= 1u << p; }   // written past the host parameter (Morph): see SyncChangedParams
     mNrpnSent.fetch_add(1, std::memory_order_relaxed);
     mLastNrpn.store(n, std::memory_order_relaxed);
     mLastNrpnValue.store(v, std::memory_order_relaxed);
@@ -215,6 +219,7 @@ KernAmp::KernAmp(const InstanceInfo& info)
   mMakeGraphicsFunc = [&]() {
     mDesignH = PLUG_HEIGHT;   // a new editor window always starts as the rack
     mRigMgrLayout = false;
+    mRack.Model().SetAmpWithEq(false);   // closed with the Rig Manager open: the rack's pages again
     return MakeGraphics(*this, PLUG_WIDTH, PLUG_HEIGHT, PLUG_FPS, UiScale());
   };
 
@@ -354,6 +359,13 @@ void KernAmp::ToggleDspInfo()
   RedrawPanel();
 }
 
+#ifdef OS_MAC
+float KernAmpScaleForScreen(int w, int h);   // ScreenFit.mm
+static float ScaleForScreen(int w, int h) { return KernAmpScaleForScreen(w, h); }
+#else
+static float ScaleForScreen(int w, int h) { return GetScaleForScreen(w, h); }
+#endif
+
 // Rig Manager is a full librarian view (sidebar, table, details, effect chain), so it does not fit the 1400 x 392 panel:
 // opening it makes the window taller, closing it gives the rack size back (owner, 2026-12-17). Only the design height
 // changes (width stays 1400, so the scale is kept; it is lowered if the taller window would not fit the screen). The
@@ -371,7 +383,7 @@ void KernAmp::SetRigMgrLayout(bool open)
   if (open)
   {
     mScaleBeforeRigMgr = s;
-    s *= GetScaleForScreen((int)(PLUG_WIDTH * s), (int)(newH * s));
+    s *= ScaleForScreen((int)(PLUG_WIDTH * s), (int)(newH * s));
   }
   else if (mScaleBeforeRigMgr > 0.f) s = mScaleBeforeRigMgr;
   else s = UiScale();
@@ -495,7 +507,7 @@ float KernAmp::UiScale()
     if (f >= 0.4f && f <= 3.0f) return f;
   }
   const float kPreferred = 1.3f;
-  return kPreferred * GetScaleForScreen((int)(PLUG_WIDTH * kPreferred), (int)(PLUG_HEIGHT * kPreferred));
+  return kPreferred * ScaleForScreen((int)(PLUG_WIDTH * kPreferred), (int)(PLUG_HEIGHT * kPreferred));
 }
 
 #if defined(APP_API)
@@ -1055,7 +1067,9 @@ void KernAmp::SyncChangedParams(KemperCore& core)
     // 2026-11-19 priming took the params' current values as "sent", so a project reopened with GAIN at 70 %
     // on a rig stored at 50 % showed 70 % and played 50 %. A param the rig does not have keeps the old
     // rule: not sent until it moves (its default is not a value the rig asked for).
-    if (!mParamsPrimed)
+    // What came to it past the parameter (mRingSent) is what it has now: until 2026-12-27 that was not looked at, and a Morph going back
+    // to 0 right before the host or a knob moved the same parameter left the DSP with the old value.
+    if (!mParamsPrimed && !(mRingSent >> p & 1))
     {
       const int rigV = mRigValue[p].load(std::memory_order_relaxed);
       mLastSent[p] = rigV >= 0 ? rigV : val14;
@@ -1130,10 +1144,7 @@ void KernAmp::OnIdle()
     mConfig.deviceName = mRack.DeviceName();
     StoreConfig();
   }
-  unsigned morphed = 0;
-  for (int p = 0; p < kNumNrpnParams; ++p)
-    if (mRack.Model().ShownValue(kParamNRPN[p]) != mRack.Model().Value(kParamNRPN[p])) morphed |= 1u << p;
-  mMorphed.store(morphed, std::memory_order_relaxed);
+  NoteMorphed();
   if (mRack.TakeRedraw()) RedrawPanel();   // e.g. a notice on the LCD timed out
   if (mRack.TakeProfileChanged()) { SeedParamsFromModel(true); RedrawPanel(); }   // a new profile's amp values
   if (!mUiTest.empty()) RunUiTestStep();
@@ -1141,6 +1152,14 @@ void KernAmp::OnIdle()
 #if defined(APP_API)
   KernAmpReconnectMIDI();   // a MIDI device plugged in after the start
 #endif
+}
+
+void KernAmp::NoteMorphed()
+{
+  unsigned morphed = 0;
+  for (int p = 0; p < kNumNrpnParams; ++p)
+    if (mRack.Model().ShownValue(kParamNRPN[p]) != mRack.Model().Value(kParamNRPN[p])) morphed |= 1u << p;
+  mMorphed.store(morphed);
 }
 
 void KernAmp::IdleRack(int settleMs)

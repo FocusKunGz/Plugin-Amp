@@ -28,6 +28,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -425,6 +426,7 @@ class RackEngine {
   uint32_t EngineGeneration() const { return m_engineGen.load(std::memory_order_acquire); }
   // test hook: every NRPN delivered -- audio thread (ring, host tempo), or the warm-up (re-sends after Release)
   std::function<void(int nrpn, int value)> onSent;
+  std::function<void()> onMorphShown;   // UI thread: which parameters show a Morph value has changed
 
  private:
   void releaseEngine();
@@ -461,6 +463,7 @@ class RackEngine {
   // can be allocated where the old one was)
   std::atomic<uint32_t> m_engineGen{0};             // bumped by releaseEngine
   int m_tempoSent = -1;
+  std::atomic<bool> m_hostTempoIn{false};           // the DSP has the host's tempo: to be taken back once the host has none
   uint32_t m_tempoGen = 0;
   bool m_tempoFollowed = false;                     // UI: as of the last FollowHostTempo
   int hostTempoValue() const;                       // the host tempo in Patch/Tempo units, -1 if none
@@ -594,6 +597,9 @@ class RackEngine {
   void morphButton(bool press);
   void startMorphRamp(int to);
   bool m_latchPedal = false;
+  std::set<int> m_ccDown;           // CC 30, 48, 49, 81, 82: pressed, no 0 yet
+  bool m_ccNoRelease = false;       // that pedal sends no 0 at all (HandleMidiCC)
+  bool m_ccZeros = false;           // a 0 has come from one of them
   bool m_ccSlotMorphHeld = false;   // a CC 50-54 press that was the morph button: its 0 is the release
   // CC 48 / 49 value 1 in performance mode: one step, then (held) scrolling until the 0 (inferred timing)
   struct PerfScroll { bool on = false; int dir = 0; std::chrono::steady_clock::time_point next; } m_perfScroll;

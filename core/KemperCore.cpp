@@ -558,6 +558,7 @@ void KemperCore::renderBlock(const int32_t* in, int32_t* outL, int32_t* outR, si
     d.rxPos = 0;
     d.txPos = 0;
     d.framesToProduce = n;
+    if (outL && outR) for (size_t i = 0; i < n; ++i) outL[i] = outR[i] = 0;   // a program that has died: silence, not the last block again and again
     // outputLookahead: the tap only trusts r7 while the ESAI transmit vector holds the ring-walking fast interrupt
     // (the two instruction words of `movep y:(r7)+,x:$ffffa2` / `movep x:$ffffa8,y:(r7)+`)
     if (d.cfg.outputLookahead)
@@ -818,6 +819,13 @@ void KemperCore::sendSysEx(const uint8_t* data, size_t len)
 {
     auto& d = *m_impl;
     // Append to the existing queue (may be called while a rig is loading)
+    // What has been fed goes: until 2026-12-27 the queue kept everything ever sent (about 9 KB per rig change), copied by the
+    // audio thread each time it outgrew its memory. rigMsgStart may wrap below 0: only its distance to rigPos counts.
+    if (d.rigPos == d.rigQueue.size() || d.rigPos > 0x10000) {
+        d.rigQueue.erase(d.rigQueue.begin(), d.rigQueue.begin() + (ptrdiff_t)d.rigPos);
+        d.rigMsgStart -= d.rigPos;
+        d.rigPos = 0;
+    }
     d.rigQueue.insert(d.rigQueue.end(), data, data + len);
     if (!d.rigInjecting) {
         d.rigInjecting = true;

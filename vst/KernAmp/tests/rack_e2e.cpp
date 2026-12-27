@@ -693,6 +693,9 @@ int main(int argc, char** argv) {
       }
       {   // CC 48 held (value 1): one step, then scrolling until the 0 (600 ms, then every 200 ms)
         const int from = e.PerformanceIndex();
+        e.HandleMidiCC(48, 1);     // the first 0 shows that this pedal sends one: before that nothing scrolls (2026-12-27)
+        e.HandleMidiCC(48, 0);
+        e.HandleMidiCC(47, from);
         e.HandleMidiCC(48, 1);
         for (int i = 0; i < 22; ++i) { std::this_thread::sleep_for(std::chrono::milliseconds(50)); e.Idle(0); }
         e.HandleMidiCC(48, 0);
@@ -713,6 +716,15 @@ int main(int argc, char** argv) {
         e.SetLatchPedal(false);
         e.HandleMidiCC(47, from);
         check(got == "1 2 3 ", "CC 48 from a latching pedal: one step per press", got);
+        got.clear();   // a pedal that sends no 0 at all: the second press stops the scrolling the first one began, then one step each
+        for (int k = 0; k < 4; ++k) {
+          e.HandleMidiCC(48, 127);
+          const int at = std::atoi(L.popupLabel.c_str() + 12);
+          for (int i = 0; i < 16; ++i) { std::this_thread::sleep_for(std::chrono::milliseconds(50)); e.Idle(0); }
+          got += std::to_string(((std::atoi(L.popupLabel.c_str() + 12) - at) % n + n) % n) + " ";
+        }
+        e.HandleMidiCC(47, from);
+        check(got.substr(got.find(' ')) == " 0 0 0 ", "CC 48 from a pedal that sends only 127: no scrolling from the second press on", got);
       }
       {   // the tuner and OFF leave the slot loaded and MIDI goes on choosing slots; from BROWSER, PERFORM opens with the slot played last (until 2026-12-25 with slot 1)
         e.SelectPerformance(0, 2);
@@ -1583,6 +1595,24 @@ int main(int argc, char** argv) {
         R.render(1);
         e.Idle(100000);
         check(std::fabs(e.TempoBpm() - 100.0) < 1.0, "CC 30 from a latching pedal: every message is a tap", fmtd(e.TempoBpm()) + " bpm for messages 600 ms apart");
+        R.render(3);
+        e.Idle(100000);
+      }
+      {   // a pedal that sends 127 only: until 2026-12-27 the DSP took the last tap for held and began to scan
+        for (int i = 0; i < 4; ++i) {
+          e.HandleMidiCC(30, 127);
+          e.Flush(nullptr);
+          R.renderFrames(11025);
+          e.Idle(100000);
+          R.renderFrames(15435);
+        }
+        const double tapped = e.TempoBpm();
+        R.render(3);
+        e.Idle(100000);
+        check(std::fabs(tapped - 100.0) < 1.0 && e.TempoBpm() == tapped && !e.Model().Value(16086, 0), "CC 30 from a pedal that sends only 127: taps, no beat scanner after them",
+              fmtd(tapped) + " bpm, 3 s later " + fmtd(e.TempoBpm()));
+        e.HandleMidiCC(30, 0);
+        e.Flush(nullptr);
         R.render(3);
         e.Idle(100000);
       }
@@ -2937,17 +2967,20 @@ int main(int argc, char** argv) {
         load(rigA);
         const int slot = own.find("DLY") == std::string::npos ? 7 : 8;   // not what the next rig has there anyway
         const RackButton key = slot == 7 ? RackButton::Delay : RackButton::Reverb;
-        e.AssignEffectButton(1, stomp(slot, "[EnableParam]"), false);
-        const std::string mine = e.EffectButtonLed(1).what;
-        click(RackButton::Lock);
-        click(key);
-        load(rigB);
-        const std::string next = e.EffectButtonLed(1).what;
-        click(RackButton::Lock);
-        click(key);
-        load(rigB);
-        check(mine != own && next == mine, "a locked module takes its effect button along into the next rig", own + ": " + next);
-        load(rigA);
+        auto lock = [&] { click(RackButton::Lock); click(key); click(RackButton::Lock); };   // or unlock
+        for (const bool before : {true, false}) {   // assigned, then locked; and locked, then assigned (until 2026-12-27 not locked)
+          if (!before) lock();
+          e.AssignEffectButton(1, stomp(slot, "[EnableParam]"), false);
+          push();
+          const std::string mine = e.EffectButtonLed(1).what;
+          if (before) lock();
+          load(rigB);
+          const std::string next = e.EffectButtonLed(1).what;
+          lock();
+          load(rigB);
+          check(mine != own && next == mine, before ? "a locked module takes its effect button along into the next rig" : "...also when the button was assigned to it after it was locked", own + ": " + next);
+          load(rigA);
+        }
       }
       {   // the first change of a cabinet's cut after a rig was loaded counts at once (until 2026-12-24 only the second one did)
         const int nCut = fw2.nrpnFor("Stack/Cabinet/CabHighCut");
@@ -3050,10 +3083,15 @@ int main(int argc, char** argv) {
         R.render(1);
         const double main = R.rms();
         const int slots = e.OutputSlots();
+        const int vol = e.Model().Value(16258);   // Monitor's own volume: otherwise only how the effects move would tell the two apart
+        e.Model().SetGlobal(16258, vol / 2);
+        push();
         e.SetPlugOutput(1);
         R.render(1);
         const double monitor = R.rms();
         e.SetPlugOutput(0);
+        e.Model().SetGlobal(16258, vol);
+        push();
         R.second = true;
         R.render(1);
         R.muteFrames = 44100 * 4;
@@ -3068,7 +3106,7 @@ int main(int argc, char** argv) {
         R.muteFrames = 0;
         R.second = false;
         push();
-        check(slots == 2 * 8 + 3 && std::fabs(monitor - main) > 1 && monitor > main - 40, "the plug-in's output: Main Out, or Monitor Out with its own volume", fmtd(main) + " / " + fmtd(monitor) + " dBFS");
+        check(slots == 2 * 8 + 3 && monitor < main - 3 && monitor > main - 40, "the plug-in's output: Main Out, or Monitor Out with its own volume", fmtd(main) + " / " + fmtd(monitor) + " dBFS");
         check(silent < main - 20 && reamp > main - 6, "INPUT Source = Return: the second input plays the rig, otherwise it is not heard", fmtd(silent) + " / " + fmtd(reamp) + " dBFS");
       }
       if (e.Model().Liquid()) {   // a Liquid Profile: GAIN shows the amp model's gain and turns the Generic Gain; Restore EQ

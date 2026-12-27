@@ -50,6 +50,8 @@ echo "== iPlug2 patches (vst/patches/iplug2-*.patch) =="
 #   settings.ini. Now the choice stays and the device is opened when it is (back) there, and Preferences lists what is connected now.
 #   iplug2-app-twin-devices.patch (2026-12-25): a saved audio device is looked up by name; of two devices with one name (a headset: one
 #   with the inputs, one with the outputs) the first one was taken for both, and the app had no sound from the second start on.
+#   iplug2-app-unsupported-rate.patch (2026-12-27): the standalone app starts at 44.1 kHz; a device that only has 48 kHz could not be opened
+#   and there was no sound (and no message) until another rate was chosen in Preferences. Now such a device is opened at its own rate.
 #   iplug2-app-device-name.patch (2026-12-17): the real reason the standalone app never remembered the audio interface on macOS: CoreAudio
 #   names are "Manufacturer: Device" and GetAudioDeviceName returned " Device" (leading blank); settings.ini is written with the blank but SWELL's
 #   GetPrivateProfileString trims it on read, so the saved name never matched a device again. The name is now returned without the blank.
