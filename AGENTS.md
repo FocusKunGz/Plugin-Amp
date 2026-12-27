@@ -1980,4 +1980,5 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   - 补丁里的函数接假的 RtAudio（ASan）：1–32 个输出、四种起始通道、三种缓冲、拒绝多通道的声卡，216 种都对。13 个旧补丁加新的一个按顺序都能打上。菜单在真实的界面（没有屏幕）里点过。
   - 主输出和改前逐字节相同（3 个音色）。`resampler_test` 24 项通过（加了更多输出）。`rack_e2e` 加了 2 条，失败的只有和以前一样的 7 项。随机测试改后插件 + App 约 70000 步没有不一致。
   - CI 新增 `tests/uitest/outputs_test.py`（只是信息）：虚拟的 16 路声卡（BlackHole），App 打开 16 个；选 3-4 时从第 3 个开始打开 14 个。
+- macOS 构建通过（run 52118281485，`99b7d90`，全部代码）：引擎单元测试（arm64 和 Rosetta）、`resampler_test`、`rm_net_test`、`exchange_test`、`midi_test`、`outputs_test`（16 路虚拟声卡，两项）和 auval 也都通过。
 - **没验证**：真实的多输出声卡（有的声卡第 3 个以后的输出要在它自己的混音软件里放开）。
