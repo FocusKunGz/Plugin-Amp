@@ -6,7 +6,8 @@
 // block later. Two reference amps -- a plain wire and a one-pole 5 kHz low-pass -- are profiled; each result is
 // stored as a new rig (STORE -> Store New Rig, blobs written into the .kipr), loaded again, and measured with
 // sines. The difference between the two profiles must be the low-pass (5 kHz -3 dB, 10 kHz -7 dB), the amps
-// themselves being equal elsewhere. Needs your own data (BYOF/BYOR):
+// themselves being equal elsewhere. A third one, distortion into a speaker, starts from a rig whose cabinet is off and
+// whose Bass is at maximum: neither may be left in the stored profile (2026-12-28). Needs your own data (BYOF/BYOR):
 //
 //   profile_e2e <segDir> <unpack-dir> <rig.kipr>
 //
@@ -37,13 +38,23 @@ static void check(bool ok, const std::string& what, const std::string& detail = 
 }
 static std::string fmt(const char* f, double v) { char b[64]; snprintf(b, sizeof b, f, v); return b; }
 
-// One reference amp: gain, optional one-pole low-pass. Process a block (24-bit in/out).
+// One reference amp: gain, optional one-pole low-pass; or distortion into a speaker (90 Hz to 4.5 kHz, steep above).
+// Process a block (24-bit in/out).
 struct FakeAmp {
   double lpfA = 1.0, lp = 0.0;
+  bool speaker = false;
+  double sp[5] = {};
   explicit FakeAmp(double lpfHz) { if (lpfHz > 0) lpfA = 1.0 - std::exp(-2.0 * M_PI * lpfHz / 44100.0); }
   int32_t operator()(int32_t x) {
     lp += lpfA * (x / 8388608.0 - lp);
-    return (int32_t)std::lround(std::max(-1.0, std::min(1.0, lp)) * 8388607.0);
+    double y = lp;
+    if (speaker) {
+      y = 0.5 * std::tanh(12.0 * y);
+      sp[0] += (1.0 - std::exp(-2.0 * M_PI * 90.0 / 44100.0)) * (y - sp[0]);
+      y -= sp[0];
+      for (int k = 1; k < 5; ++k) y = sp[k] += (1.0 - std::exp(-2.0 * M_PI * 4500.0 / 44100.0)) * (y - sp[k]);
+    }
+    return (int32_t)std::lround(std::max(-1.0, std::min(1.0, y)) * 8388607.0);
   }
 };
 
@@ -126,6 +137,54 @@ static std::string profileOnce(const RackSettings& s, double lpfHz, const char* 
   return path;
 }
 
+// Distortion into a speaker, from a rig with its cabinet off and Bass at maximum
+static void withSpeaker(const RackSettings& s) {
+  printf("== profiling an amplifier with a speaker, from a rig whose cabinet is off\n");
+  using P = RackEngine::ProfPhase;
+  RackEngine e;
+  e.Configure(s);
+  FakeAmp amp(0.0);
+  amp.speaker = true;
+  auto run = [&](double sec) { runLoop(e, amp, (size_t)(sec * 44100), [] { return false; }); };
+  auto tones = [](RackEngine& r) { std::vector<double> v; for (double f : {150.0, 500.0, 1000.0, 2500.0}) v.push_back(toneDb(r, f)); return v; };
+  auto apart = [](const std::vector<double>& a, const std::vector<double>& b) { double m = 0; for (size_t i = 0; i < a.size(); ++i) m = std::max(m, std::fabs(a[i] - b[i])); return m; };
+  auto str = [](const std::vector<double>& v) { std::string t; for (double d : v) t += fmt(" %.1f", d); return t; };
+  run(1);
+  for (const auto& kv : {std::pair<int, int>{576, 0}, {578, 0}, {1538, 0}, {1412, 16383}, {kMorphId + 1284, 9999}}) e.Model().SetValue(kv.first, kv.second);   // no effects: some move by themselves
+  e.Flush(nullptr);
+  run(0.5);
+  const auto rig = tones(e);
+  e.SetMode(4);
+  run(0.5);
+  e.HandleButton(RackButton::Soft3);
+  run(3);
+  e.HandleButton(RackButton::Soft3);   // Abort
+  run(1);
+  check(e.ProfilingPhase() == P::Armed && e.Model().Value(1538) == 0 && e.Model().Value(1412) == 16383, "Abort: the panel shows the rig as it was");
+  const auto again = tones(e);
+  check(apart(rig, again) < 1.7, "...and it sounds like it", str(rig) + " /" + str(again));
+  e.HandleButton(RackButton::Soft3);
+  runLoop(e, amp, 44100 * 90, [&] { return e.ProfilingPhase() == P::Done || e.ProfilingPhase() == P::Failed; });
+  run(0.5);
+  check(e.ProfilingPhase() == P::Done, "profile created", "status " + std::to_string(e.ProfilingStatus()));
+  const auto heard = tones(e);
+  std::string path;
+  check(e.StoreRig(false, &path) && path != s.rigPath, "stored as a new rig, never over the one it was made from", path);
+  RackEngine n;
+  n.Configure(RackSettings{s.segDir, s.fwDir, path});
+  check(n.Model().Value(1538) != 0 && n.Model().Value(1412) != 16383, "it has its cabinet and its own Bass", std::to_string(n.Model().Value(1538)) + " " + std::to_string(n.Model().Value(1412)));
+  check(n.Model().Value(kMorphId + 1284, -1) < 0, "...and not the old amplifier's Morph value of Gain");
+  const auto stored = tones(n);
+  check(apart(heard, stored) < 0.5, "loaded again it sounds as it was heard after the measurement", str(heard) + " /" + str(stored));
+  e.SetMode(2);
+  e.Release();   // as for an offline export
+  run(2);
+  const auto next = tones(e);
+  check(apart(heard, next) < 0.5, "...and so does the next engine of the plug-in it was made in", str(next));
+  const auto& L = n.Model().State().lcd;
+  check(L.chainTag[4] == "New Amp" && L.cabName == "New Cabinet" && n.RigName() == "New Profile", "names of its own", n.RigName() + " / " + L.chainTag[4] + " / " + L.cabName);
+}
+
 int main(int argc, char** argv) {
   if (argc < 4) { fprintf(stderr, "usage: profile_e2e <segDir> <unpack-dir> <rig.kipr>\n"); return 2; }
   char tmpl[] = "/tmp/kernamp_profile_XXXXXX";
@@ -138,6 +197,7 @@ int main(int argc, char** argv) {
     o << i.rdbuf();
   }
   const RackSettings base{argv[1], argv[2], rig};
+  withSpeaker(base);
   const std::string flat = profileOnce(base, 0.0, "wire");
   const std::string lpf = profileOnce(base, 5000.0, "5 kHz low-pass");
 

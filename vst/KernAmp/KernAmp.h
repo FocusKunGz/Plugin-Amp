@@ -164,11 +164,15 @@ private:
   // The Settings page's rows (panel/SettingsView). MIDI channel, guitar input, pedal type and window size are in config.json (all
   // instances); the atomics are what the audio thread reads.
   std::vector<kernamp::SettingRow> SettingRows(int section);
-  void ApplySettingsFromConfig();         // mConfig.midiChannel / inputChannel -> the atomics
+  void ApplySettingsFromConfig();         // mConfig -> the atomics
   void StoreConfig();                     // mConfig -> config.json
   void CloseTuner() { if (Mode() == 1) SetMode(mModeBeforeTuner > 1 ? mModeBeforeTuner : mRack.Performing() ? 3 : 2); }
   std::atomic<int> mMidiChan{0};          // 0 = omni, 1..16 = only that MIDI channel
-  std::atomic<int> mInputSel{0};          // 0 = input 1 is the guitar (default), 1 = input 2
+  std::atomic<int> mInputSel{0}, mReturnSel{1}, mSendSel{1};   // channels from 0, as chosen
+  // The channels that are the guitar input, the RETURN and (in PROFILER mode) the SEND: as chosen, if the audio interface has them.
+  // A plug-in has two of each: the RETURN is the input that is not the guitar, the SEND the right output.
+  struct Jacks { int guitar, ret, send; };
+  Jacks UsedJacks() const;
   void UpdateStatusText();
   void ToggleRmLink();
   void UpdateRmLinkButton();
@@ -201,7 +205,7 @@ private:
 
   std::vector<int32_t> mDspIn;           // mono 24-bit input @ 44.1k
   std::vector<int32_t> mDspOutL, mDspOutR; // stereo 24-bit output @ 44.1k
-  // PROFILER mode: the Return (input R -> RX slot 2) and the Send (TX slot 0 -> output R), 24-bit @ 44.1k
+  // PROFILER mode: the Return (-> RX slot 2) and the Send (TX slot 0 ->), 24-bit @ 44.1k
   std::vector<int32_t> mDspRet, mDspSend;
   std::vector<int32_t> mDspJacks;        // KemperCore::setJackCapture, for the outputs after the first two
   std::vector<sample> mLoopBuf;          // KERNAMP_PROFLOOP: last block's Send, at the host rate

@@ -44,3 +44,6 @@ The engine-level counterpart without any UI is `rack_e2e` (tests/rack_e2e.cpp).
 
 `outputs_test.py <KernAmp.app>` checks that the app opens every output of an audio interface (macOS, with the virtual device BlackHole
 16ch); the macOS build runs it.
+
+`hotplug_test.py <KernAmp.app>` checks the audio interface that is unplugged, plugged in again, or plugged in after the start (macOS,
+with a device made of BlackHole 16ch); the macOS build runs it.

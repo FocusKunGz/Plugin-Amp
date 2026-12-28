@@ -1,0 +1,278 @@
+diff --git a/IPlug/APP/IPlugAPP_dialog.cpp b/IPlug/APP/IPlugAPP_dialog.cpp
+index 3b5de13cb..21b85931e 100644
+--- a/IPlug/APP/IPlugAPP_dialog.cpp
++++ b/IPlug/APP/IPlugAPP_dialog.cpp
+@@ -76,7 +76,7 @@ void IPlugAPPHost::PopulateAudioInputList(HWND hwndDlg, RtAudio::DeviceInfo* inf
+ 
+   int i;
+ 
+-  for (i=0; i<info->inputChannels -1; i++)
++  for (i=0; i+1<(int) info->inputChannels; i++)   // KernAmp patch: 0 channels (not connected) = an empty list
+   {
+     buf.SetFormatted(20, "%i", i+1);
+     SendDlgItemMessage(hwndDlg,IDC_COMBO_AUDIO_IN_L,CB_ADDSTRING,0,(LPARAM)buf.Get());
+@@ -100,7 +100,7 @@ void IPlugAPPHost::PopulateAudioOutputList(HWND hwndDlg, RtAudio::DeviceInfo* in
+ 
+   int i;
+ 
+-  for (i=0; i<info->outputChannels -1; i++)
++  for (i=0; i+1<(int) info->outputChannels; i++)
+   {
+     buf.SetFormatted(20, "%i", i+1);
+     SendDlgItemMessage(hwndDlg,IDC_COMBO_AUDIO_OUT_L,CB_ADDSTRING,0,(LPARAM)buf.Get());
+@@ -132,8 +132,9 @@ void IPlugAPPHost::PopulateDriverSpecificControls(HWND hwndDlg)
+   }
+ #endif
+ 
+-  int indevidx = 0;
+-  int outdevidx = 0;
++  // KernAmp patch: a chosen device that is not connected stays chosen, and in the list (the last one)
++  int indevidx = (int) mAudioInputDevIDs.size();
++  int outdevidx = (int) mAudioOutputDevIDs.size();
+ 
+   SendDlgItemMessage(hwndDlg,IDC_COMBO_AUDIO_IN_DEV,CB_RESETCONTENT,0,0);
+   SendDlgItemMessage(hwndDlg,IDC_COMBO_AUDIO_OUT_DEV,CB_RESETCONTENT,0,0);
+@@ -154,6 +155,12 @@ void IPlugAPPHost::PopulateDriverSpecificControls(HWND hwndDlg)
+       outdevidx = i;
+   }
+ 
++  if (indevidx == mAudioInputDevIDs.size())
++    SendDlgItemMessage(hwndDlg,IDC_COMBO_AUDIO_IN_DEV,CB_ADDSTRING,0,(LPARAM)mState.mAudioInDev.Get());
++
++  if (outdevidx == mAudioOutputDevIDs.size())
++    SendDlgItemMessage(hwndDlg,IDC_COMBO_AUDIO_OUT_DEV,CB_ADDSTRING,0,(LPARAM)mState.mAudioOutDev.Get());
++
+ #ifdef OS_WIN
+   if (driverType == kDeviceASIO)
+     SendDlgItemMessage(hwndDlg,IDC_COMBO_AUDIO_IN_DEV,CB_SETCURSEL, outdevidx, 0);
+@@ -166,17 +173,14 @@ void IPlugAPPHost::PopulateDriverSpecificControls(HWND hwndDlg)
+   RtAudio::DeviceInfo inputDevInfo;
+   RtAudio::DeviceInfo outputDevInfo;
+ 
+-  if (mAudioInputDevIDs.size())
+-  {
++  if (indevidx < mAudioInputDevIDs.size())
+     inputDevInfo = mDAC->getDeviceInfo(mAudioInputDevIDs[indevidx]);
+-    PopulateAudioInputList(hwndDlg, &inputDevInfo);
+-  }
+ 
+-  if (mAudioOutputDevIDs.size())
+-  {
++  if (outdevidx < mAudioOutputDevIDs.size())
+     outputDevInfo = mDAC->getDeviceInfo(mAudioOutputDevIDs[outdevidx]);
+-    PopulateAudioOutputList(hwndDlg, &outputDevInfo);
+-  }
++
++  PopulateAudioInputList(hwndDlg, &inputDevInfo);
++  PopulateAudioOutputList(hwndDlg, &outputDevInfo);
+ 
+   PopulateSampleRateList(hwndDlg, &inputDevInfo, &outputDevInfo);
+ }
+@@ -314,6 +318,8 @@ WDL_DLGRET IPlugAPPHost::PreferencesDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wPar
+       WDL_UTF8_HookComboBox(GetDlgItem(hwndDlg, IDC_COMBO_MIDI_IN_DEV));
+       WDL_UTF8_HookComboBox(GetDlgItem(hwndDlg, IDC_COMBO_MIDI_OUT_DEV));
+ #endif
++      _this->ProbeAudioIO();   // KernAmp patch: the devices connected now, not those at the start
++      _this->mPreferences = hwndDlg;
+       _this->PopulatePreferencesDialog(hwndDlg);
+       mTempState = mState;
+       
+@@ -513,6 +519,9 @@ WDL_DLGRET IPlugAPPHost::PreferencesDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wPar
+           break;
+       }
+       break;
++    case WM_DESTROY:
++      _this->mPreferences = nullptr;   // KernAmp patch
++      return FALSE;
+     default:
+       return FALSE;
+   }
+diff --git a/IPlug/APP/IPlugAPP_host.cpp b/IPlug/APP/IPlugAPP_host.cpp
+index 1883467a0..451c40f23 100644
+--- a/IPlug/APP/IPlugAPP_host.cpp
++++ b/IPlug/APP/IPlugAPP_host.cpp
+@@ -226,9 +226,7 @@ std::string IPlugAPPHost::GetAudioDeviceName(uint32_t deviceID) const
+ 
+ std::optional<uint32_t> IPlugAPPHost::GetAudioDeviceID(ERoute direction, const char* deviceNameToTest) const
+ {
+-  auto deviceIDs = mDAC->getDeviceIds();
+-
+-  for (auto deviceID : deviceIDs)
++  for (auto deviceID : mAudioDevIDs)   // KernAmp patch: of the last ProbeAudioIO, so that the lists of Preferences have no others
+   {
+     auto name = GetAudioDeviceName(deviceID);
+ 
+@@ -299,6 +297,15 @@ void IPlugAPPHost::ProbeAudioIO()
+ 
+   auto deviceIDs = mDAC->getDeviceIds();
+ 
++  // KernAmp patch: this runs again whenever a device was plugged in or unplugged
++  mDefaultInputDev.reset();
++  mDefaultOutputDev.reset();
++
++  if (deviceIDs != mAudioDevIDs)
++    mAudioTries = 3;
++
++  mAudioDevIDs = deviceIDs;
++
+   for (auto deviceID : deviceIDs)
+   {
+     info = mDAC->getDeviceInfo(deviceID);
+@@ -431,6 +438,8 @@ bool IPlugAPPHost::TryToChangeAudio()
+   if (mNoIO || IsScreenshotMode())
+     return true;
+ 
++  ProbeAudioIO();   // KernAmp patch: the devices connected now
++
+ #if defined OS_WIN
+   // ASIO has one device, use the output for the input ID
+   auto inputID = GetAudioDeviceID(ERoute::kInput, mState.mAudioDriverType == kDeviceASIO ? mState.mAudioOutDev.Get() : mState.mAudioInDev.Get());
+@@ -482,7 +491,7 @@ bool IPlugAPPHost::TryToChangeAudio()
+   }
+ 
+   if (failedToFindDevice)
+-    MessageBox(gHWND, mSavedDevices ? "The audio device saved in the settings was not found (is the interface connected?).\n\nAudio stays off so the sound does not come out of another device. Connect it and restart, or choose a device in Preferences."
++    MessageBox(gHWND, mSavedDevices ? "The audio device saved in the settings was not found (is the interface connected?).\n\nAudio stays off so the sound does not come out of another device. It starts as soon as this one is connected, or choose another in Preferences."
+                                     : "Please check the audio settings", "Error", MB_OK);
+ 
+   if (inputID && outputID)
+@@ -495,7 +504,10 @@ bool IPlugAPPHost::TryToChangeAudio()
+     // KernAmp patch: save the choice as soon as the stream runs (it was only saved when Preferences was closed with OK)
+     const bool ok = InitAudio(inputID.value(), outputID.value(), mState.mAudioSR, mState.mBufferSize);
+     if (ok)
++    {
++      mSavedDevices = true;   // from here on the choice is kept, in the first run too
+       UpdateINI();
++    }
+     return ok;
+   }
+ 
+@@ -619,6 +631,76 @@ void IPlugAPPHost::ReconnectMIDI()
+ 
+ void KernAmpReconnectMIDI() { if (IPlugAPPHost::sInstance) IPlugAPPHost::sInstance->ReconnectMIDI(); }
+ 
++void IPlugAPPHost::ReconnectAudio()
++{
++  if (!mDAC || mState.mAudioDriverType == kDeviceASIO)   // looking for ASIO devices loads all their drivers
++    return;
++
++  const bool playing = mDAC->isStreamRunning();   // RtAudio closes the stream when its device is unplugged
++
++  if (playing && !mPreferences)
++    mAudioIdle = 0;
++  else
++    mAudioIdle++;
++
++  if (!mAudioIdle || mAudioIdle % 50)   // about once a second
++    return;
++
++#ifdef OS_MAC
++  if (CFStringRef mode = CFRunLoopCopyCurrentMode(CFRunLoopGetMain()))
++  {
++    const bool menu = CFEqual(mode, CFSTR("NSEventTrackingRunLoopMode"));   // one is open, maybe that of the devices
++    CFRelease(mode);
++
++    if (menu)
++      return;
++  }
++#endif
++
++  if (mDAC->getDeviceIds() != mAudioDevIDs)
++  {
++    ProbeAudioIO();
++
++    if (mPreferences)
++      PopulateDriverSpecificControls(mPreferences);
++  }
++
++  if (playing)
++    return;
++
++  mAudioMissing.clear();
++
++  for (ERoute direction : {ERoute::kInput, ERoute::kOutput})
++  {
++    const char* name = (direction == ERoute::kInput ? mState.mAudioInDev : mState.mAudioOutDev).Get();
++    const bool isDefault = !mSavedDevices && (direction == ERoute::kInput ? mDefaultInputDev : mDefaultOutputDev);
++
++    if (!isDefault && !GetAudioDeviceID(direction, name))
++      mAudioMissing = name;
++  }
++
++  // what a start of the app would do now (not while the choice is being made)
++  if (mAudioMissing.empty() && !mPreferences && mAudioTries > 0)
++  {
++    // more than one try: a device can need a moment after it was plugged in
++    mAudioTries = TryToChangeAudio() ? 3 : mAudioTries - 1;
++  }
++}
++
++void KernAmpReconnectAudio() { if (IPlugAPPHost::sInstance) IPlugAPPHost::sInstance->ReconnectAudio(); }
++
++// KernAmp patch: true = no audio runs; missing = the chosen device, if it is not connected
++bool KernAmpNoAudio(std::string& missing)
++{
++  const IPlugAPPHost* pHost = IPlugAPPHost::sInstance.get();
++
++  if (!pHost || !pHost->mDAC || pHost->mDAC->isStreamRunning() || pHost->mAudioIdle < 50)   // not looked yet
++    return false;
++
++  missing = pHost->mAudioMissing;
++  return true;
++}
++
+ void IPlugAPPHost::CloseAudio()
+ {
+   if (mDAC && mDAC->isStreamOpen())
+@@ -627,7 +709,8 @@ void IPlugAPPHost::CloseAudio()
+     {
+       mAudioEnding = true;
+     
+-      while (!mAudioDone)
++      // KernAmp patch: not forever, the device may have been unplugged this moment
++      for (int i = 0; i < 100 && !mAudioDone && mDAC->isStreamRunning(); i++)
+         Sleep(10);
+       
+       mDAC->abortStream();
+diff --git a/IPlug/APP/IPlugAPP_host.h b/IPlug/APP/IPlugAPP_host.h
+index 2de00fab9..e4094b024 100644
+--- a/IPlug/APP/IPlugAPP_host.h
++++ b/IPlug/APP/IPlugAPP_host.h
+@@ -70,6 +70,7 @@ extern HINSTANCE gHINSTANCE;
+ 
+ void KernAmpAppInputs(int& first, int& count);   // KernAmp patch
+ void KernAmpAppOutputs(int& first, int& count);
++bool KernAmpNoAudio(std::string& missing);
+ 
+ BEGIN_IPLUG_NAMESPACE
+ 
+@@ -228,6 +229,8 @@ public:
+   bool SelectMIDIDevice(ERoute direction, const char* portName);
+   /** KernAmp patch: opens a chosen MIDI device again that was not there and now is (KernAmp::OnIdle calls it) */
+   void ReconnectMIDI();
++  /** KernAmp patch: the same for the chosen audio device; and the lists of an open Preferences show what is plugged in now */
++  void ReconnectAudio();
+   
+   static int AudioCallback(void* pOutputBuffer, void* pInputBuffer, uint32_t nFrames, double streamTime, RtAudioStreamStatus status, void* pUserData);
+   static void MIDICallback(double deltatime, std::vector<uint8_t>* pMsg, void* pUserData);
+@@ -280,6 +283,12 @@ private:
+   bool mMidiThere[2] = {};   // KernAmp patch: the chosen MIDI devices (in, out) are connected
+   std::pair<int, int> mMidiPorts {-1, -1};
+   unsigned mMidiIdle = 0;
++  // KernAmp patch (vst/patches/iplug2-audio-hotplug.patch)
++  HWND mPreferences = nullptr;          // the dialog, while it is open
++  std::vector<uint32_t> mAudioDevIDs;   // the devices of the last ProbeAudioIO; one that is plugged in again has another ID
++  std::string mAudioMissing;            // the chosen device that is not connected, if no audio runs because of it
++  int mAudioTries = 0;                  // how often ReconnectAudio still tries to open the chosen devices
++  unsigned mAudioIdle = 0;
+   
+   WDL_PtrList<double> mInputBufPtrs;
+   WDL_PtrList<double> mOutputBufPtrs;
+@@ -292,6 +301,7 @@ private:
+   std::vector<double> mSilentOut;
+   friend void ::KernAmpAppInputs(int& first, int& count);
+   friend void ::KernAmpAppOutputs(int& first, int& count);
++  friend bool ::KernAmpNoAudio(std::string& missing);
+   
+   friend class IPlugAPP;
+ };

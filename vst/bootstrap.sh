@@ -58,8 +58,13 @@ echo "== iPlug2 patches (vst/patches/iplug2-*.patch) =="
 #   iplug2-app-select-channels.patch (2026-12-17): Preferences stored the chosen input / output channel pair (in1 / out1) but InitAudio always
 #   opened the stream at firstChannel 0, so an interface with more than 2 inputs / outputs could only use 1-2. Now the stream starts at the chosen
 #   channel. Also saves settings.ini as soon as the stream is running, not only when Preferences is closed with OK.
-#   iplug2-app-wide-output.patch (2026-12-27): the standalone app opened two outputs of an audio interface. Now all it has from the chosen
-#   pair on (at most the plug-in's 16; a device that refuses that gets the pair alone), and KernAmpAppOutputs tells the plug-in how many.
+#   iplug2-app-wide-output.patch (2026-12-27, inputs 2026-12-28): the standalone app opened two inputs and two outputs of an audio interface.
+#   Now all it has from the chosen pair on (at most the plug-in's 16; a device that refuses that gets the pair alone), and
+#   KernAmpAppInputs / KernAmpAppOutputs tell the plug-in how many.
+#   iplug2-audio-hotplug.patch (2026-12-28): the standalone app looked for audio devices once, at the start: an interface plugged in later was
+#   not in Preferences, and the chosen one, unplugged and plugged in again, stayed silent until a restart. Now Preferences lists what is
+#   connected, and the chosen devices are opened as soon as they are (back) there. Another device is never taken by itself. Also: a device
+#   that goes away while its stream is closed no longer hangs the app.
 #   iplug2-au-bypass.patch (2026-12-26): the Audio Unit's bypass switch deactivated the plug-in: the emulated DSP was torn down and bypass off meant
 #   1.5 s of silence. Also a preset name of more than 63 bytes in the state a host hands back was written past its buffer.
 #   iplug2-midi-out.patch (2026-12-24): the standalone app and the Audio Unit sent every MIDI message with three bytes; a Program

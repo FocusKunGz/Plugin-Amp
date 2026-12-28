@@ -527,7 +527,10 @@ float KernAmp::UiScale()
 #if defined(APP_API)
 void KernAmpOpenAppPreferences();   // AppPrefs.cpp
 void KernAmpReconnectMIDI();        // vst/patches/iplug2-app-keep-midi.patch
-void KernAmpAppOutputs(int& first, int& count);   // vst/patches/iplug2-app-wide-output.patch
+void KernAmpReconnectAudio();       // vst/patches/iplug2-audio-hotplug.patch
+bool KernAmpNoAudio(std::string& missing);
+void KernAmpAppInputs(int& first, int& count);   // vst/patches/iplug2-app-wide-output.patch
+void KernAmpAppOutputs(int& first, int& count);
 #endif
 
 // The file is shared by all instances: only what this one changed goes in, not the state it was opened with
@@ -536,7 +539,7 @@ void KernAmp::StoreConfig()
   using C = kernamp::Config;
   C file = mConfig;
   kernamp::LoadConfig(file);
-  for (auto f : {&C::segDir, &C::rigStream, &C::model, &C::fwDir, &C::uiScale, &C::pedalLinks, &C::midiChannel, &C::inputChannel, &C::latchPedal, &C::owner, &C::deviceName})
+  for (auto f : {&C::segDir, &C::rigStream, &C::model, &C::fwDir, &C::uiScale, &C::pedalLinks, &C::midiChannel, &C::inputChannel, &C::returnInput, &C::sendOutput, &C::latchPedal, &C::owner, &C::deviceName})
     if (mConfig.*f != mSavedConfig.*f) file.*f = mConfig.*f;
   kernamp::SaveConfig(file);
   mSavedConfig = mConfig;
@@ -546,8 +549,28 @@ void KernAmp::ApplySettingsFromConfig()
 {
   const int ch = std::atoi(mConfig.midiChannel.c_str());
   mMidiChan.store(ch >= 0 && ch <= 16 ? ch : 0, std::memory_order_relaxed);
-  mInputSel.store(mConfig.inputChannel == "2" ? 1 : 0, std::memory_order_relaxed);
+  auto channel = [](const std::string& s) { return std::clamp(std::atoi(s.c_str()), 1, 16) - 1; };
+  mInputSel.store(channel(mConfig.inputChannel), std::memory_order_relaxed);
+#if defined(APP_API)
+  mReturnSel.store(channel(mConfig.returnInput), std::memory_order_relaxed);
+  mSendSel.store(channel(mConfig.sendOutput), std::memory_order_relaxed);
+#endif
   mRack.SetLatchPedal(mConfig.latchPedal == "1");
+}
+
+KernAmp::Jacks KernAmp::UsedJacks() const
+{
+  int ins = 2, outs = 2;
+#if defined(APP_API)
+  int first;
+  KernAmpAppInputs(first, ins);
+  KernAmpAppOutputs(first, outs);
+#endif
+  Jacks j{mInputSel.load(std::memory_order_relaxed), mReturnSel.load(std::memory_order_relaxed), mSendSel.load(std::memory_order_relaxed)};
+  if (j.guitar >= ins) j.guitar = 0;
+  if (j.ret >= ins || j.ret == j.guitar) j.ret = j.guitar ? 0 : 1;
+  if (j.send >= outs) j.send = 1;
+  return j;
 }
 
 // The Settings page, section by section (0 Audio, 1 Outputs, 2 MIDI, 3 Display, as given to SettingsView)
@@ -568,9 +591,27 @@ std::vector<kernamp::SettingRow> KernAmp::SettingRows(int section)
   {
 #if defined(APP_API)
     devices("Audio device", "Interface, sample rate and buffer size.");
-#endif
-    rows.push_back({"Guitar input", "The other input is Return / Alternative Input.", {"Input 1 (L)", "Input 2 (R)"}, mInputSel.load(),
+    auto channels = [](void (*open)(int&, int&)) {   // with the numbers they have on the interface
+      int first, count;
+      open(first, count);
+      std::vector<std::string> v;
+      for (int n = 1; n <= std::max(count, 2); ++n) v.push_back(std::to_string(first + n));
+      return v;
+    };
+    auto inputs = [this, store](int guitar, int ret) {
+      mConfig.inputChannel = std::to_string(guitar + 1);
+      store(&kernamp::Config::returnInput, std::to_string(ret + 1));
+    };
+    const Jacks io = UsedJacks();   // the two inputs are never the same one: they change places
+    rows.push_back({"Guitar input", "", channels(KernAmpAppInputs), io.guitar, [=](int n) { inputs(n, n == io.ret ? io.guitar : io.ret); }});
+    rows.push_back({"Return input", "Profiling: from your amplifier (microphone or line). Also effect loops, reamping, Alternative Input.",
+                    channels(KernAmpAppInputs), io.ret, [=](int n) { inputs(n == io.guitar ? io.ret : io.guitar, n); }});
+    rows.push_back({"Send output", "Profiling: to your amplifier, in PROFILER mode only.", channels(KernAmpAppOutputs), io.send,
+                    [store](int n) { store(&kernamp::Config::sendOutput, std::to_string(n + 1)); }});
+#else
+    rows.push_back({"Guitar input", "The other input is Return / Alternative Input.", {"Input 1 (L)", "Input 2 (R)"}, UsedJacks().guitar,
                     [store](int n) { store(&kernamp::Config::inputChannel, n ? "2" : "1"); }});
+#endif
   }
   else if (section == 1)   // of this instance, kept in the project
   {
@@ -1045,6 +1086,12 @@ void KernAmp::UpdateStatusText()
     }
   }
 #endif
+#if defined(APP_API)
+  std::string missing;   // the rest does not matter then
+  if (mRack.GetStatus() != kernamp::RackEngine::kNotConfigured && KernAmpNoAudio(missing))
+    full = missing.empty() ? "no audio -- the audio device did not start: check Settings > Audio"
+                           : "no audio -- " + missing + " is not connected (another device: Settings > Audio)";
+#endif
   c->As<ITextControl>()->SetStr(full.c_str());
 }
 
@@ -1131,6 +1178,13 @@ void KernAmp::OnIdle()
 #endif
   UpdateLiveButton();     // the host may have restored the parameter
   HandleMidi();
+#if defined(APP_API)
+  int inFirst, outFirst, n;   // the PROFILER page names the channels of the interface
+  KernAmpAppInputs(inFirst, n);
+  KernAmpAppOutputs(outFirst, n);
+  const Jacks io = UsedJacks();
+  mRack.SetJackNames("Output " + std::to_string(outFirst + io.send + 1), "input " + std::to_string(inFirst + io.ret + 1));
+#endif
   IdleRack(250);   // pushes writes the ring had no room for; applies a debounced rig step (BROWSE / RIG keys)
   if (mRack.TakePedalLinksChanged())   // a pedal link toggled on the SYSTEM page: kept like the device keeps it
   {
@@ -1150,7 +1204,8 @@ void KernAmp::OnIdle()
   if (!mUiTest.empty()) RunUiTestStep();
 #endif
 #if defined(APP_API)
-  KernAmpReconnectMIDI();   // a MIDI device plugged in after the start
+  KernAmpReconnectMIDI();    // a MIDI device or an audio interface plugged in after the start
+  KernAmpReconnectAudio();
 #endif
 }
 
@@ -1287,13 +1342,15 @@ void KernAmp::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
   const int nIn = NInChansConnected();
   for (int c = nOut; c < nAll; ++c) std::fill_n(outputs[c], nFrames, (sample)0);
 
-  // Settings > Guitar input: input 2 as the guitar swaps the two inputs, and so does INPUT's Source = Alternative Input (the
-  // other one is the RETURN and the ALTERNATIVE INPUT). A local pointer pair: the host's own array is not ours to change.
+  // Settings > Audio: which input is the guitar and which the RETURN. INPUT's Source = Alternative Input swaps the two (the RETURN
+  // is that input too). A local pointer pair: the host's own array is not ours to change.
+  const Jacks io = UsedJacks();
   sample* selIn[2];
-  if (nIn > 1 && inputs && (mInputSel.load(std::memory_order_relaxed) == 1) != mRack.AlternativeInput())
+  if (nIn > 1 && inputs)
   {
-    selIn[0] = inputs[1];
-    selIn[1] = inputs[0];
+    const bool alt = mRack.AlternativeInput();
+    selIn[0] = inputs[alt ? io.ret : io.guitar];
+    selIn[1] = inputs[alt ? io.guitar : io.ret];
     inputs = selIn;
   }
 
@@ -1359,12 +1416,12 @@ void KernAmp::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
 #else
   const double outGain = DBToAmp(GetParam(kOutputGain)->Value() + kernamp::RackEngine::kMakeupDb);
 #endif
-  // Input R is the RETURN: heard when INPUT's Source, a loop effect, the sidechain compressor or OUTPUT's Aux volumes use it
-  // (the sound is bit-identical otherwise, 2026-12-24). PROFILER mode: it comes from the reference amp, and output R is the
-  // Send to it (stereo I/O kept: an extra bus would change the plug-in's layout in existing projects)
+  // inputs[1] is the RETURN: heard when INPUT's Source, a loop effect, the sidechain compressor or OUTPUT's Aux volumes use it
+  // (the sound is bit-identical otherwise, 2026-12-24). PROFILER mode: it comes from the reference amp, and one output is the
+  // Send to it: in a plug-in the right one (an extra bus would change the plug-in's layout in existing projects)
   const bool profIo = mRack.ProfilingIo();
   // KERNAMP_PROFLOOP (test driver): the Send of the previous block comes back as the Return -- a perfect
-  // cable from output R to input R, through the host-rate path (resampling included)
+  // cable from the Send to the Return, through the host-rate path (resampling included)
   static const bool kProfLoop = getenv("KERNAMP_PROFLOOP") != nullptr;
   if ((int)mLoopBuf.size() < nFrames) mLoopBuf.assign((size_t)nFrames, (sample)0);
   const sample* retIn = profIo && kProfLoop ? mLoopBuf.data() : (nIn > 1 ? inputs[1] : nullptr);
@@ -1391,6 +1448,10 @@ void KernAmp::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
         for (int s = 0; slot[c] >= 0 && s < nFrames; ++s)
           outputs[c][s] = (sample)(in(slot[c], s) / k24BitScale * (profIo && slot[c] == 0 ? 1.0 : outGain));
   };
+  // PROFILER: this output is the Send to the reference amp and nothing else, at the DSP's own level (no output trim)
+  auto fillSend = [&] {
+    if (profIo && io.send < nAll) std::copy_n(mLoopBuf.data(), nFrames, outputs[io.send]);
+  };
 
   if (native)
   {
@@ -1414,15 +1475,10 @@ void KernAmp::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
       const sample r = FromDsp24(mDspOutR[s], outGain);
       if (nOut > 0) outputs[0][s] = l;
       for (int c = 1; c < nOut; ++c) outputs[c][s] = r;
-      // PROFILER: output R is the Send to the reference amp, at the DSP's own level (no output trim)
-      if (profIo)
-      {
-        const sample snd = FromDsp24(mDspSend[s], 1.0);
-        mLoopBuf[(size_t)s] = snd;
-        if (nOut > 1) outputs[1][s] = snd;
-      }
+      if (profIo) mLoopBuf[(size_t)s] = FromDsp24(mDspSend[s], 1.0);
     }
     fillJacks([&](int sl, int s) { return (double)mDspJacks[(size_t)s * KemperCore::kJackSlots + (size_t)sl]; });
+    fillSend();
     AccumulateOutput(outputs, nOut, nFrames);
     FeedAnalyzer(inputs, outputs, nIn, nFrames);
     return;
@@ -1472,14 +1528,10 @@ void KernAmp::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
       const sample r = (sample)(mHrOut[1][(size_t)s] / k24BitScale * outGain);
       if (nOut > 0) outputs[0][s] = l;
       for (int c = 1; c < nOut; ++c) outputs[c][s] = r;
-      if (profIo)
-      {
-        const sample snd = (sample)(mHrOut[2][(size_t)s] / k24BitScale);   // the Send at the DSP's own level, as at 44.1 kHz
-        mLoopBuf[(size_t)s] = snd;
-        if (nOut > 1) outputs[1][s] = snd;
-      }
+      if (profIo) mLoopBuf[(size_t)s] = (sample)(mHrOut[2][(size_t)s] / k24BitScale);
     }
     fillJacks([&](int sl, int s) { return mHrOut[3 + sl][(size_t)s]; });
+    fillSend();
     AccumulateOutput(outputs, nOut, nFrames);
     mSender.ProcessBlock(outputs, nFrames, kCtrlSpectrum, nOut);
     return;
@@ -1529,13 +1581,9 @@ void KernAmp::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
     const sample r = FromDsp24((int32_t)(mDspOutR[i0] + (mDspOutR[i1] - mDspOutR[i0]) * frac), outGain);
     if (nOut > 0) outputs[0][s] = l;
     for (int c = 1; c < nOut; ++c) outputs[c][s] = r;
-    if (profIo)
-    {
-      const sample snd = FromDsp24((int32_t)(mDspSend[i0] + (mDspSend[i1] - mDspSend[i0]) * frac), 1.0);
-      mLoopBuf[(size_t)s] = snd;
-      if (nOut > 1) outputs[1][s] = snd;
-    }
+    if (profIo) mLoopBuf[(size_t)s] = FromDsp24((int32_t)(mDspSend[i0] + (mDspSend[i1] - mDspSend[i0]) * frac), 1.0);
   }
+  fillSend();
   AccumulateOutput(outputs, nOut, nFrames);
   mSender.ProcessBlock(outputs, nFrames, kCtrlSpectrum, nOut);
 }
@@ -1635,9 +1683,11 @@ void KernAmp::DumpUiTestState(const std::string& name)
     << "\ngain.led " << KnobValue(kernamp::RackKnob::Gain) << "\n";
   o << "audio.frames " << dn << "\naudio.rms_db " << (dn > 0 ? 10.0 * std::log10(de / dn + 1e-30) : -999.0) << "\n";
 #if defined(APP_API)
-  int first = 0, outs = 0;
-  KernAmpAppOutputs(first, outs);
-  o << "outputs " << outs << " from " << first << "\n";   // of the audio interface
+  int first = 0, count = 0;
+  KernAmpAppOutputs(first, count);
+  o << "outputs " << count << " from " << first << "\n";   // of the audio interface
+  KernAmpAppInputs(first, count);
+  o << "inputs " << count << " from " << first << "\n";
 #endif
   o << "nrpn.sent " << mNrpnSent.load() << "\nnrpn.last " << mLastNrpn.load() << " " << mLastNrpnValue.load() << "\n";
 }

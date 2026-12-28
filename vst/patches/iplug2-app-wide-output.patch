@@ -1,8 +1,13 @@
 diff --git a/IPlug/APP/IPlugAPP_host.cpp b/IPlug/APP/IPlugAPP_host.cpp
-index a822d4c44..a90da0114 100644
+index a822d4c44..1883467a0 100644
 --- a/IPlug/APP/IPlugAPP_host.cpp
 +++ b/IPlug/APP/IPlugAPP_host.cpp
-@@ -655,9 +655,10 @@ bool IPlugAPPHost::InitAudio(uint32_t inID, uint32_t outID, uint32_t sr, uint32_
+@@ -650,14 +650,14 @@ bool IPlugAPPHost::InitAudio(uint32_t inID, uint32_t outID, uint32_t sr, uint32_
+   const int devIn = (int)mDAC->getDeviceInfo(inID).inputChannels, devOut = (int)mDAC->getDeviceInfo(outID).outputChannels;
+   const int inFirst = devIn > 0 ? std::max(0, std::min<int>((int)mState.mAudioInChanL - 1, devIn - 1)) : 0;
+   iParams.nChannels = std::min<int>(GetPlug()->MaxNChannels(ERoute::kInput), devIn - inFirst);
+-  mDeviceInChans = (int)iParams.nChannels;
+   mSilentIn.assign(APP_SIGNAL_VECTOR_SIZE, 0.0);
    iParams.firstChannel = inFirst;
  
    oParams.deviceId = outID;
@@ -16,30 +21,38 @@ index a822d4c44..a90da0114 100644
  
    mBufferSize = iovs; // mBufferSize may get changed by stream
  
-@@ -679,11 +680,22 @@ bool IPlugAPPHost::InitAudio(uint32_t inID, uint32_t outID, uint32_t sr, uint32_
+@@ -679,11 +679,28 @@ bool IPlugAPPHost::InitAudio(uint32_t inID, uint32_t outID, uint32_t sr, uint32_
    mIPlug->SetSampleRate(mSampleRate);
    mIPlug->OnReset();
  
+-  auto status = mDAC->openStream(&oParams, iParams.nChannels > 0 ? &iParams : nullptr, RTAUDIO_FLOAT64, sr, &mBufferSize, &AudioCallback, this, &options);
++  // KernAmp patch: a device can refuse that many channels: then with two inputs, two outputs, two of each (as it always was)
++  mDeviceInFirst = inFirst;
 +  mDeviceOutFirst = (int)oParams.firstChannel;
-+  mDeviceOutChans = (int)oParams.nChannels;
-   auto status = mDAC->openStream(&oParams, iParams.nChannels > 0 ? &iParams : nullptr, RTAUDIO_FLOAT64, sr, &mBufferSize, &AudioCallback, this, &options);
- 
-+  if (status != RtAudioErrorType::RTAUDIO_NO_ERROR && oParams.nChannels > 2)   // KernAmp patch: then the pair alone, as it always was
++  const unsigned int wideIn = iParams.nChannels, wideOut = oParams.nChannels;
++  auto status = RtAudioErrorType::RTAUDIO_NO_ERROR;
++  for (int t = 0; t < 4; t++)
 +  {
-+    DBGMSG("%s", mDAC->getErrorText().c_str());
++    const bool twoIn = t & 1, twoOut = t & 2;
++    if ((twoIn && wideIn <= 2) || (twoOut && wideOut <= 2))
++      continue;   // tried already
 +    mBufferSize = iovs;
-+    mDeviceOutChans = (int)(oParams.nChannels = 2);
++    mDeviceInChans = (int)(iParams.nChannels = twoIn ? 2 : wideIn);
++    mDeviceOutChans = (int)(oParams.nChannels = twoOut ? 2 : wideOut);
 +    status = mDAC->openStream(&oParams, iParams.nChannels > 0 ? &iParams : nullptr, RTAUDIO_FLOAT64, sr, &mBufferSize, &AudioCallback, this, &options);
++    if (status == RtAudioErrorType::RTAUDIO_NO_ERROR)
++      break;
++    DBGMSG("%s", mDAC->getErrorText().c_str());
 +  }
-+
+ 
    if (status != RtAudioErrorType::RTAUDIO_NO_ERROR)
    {
-     DBGMSG("%s", mDAC->getErrorText().c_str());
-+    mDeviceOutChans = 0;
+-    DBGMSG("%s", mDAC->getErrorText().c_str());
++    mDeviceInChans = mDeviceOutChans = 0;
      return false;
    }
  
-@@ -692,7 +704,7 @@ bool IPlugAPPHost::InitAudio(uint32_t inID, uint32_t outID, uint32_t sr, uint32_
+@@ -692,7 +709,7 @@ bool IPlugAPPHost::InitAudio(uint32_t inID, uint32_t outID, uint32_t sr, uint32_
      mInputBufPtrs.Add(nullptr); //will be set in callback
    }
      
@@ -48,11 +61,18 @@ index a822d4c44..a90da0114 100644
    {
      mOutputBufPtrs.Add(nullptr); //will be set in callback
    }
-@@ -708,6 +720,14 @@ bool IPlugAPPHost::InitAudio(uint32_t inID, uint32_t outID, uint32_t sr, uint32_
+@@ -708,6 +725,21 @@ bool IPlugAPPHost::InitAudio(uint32_t inID, uint32_t outID, uint32_t sr, uint32_
    return true;
  }
  
-+// KernAmp patch: the outputs of the audio device that are open: `count` channels, the first one is `first` (from 0)
++// KernAmp patch: the inputs / outputs of the audio device that are open: `count` channels, the first one is `first` (from 0)
++void KernAmpAppInputs(int& first, int& count)
++{
++  const IPlugAPPHost* pHost = IPlugAPPHost::sInstance.get();
++  first = pHost ? pHost->mDeviceInFirst : 0;
++  count = pHost ? pHost->mDeviceInChans : 0;
++}
++
 +void KernAmpAppOutputs(int& first, int& count)
 +{
 +  const IPlugAPPHost* pHost = IPlugAPPHost::sInstance.get();
@@ -63,7 +83,7 @@ index a822d4c44..a90da0114 100644
  bool IPlugAPPHost::InitMidi()
  {
    // Skip MIDI initialization in no-I/O mode or screenshot mode
-@@ -767,7 +787,8 @@ int IPlugAPPHost::AudioCallback(void* pOutputBuffer, void* pInputBuffer, uint32_
+@@ -767,7 +799,8 @@ int IPlugAPPHost::AudioCallback(void* pOutputBuffer, void* pInputBuffer, uint32_
    IPlugAPPHost* _this = (IPlugAPPHost*) pUserData;
  
    int nins = _this->GetPlug()->MaxNChannels(ERoute::kInput);
@@ -73,7 +93,7 @@ index a822d4c44..a90da0114 100644
    
    double* pInputBufferD = static_cast<double*>(pInputBuffer);
    double* pOutputBufferD = static_cast<double*>(pOutputBuffer);
-@@ -796,9 +817,9 @@ int IPlugAPPHost::AudioCallback(void* pOutputBuffer, void* pInputBuffer, uint32_
+@@ -796,9 +829,9 @@ int IPlugAPPHost::AudioCallback(void* pOutputBuffer, void* pInputBuffer, uint32_
          _this->mInputBufPtrs.Set(c, c < _this->mDeviceInChans && pInputBufferD ? (pInputBufferD + (c * nFrames)) + i : _this->mSilentIn.data());
        }
  
@@ -86,25 +106,27 @@ index a822d4c44..a90da0114 100644
  
        _this->mIPlug->AppProcess(_this->mInputBufPtrs.GetList(), _this->mOutputBufPtrs.GetList(), chunk);
 diff --git a/IPlug/APP/IPlugAPP_host.h b/IPlug/APP/IPlugAPP_host.h
-index 0daf493e1..56c9b9197 100644
+index 0daf493e1..2de00fab9 100644
 --- a/IPlug/APP/IPlugAPP_host.h
 +++ b/IPlug/APP/IPlugAPP_host.h
-@@ -68,6 +68,8 @@
+@@ -68,6 +68,9 @@
  extern HWND gHWND;
  extern HINSTANCE gHINSTANCE;
  
-+void KernAmpAppOutputs(int& first, int& count);   // KernAmp patch
++void KernAmpAppInputs(int& first, int& count);   // KernAmp patch
++void KernAmpAppOutputs(int& first, int& count);
 +
  BEGIN_IPLUG_NAMESPACE
  
  const int kNumBufferSizeOptions = 11;
-@@ -284,6 +286,10 @@ private:
+@@ -284,6 +287,11 @@ private:
    // the plug-in's), and a silent signal vector for the plug-in inputs beyond them
    int mDeviceInChans = 0;
    std::vector<double> mSilentIn;
-+  // KernAmp patch (vst/patches/iplug2-app-wide-output.patch): the output channels opened on the device
-+  int mDeviceOutFirst = 0, mDeviceOutChans = 0;
++  // KernAmp patch (vst/patches/iplug2-app-wide-output.patch): the channels opened on the device
++  int mDeviceInFirst = 0, mDeviceOutFirst = 0, mDeviceOutChans = 0;
 +  std::vector<double> mSilentOut;
++  friend void ::KernAmpAppInputs(int& first, int& count);
 +  friend void ::KernAmpAppOutputs(int& first, int& count);
    
    friend class IPlugAPP;

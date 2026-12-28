@@ -175,8 +175,10 @@ bool LoadConfig(Config& cfg)
     if (found) cfg.pedalLinks = v;
     v = FindStringField(json, "midiChannel", found);
     if (found) { const int n = std::atoi(v.c_str()); if (n >= 0 && n <= 16) cfg.midiChannel = std::to_string(n); }
-    v = FindStringField(json, "inputChannel", found);
-    if (found && (v == "1" || v == "2")) cfg.inputChannel = v;
+    for (auto c : {std::make_pair("inputChannel", &cfg.inputChannel), std::make_pair("returnInput", &cfg.returnInput), std::make_pair("sendOutput", &cfg.sendOutput)}) {
+        v = FindStringField(json, c.first, found);
+        if (const int n = std::atoi(v.c_str()); found && n >= 1 && n <= 16) *c.second = std::to_string(n);
+    }
     v = FindStringField(json, "latchPedal", found);
     if (found && (v == "0" || v == "1")) cfg.latchPedal = v;
     v = FindStringField(json, "owner", found);
@@ -206,6 +208,8 @@ bool SaveConfig(const Config& cfg)
       << "  \"pedalLinks\": \"" << JsonEscape(cfg.pedalLinks) << "\",\n"
       << "  \"midiChannel\": \"" << JsonEscape(cfg.midiChannel) << "\",\n"
       << "  \"inputChannel\": \"" << JsonEscape(cfg.inputChannel) << "\",\n"
+      << "  \"returnInput\": \"" << JsonEscape(cfg.returnInput) << "\",\n"
+      << "  \"sendOutput\": \"" << JsonEscape(cfg.sendOutput) << "\",\n"
       << "  \"latchPedal\": \"" << JsonEscape(cfg.latchPedal) << "\",\n"
       << "  \"owner\": \"" << JsonEscape(cfg.owner) << "\",\n"
       << "  \"deviceName\": \"" << JsonEscape(cfg.deviceName) << "\"\n"

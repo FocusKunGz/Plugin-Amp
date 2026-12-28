@@ -204,7 +204,10 @@ std::vector<uint8_t> fromHex(const std::string& s) {
 
 }  // namespace
 
-RackEngine::RackEngine() { m_panel.keyLook = [this](const std::string& what) { return keyLook(what); }; }
+RackEngine::RackEngine() {
+  m_panel.keyLook = [this](const std::string& what) { return keyLook(what); };
+  m_panel.stringEdits = &m_stringEdits;
+}
 
 RackEngine::~RackEngine() { storePerfSet(); releaseEngine(); }
 
@@ -212,6 +215,8 @@ RackEngine::~RackEngine() { storePerfSet(); releaseEngine(); }
 
 void RackEngine::releaseEngine() {
   m_looperState = -1;   // the loop lives in the DSP's memory: a new engine starts with an empty looper
+  m_dspBehind = {};
+  m_prof.late = {};
   // Take the engine away from the audio thread BEFORE destroying it: clear the ready flag, ask a running
   // warm-up to stop, and wait for a block that already passed the check to leave (m_inBlock).
   m_ready.store(false, std::memory_order_seq_cst);
@@ -232,6 +237,17 @@ void RackEngine::releaseEngine() {
 void RackEngine::Release() {
   m_claimAttempted.store(true);
   releaseEngine();
+  if (m_prof.before) noProfile(ProfPhase::Failed, -1);
+  else if (m_prof.phase == ProfPhase::Refining) m_prof.phase = ProfPhase::Done;
+  if (m_prof.made) {   // only that engine had the new profile; stored or not, m_stream is the rig before it
+    KiprRig plays;
+    std::vector<uint8_t> out;
+    std::string err;
+    auto sent = m_panel.Edits();
+    if (const int t = perfTempo(); t >= 0) sent[512] = t;
+    if (WriteKipr(m_rigBytes, sent, {}, out, err, m_prof.blobs) && ParseKipr(out, plays, err))
+      m_stream = BuildRigStream(plays, m_fw, false, m_settings.model == "MK1" ? 2 : 4);
+  }
   // The model -- and so the panel -- keeps every change made since the rig was loaded, but the next engine
   // boots from the rig stream, i.e. the rig FILE. Until 2026-11-19 nothing told it about those changes: a
   // delay switched off on the panel, then an offline export (VST3 hosts deactivate the plug-in to switch it
@@ -256,6 +272,7 @@ void RackEngine::Release() {
 
 void RackEngine::Configure(const RackSettings& s, const std::string* session) {
   storePerfSet();
+  stopProfiling();
   m_claimAttempted.store(true);   // hold claims: no block may start a warm-up while we rebuild
   releaseEngine();                // ...and any block already past that point has left
   if (session) takeSession(*session);
@@ -303,8 +320,9 @@ std::string RackEngine::Session(bool project) const {
   if (Performing() && IsPerfPath(m_settings.rigPath)) s << "perform " << m_perfIndex << ' ' << m_perfSlot << '\n';
   for (const auto& kv : m_dspWrites) if (isSetting(kv.first)) s << (IsVolume(kv.first) ? "vol " : "set ") << kv.first << ' ' << kv.second << '\n';
   for (const auto& kv : m_own) s << "set " << kv.first << ' ' << kv.second << '\n';
+  const auto& before = m_prof.before;   // while a measurement runs, the panel shows what the DSP sets for it: the rig is the one at Start
   for (int set = 0; set < 2; ++set)
-    for (const auto& kv : locksNow(set != 0)) {
+    for (const auto& kv : before && lockSet(m_loadedPath) == (set != 0) ? before->locks : locksNow(set != 0)) {
       s << "lock " << set << ' ' << (int)kv.first;
       for (int v : kv.second.values) s << ' ' << v;
       s << '\n';
@@ -315,7 +333,8 @@ std::string RackEngine::Session(bool project) const {
   // What is not stored yet: every changed slot of the performance, and a rig with another amplifier / cabinet than its file
   // (changed values of a rig file are in the project already)
   auto rigs = m_unsaved;
-  if (m_haveRig && (m_panel.Modified() || !m_stringEdits.empty() || !m_prof.blobs.empty() || (IsPerfPath(m_loadedPath) && m_panel.Edited())))
+  if (before) rigs[m_loadedPath] = before->rig;
+  else if (m_haveRig && (m_panel.Modified() || !m_stringEdits.empty() || !m_prof.blobs.empty() || (IsPerfPath(m_loadedPath) && m_panel.Edited())))
     rigs[m_loadedPath] = rigState();
   for (const auto& kv : rigs) {
     std::vector<uint8_t> out;
@@ -384,6 +403,7 @@ bool RackEngine::ChangeRig(const RackSettings& s) {
   for (int i = 0; i < kRigSlots && slot < 0; ++i)
     if (!m_rigSlotBusy[i].load(std::memory_order_acquire)) slot = i;   // freed by the audio thread
   if (slot < 0 || m_head.load(std::memory_order_relaxed) - m_tail.load(std::memory_order_acquire) >= kRingSize) return rebuild();
+  stopProfiling();
   // From here the old rig is gone on the UI side; any failure below re-warms (Configure reloads it all).
   // The engine is ready, so no warm-up runs: m_stream is ours to rebuild.
   m_settings = s;
@@ -398,6 +418,7 @@ bool RackEngine::ChangeRig(const RackSettings& s) {
   m_unsent.clear();
   m_frame = 0;
   if (!pushRing(kRigMarker, (uint16_t)slot)) { m_rigSlotBusy[slot].store(false); return rebuild(); }
+  m_dspBehind = std::chrono::steady_clock::now() + std::chrono::seconds(2);
   // What a later re-warm (Release) replays on top of the new rig's stream: the globals sent so far stay set in
   // the running DSP (the change stream leaves them alone), the old rig's parameters do not.
   for (auto it = m_dspWrites.begin(); it != m_dspWrites.end();)
@@ -438,14 +459,15 @@ void RackEngine::rigChanged() {
   // a new engine with the rig's own profile: an unstored new profile is gone, a measurement with it; in
   // PROFILER mode the new engine is armed again (the write waits in the ring until it is ready)
   m_prof.blobs.clear();
-  m_prof.burst = false;
+  m_prof.burst = m_prof.unstored = m_prof.made = false;
+  m_prof.late = {};
   m_dspMsg.clear();
   if (m_prof.phase != ProfPhase::Off) {
-    m_prof.phase = ProfPhase::Armed;
-    m_prof.status = -1;
+    if (!m_prof.keepPage) { m_prof.phase = ProfPhase::Armed; m_prof.status = -1; }   // else it goes on saying why there is no profile
     sendNrpn(16064, 1);
     updateProfilingView();
   }
+  m_prof.keepPage = false;
   if (m_newDevice && m_haveRig && !lockSet(m_settings.rigPath)) {
     m_newDevice = false;
     ToggleLock(Module::Input);
@@ -590,7 +612,7 @@ void RackEngine::leaveRig() {
   if (m_haveRig && !m_locksKept) keepLocks();
   if (other) m_preset.clear();
   auto perf = [](const std::string& p) { return IsPerfPath(p) ? p.substr(0, p.find('/')) : std::string(); };
-  if (m_haveRig && other && IsPerfPath(m_loadedPath) && !m_dropChanges && (m_panel.Edited() || !m_stringEdits.empty() || !m_prof.blobs.empty()))
+  if (m_haveRig && other && IsPerfPath(m_loadedPath) && !m_unsaved.count(m_loadedPath) && !m_dropChanges && (m_panel.Edited() || !m_stringEdits.empty() || !m_prof.blobs.empty()))
     m_unsaved[m_loadedPath] = rigState();
   for (auto it = m_unsaved.begin(); it != m_unsaved.end();) {
     const bool keep = !m_dropChanges && (it->first == m_settings.rigPath || (IsPerfPath(it->first) &&
@@ -1222,7 +1244,7 @@ bool RackEngine::Idle(int settleMs) {
     const double sec = std::floor(std::chrono::duration<double>(std::chrono::steady_clock::now() - m_prof.t0).count());
     if (sec != m_prof.lastSec) { m_prof.lastSec = sec; updateProfilingView(); m_redraw = true; }
     // a result code without the profile data after it (the DSP did not send blobs): stop waiting
-    if (m_prof.phase == ProfPhase::Collecting && sec > 90) { m_prof.phase = ProfPhase::Failed; updateProfilingView(); }
+    if (m_prof.phase == ProfPhase::Collecting && sec > 90) noProfile(ProfPhase::Failed, -1);
   }
   if (!m_perfSet.empty() && std::chrono::steady_clock::now() - m_perfSetAt >= std::chrono::seconds(1)) storePerfSet();
   updateLights();
@@ -1869,7 +1891,7 @@ void RackEngine::TextEntered(const std::string& text) {
       return;
     }
     const bool ok = m_list == List::PerfTags ? SetPerformanceString(m_perfIndex, id, text)
-                    : IsFilePath(m_settings.rigPath) ? SetRigFileTag(m_settings.rigPath, id, text, m_error) : SetRigString(id, text);
+                    : ownFile() ? SetRigFileTag(m_settings.rigPath, id, text, m_error) : SetRigString(id, text);
     if (!ok) notice("not stored", m_error);
     showList();
   }
@@ -1974,6 +1996,21 @@ void RackEngine::SetMode(int mode) {
   m_mode.store(mode, std::memory_order_relaxed);
   const int nSel = nrpn("Global/Tuner/TunerSelected");
   if (nSel >= 0 && (before == 1) != (mode == 1)) m_panel.SetGlobal(nSel, mode == 1 ? 1 : 0);
+  // PROFILER: entering arms the DSP's profiling (Profiling/ProfilerArmed, as the device's ModeSwitch_Profiling
+  // macro does); leaving stops a measurement / refinement and disarms (ModeSwitch_Browse: StopStart = 0,
+  // PostProfiling = 0, ProfilerArmed = 0). A new profile stays in the engine (and STORE can still write it)
+  // until the rig changes.
+  if (mode != 4 && before == 4) {
+    if (m_prof.before) {
+      sendNrpn(16067, 0);
+      noProfile(ProfPhase::Off, 16);
+    }
+    muteReference(false);
+    if (m_prof.phase == ProfPhase::Refining) sendNrpn(16068, 0);   // only then: right after a Direct Amp profile it silenced the DSP for good (until 2026-12-28)
+    if (m_prof.phase == ProfPhase::Refining || m_prof.phase == ProfPhase::Collecting) m_prof.late = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    sendNrpn(16064, 0);
+    m_prof.phase = ProfPhase::Off;
+  }
   std::string msg;
   if (mode == 3) {
     const auto& lib = Performances();
@@ -1988,20 +2025,10 @@ void RackEngine::SetMode(int mode) {
   } else if (mode < 2 && IsPerfPath(m_settings.rigPath) && m_pendingRig == m_browseRig) {
     m_pendingRig.clear();     // the knob only passed another mode on its way here
   }
-  // PROFILER: entering arms the DSP's profiling (Profiling/ProfilerArmed, as the device's ModeSwitch_Profiling
-  // macro does); leaving stops a measurement / refinement and disarms (ModeSwitch_Browse: StopStart = 0,
-  // PostProfiling = 0, ProfilerArmed = 0). A new profile stays in the engine (and STORE can still write it)
-  // until the rig changes.
   if (mode == 4 && before != 4) {
     m_prof.phase = ProfPhase::Armed;
     m_prof.status = -1;
     sendNrpn(16064, 1);
-  } else if (mode != 4 && before == 4) {
-    if (m_prof.phase == ProfPhase::Measuring) sendNrpn(16067, 0);
-    muteReference(false);
-    sendNrpn(16068, 0);
-    sendNrpn(16064, 0);
-    m_prof.phase = ProfPhase::Off;
   }
   if (mode == 4 && !m_fw.loaded()) msg = "PROFILER needs the firmware data";
   m_panel.SetMode(mode, msg);
@@ -2339,7 +2366,7 @@ bool RackEngine::SetRigFileTag(const std::string& path, int id, const std::strin
     for (const auto& s : m_panel.RigSteps()) all.push_back(&std::static_pointer_cast<RigStep>(s)->rig.bytes);   // UNDO keeps it too
     for (auto* b : all) if (WriteKipr(*b, {}, {{id, text}}, out, e2)) *b = out;
     if (ParseKipr(m_rigBytes, nr, e2)) m_rig = nr;   // the model keeps pointing at m_rig
-    m_stringEdits.erase(id);
+    if (!m_prof.unstored) m_stringEdits.erase(id);
     m_panel.Refresh();
     m_redraw = true;
   }
@@ -2348,7 +2375,7 @@ bool RackEngine::SetRigFileTag(const std::string& path, int id, const std::strin
 
 bool RackEngine::RenameRig(const std::string& name) {
   if (!IsRigText(name)) { notice("Rename", kRigTextOnly); return false; }
-  if (!name.empty() && m_haveRig && IsFilePath(m_settings.rigPath)) {   // a rig file: the name goes into it now
+  if (!name.empty() && m_haveRig && ownFile()) {   // a rig file: the name goes into it now
     std::string err;
     if (SetRigFileTag(m_settings.rigPath, 1, name, err)) { notice("Rename", name); return true; }
     notice("Rename", err);
@@ -2438,6 +2465,7 @@ bool RackEngine::SetRigString(int id, const std::string& text) {
   auto it = m_rig.strings.find(id);
   if (it->second == text) m_stringEdits.erase(id);   // back to what the file says
   else m_stringEdits[id] = text;
+  m_panel.Refresh();
   return true;
 }
 
@@ -2448,7 +2476,6 @@ bool RackEngine::StoreRig(bool asNew, std::string* written, const std::string& n
   auto strings = m_stringEdits;
   if (!name.empty()) strings[1] = name;
   if (m_own[kAutoFavorite]) strings[5] = m_owner;
-  if (!m_prof.blobs.empty()) strings.emplace(2, m_owner);   // a new profile: its author is the owner
   if (!WriteKipr(m_rigBytes, m_panel.Edits(), strings, out, err, m_prof.blobs)) { m_error = "store: " + err; return false; }
   std::string dir, stem, ext;
   splitPath(m_settings.rigPath, dir, stem, ext);
@@ -2458,6 +2485,7 @@ bool RackEngine::StoreRig(bool asNew, std::string* written, const std::string& n
     ext = ".kipr";
     if (dir.empty()) { m_error = "store: no rig folder"; return false; }
   }
+  if (m_prof.unstored) asNew = true;   // a new profile does not replace the rig it was made from
   std::string path = m_settings.rigPath, backup;
   if (asNew) {
     path = uniquePath(dir, safeName(name.empty() ? RigName() : name), ext);
@@ -2477,6 +2505,7 @@ bool RackEngine::StoreRig(bool asNew, std::string* written, const std::string& n
   m_rigBytes = m_ownBytes = out;
   m_stringEdits.clear();  // in the file now
   m_prof.blobs.clear();   // in the file now (the engine already plays them)
+  m_prof.unstored = false;
   m_rigInfo.erase(m_settings.rigPath);
   m_rigInfo.erase(path);
   m_panel.ClearEdits();
@@ -2569,6 +2598,7 @@ bool RackEngine::StoreRigToSlot(int index, int slot, std::string* what, const st
       m_rigBytes = m_ownBytes = out;
       m_stringEdits.clear();
       m_prof.blobs.clear();
+      m_prof.unstored = false;
       m_panel.ClearEdits();
     } else reloadSlot();
   }
@@ -2858,9 +2888,10 @@ void RackEngine::askName(Naming what, const std::string& name) {
 
 void RackEngine::showName() {
   using T = ArmDisplay::UiText;
-  const bool rename = m_naming == Naming::Rig || m_naming == Naming::Preset;
+  const bool rename = m_naming == Naming::Rig || m_naming == Naming::Preset, more = m_naming == Naming::NewRig || (m_naming == Naming::NewAmp && hasCabinet());
   m_dlg = Dlg::Name;
-  m_panel.ShowDialog(m_typed, m_fw.uiText(rename ? T::Rename : T::StoreAs), {"Store", "Edit Name", {}, {}});
+  m_panel.ShowDialog(m_typed, m_naming == Naming::NewRig ? "Rig Name" : m_naming == Naming::NewAmp ? "Amplifier Name" : m_naming == Naming::NewCab ? "Cabinet Name"
+                              : m_fw.uiText(rename ? T::Rename : T::StoreAs), {more ? "Next" : "Store", "Edit Name", {}, {}});
 }
 
 void RackEngine::finishName() {
@@ -2869,6 +2900,14 @@ void RackEngine::finishName() {
   std::string path, dir, name, ext;
   bool ok = false;
   if (m_naming == Naming::Rig) { RenameRig(m_typed); return; }   // says itself how it went
+  if (m_naming >= Naming::NewRig) {   // a new profile: its three names, each one proposed for the next
+    std::string& tag = m_stringEdits[m_naming == Naming::NewRig ? 1 : m_naming == Naming::NewAmp ? 16 : 32];
+    if (m_typed.find_first_not_of(' ') != std::string::npos) tag = m_typed;   // else New ... stays
+    if (m_naming == Naming::NewRig) { askName(Naming::NewAmp, tag); return; }
+    if (m_naming == Naming::NewAmp && hasCabinet()) { askName(Naming::NewCab, tag); return; }
+    m_typed = RigName();
+    m_naming = Naming::RigAs;
+  }
   if (m_naming == Naming::RigAs) ok = StoreRig(true, &path, m_typed);
   else if (m_naming == Naming::PresetAs) ok = StorePreset(m_typed);
   else {
@@ -3235,6 +3274,7 @@ void RackEngine::sendMorph() {
 }
 
 void RackEngine::setMorph(int pos) {
+  if (m_prof.before) return;   // a measurement runs, and sets the same parameters
   m_morphPos = std::max(0, std::min(16383, pos));
   m_panel.Receive(kPedalKnob + 11, m_morphPos, false);
   sendMorph();
@@ -3491,7 +3531,7 @@ std::string RackEngine::knobText(RackKnob k, int value) const {
 }
 
 void RackEngine::ResetKnob(RackKnob k) {
-  if (Mode() == 0) return;   // the device is off
+  if (Mode() == 0 || (m_prof.before && k != RackKnob::MasterVolume)) return;   // the device is off, or measures
   int n = -1;
   std::string path, label;
   if (const char* p = knobPath(k)) {
@@ -3536,7 +3576,7 @@ void RackEngine::ResetKnob(RackKnob k) {
 }
 
 void RackEngine::HandleKnob(RackKnob k, double delta) {
-  if (Mode() == 0) return;
+  if (Mode() == 0 || (m_prof.before && k != RackKnob::MasterVolume && k != RackKnob::Soft1)) return;
   if (const char* p = knobPath(k)) {
     const int n = nrpn(p), d = (int)std::lround(delta * 16383.0);
     if (n < 0) return;
@@ -3620,6 +3660,7 @@ void RackEngine::HandleButton(RackButton b) {
   if (listButton(b)) return;
   const bool home = m_panel.State().lcd.home;
   if (m_prof.phase != ProfPhase::Off) {
+    if (m_prof.before && deadKey(b)) return;
     // ON/OFF while listening to the profile: the reference amp is muted; any other key brings it back (manual 14.2 p. 381)
     muteReference(b == B::OnOff && !m_prof.muted && m_panel.Value(16065, 0) == 0);
     if (b == B::Soft1 || b == B::Soft2 || b == B::Soft3 || b == B::Soft4) {
@@ -3654,6 +3695,7 @@ void RackEngine::HandleButton(RackButton b) {
     case B::Store: {
       if (m_panel.SoftAction(0) == "Fx1" && fxUnused()) { autoAssign(); break; }   // the Effect Buttons page (manual 14.2 p. 336)
       if (!CanStore() && !CanStoreSlot()) break;
+      if (m_prof.unstored && CanStore()) { askName(Naming::NewRig, RigName()); break; }   // a new rig, named with its amplifier and cabinet (manual 14.2 p. 390)
       showStore(CanStorePreset() ? Dlg::StoreWhat : CanStore() ? Dlg::StoreRig : Dlg::StoreSlot);
       break;
     }
@@ -3748,6 +3790,7 @@ std::string RackEngine::groupName(int n) const {
 // TUNER and PROFILER have a screen of their own: the keys that only open a page, or work on the open one, do nothing there
 bool RackEngine::deadKey(RackButton b) const {
   using B = RackButton;
+  if (m_prof.before) return b < B::Soft1 || b > B::Soft4;   // a measurement runs
   if (Mode() == 2 || Mode() == 3) return false;
   switch (b) {
     case B::Input: case B::Eq: case B::Output: case B::Rig: case B::System: case B::Quick: case B::Lock: case B::Copy: case B::Paste:
@@ -3861,7 +3904,7 @@ void RackEngine::toggleFavorite() {
   const std::string& path = m_settings.rigPath;
   m_error = "not possible for this rig";
   const std::string tag = on ? m_owner : "";
-  if (!(IsFilePath(path) ? SetRigFileTag(path, 5, tag, m_error) : SetRigString(5, tag))) notice("Favorite", m_error);
+  if (!(ownFile() ? SetRigFileTag(path, 5, tag, m_error) : SetRigString(5, tag))) notice("Favorite", m_error);
   else { m_error.clear(); ShowKnobValue("Favorite", on ? "Yes" : "No"); }
 }
 
@@ -4416,6 +4459,7 @@ void RackEngine::pollDsp() {
 }
 
 void RackEngine::onDspValue(int id, int v) {
+  if (std::chrono::steady_clock::now() < m_dspBehind && !m_prof.before && id < 15872 && id != kModelGain) return;
   if (id == 512 && !HostTempoActive()) {   // Patch/Tempo: the DSP's answer to TAP / its beat scanner
     const auto now = std::chrono::steady_clock::now();
     if (m_dspTapHeld || m_beatScan || now < m_tapEditUntil) {
@@ -4449,20 +4493,30 @@ void RackEngine::onDspValue(int id, int v) {
     return;
   }
   if (id == 16097) {   // lamport time: non-zero opens a profile burst, 0 closes it
+    m_dspBehind = {};
     if (v != 0) {
       // Only while a measurement / refine is waiting for its result. The DSP also answers every load of a rig whose
       // profile is in the old format (banks 0x10/0x20) with such a burst: the profile converted to v3 (2026-11-20,
       // research/oldblob_probe). That is the loaded rig, not a new profile -- taken for one, it was stored as
       // "new profile", marked the rig changed and went to Rig Manager as a profiling result.
       const ProfPhase ph = m_prof.phase;
-      m_prof.burst = ph == ProfPhase::Measuring || ph == ProfPhase::Collecting || ph == ProfPhase::Refining;
+      m_prof.burst = ph == ProfPhase::Measuring || ph == ProfPhase::Collecting || ph == ProfPhase::Refining || std::chrono::steady_clock::now() < m_prof.late;
       m_prof.burstBlobs.clear();
     } else if (m_prof.burst) {
       m_prof.burst = false;
+      m_prof.late = {};
       if (m_prof.burstBlobs.count(0x11) && m_prof.burstBlobs.count(0x21) && m_prof.burstBlobs.count(0x31)) {
         m_prof.blobs = m_prof.burstBlobs;
-        m_prof.changed = true;
+        m_prof.changed = m_prof.made = true;
         ++m_prof.generation;
+        for (const auto& kv : m_prof.values) {
+          m_panel.Receive(kv.first, kv.second, true);
+          m_dspWrites.erase(kv.first);   // what was sent before the DSP set it itself: not again to the next engine
+        }
+        // the DSP says what the profile's CleanGain is, but plays on with another one: the stored rig came back 3.3 dB louder
+        if (const auto g = m_prof.values.find(nrpn("Stack/Amp/CleanGain")); g != m_prof.values.end()) queueDsp(g->first, g->second);
+        m_prof.values.clear();
+        if (m_prof.before) newProfile();
         if (m_prof.phase == ProfPhase::Collecting) m_prof.phase = ProfPhase::Done;
         updateProfilingView();
         m_redraw = true;
@@ -4471,12 +4525,12 @@ void RackEngine::onDspValue(int id, int v) {
     return;
   }
   if (id == 16067) {   // StopStart: the measurement's status code
-    m_prof.status = v;
+    if (m_prof.phase != ProfPhase::Armed) m_prof.status = v;   // its answer to an Abort: 0
     m_panel.Receive(id, v, false);
     if (m_prof.phase == ProfPhase::Measuring && v != 1) {
       switch (v) {
-        case 2: case 3: case 4: case 5: case 9: m_prof.phase = ProfPhase::Failed; break;   // ProfilingErrorSet
-        case 16: m_prof.phase = ProfPhase::Armed; break;                                   // aborted
+        case 2: case 3: case 4: case 5: case 9: noProfile(ProfPhase::Failed, v); break;   // ProfilingErrorSet
+        case 16: noProfile(ProfPhase::Armed, v); break;                                   // aborted
         default: m_prof.phase = ProfPhase::Collecting; break;   // 0 / 7 / 8 created (6 / 10 with a warning)
       }
       updateProfilingView();
@@ -4487,15 +4541,18 @@ void RackEngine::onDspValue(int id, int v) {
   // While a rig loads the DSP first reports the amp model's gain worked out from half of the old rig, about 80 ms later the real
   // one: the GAIN knob jumped and came back (2026-12-25). The rig's own value stays until then.
   if (id == kModelGain && std::chrono::steady_clock::now() < m_gainShown) { m_gainLate = v; return; }
-  // Anything else is a value: the profile's amp parameters after a measurement (edits: the rig changed, STORE
-  // writes them), or what the DSP reports in passing (Return Level, LEDs, AmpModelGain...): the model only.
-  const bool edit = id < 16000 && m_prof.phase == ProfPhase::Collecting;
-  m_panel.Receive(id, v, edit);
+  // Anything else is a value: the new profile's (edits once it is complete: the rig changed, STORE writes them), or what the DSP
+  // reports in passing (Return Level, LEDs, AmpModelGain...): the model only. At Start the DSP puts the amplifier, the tone stack and
+  // the cabinet into an initial position, and switches the cabinet on or off by what it measured; only the values after the result
+  // were taken until 2026-12-28, so the stored rig had the old rig's EQ, Definition, cabinet settings and cabinet switch: up to 15 dB
+  // off what was heard, and no cabinet at all from a rig that had it off.
+  const ProfPhase ph = m_prof.phase;
+  if (id < 16000 && (ph == ProfPhase::Measuring || ph == ProfPhase::Collecting || ph == ProfPhase::Refining || std::chrono::steady_clock::now() < m_prof.late)) m_prof.values[id] = v;
+  m_panel.Receive(id, v, false);
   if (id == kModelGain) {   // GAIN is being turned: that is how far it is
     m_redraw = true;
     if (m_panel.PopupOpen() && m_panel.State().lcd.popupLabel == knobLabel(RackKnob::Gain)) m_panel.ShowPopup(knobLabel(RackKnob::Gain), FormatValue(knobPath(RackKnob::Gain), m_panel.Value(m_panel.Liquid() ? id : kGenericGain)));
   }
-  if (edit) m_prof.changed = true;
   if (id == 16077 && m_prof.phase != ProfPhase::Off) updateProfilingView();
 }
 
@@ -4532,11 +4589,13 @@ void RackEngine::profilingButton(int i) {
     case 2:   // Start / Abort
       if (ph == P::Measuring) {
         sendNrpn(16067, 0);
-        m_prof.phase = P::Armed;
-        m_prof.status = 16;
-      } else if (!busy) {
+        noProfile(P::Armed, 16);
+      } else if (!busy && m_pendingRig.empty() && std::chrono::steady_clock::now() >= m_prof.late) {
+        if (m_morphPos || m_morphRamp.on) SetMorphPosition(0);
+        m_prof.before = std::make_shared<RigStep>(RigStep{rigState(), locksNow(lockSet(m_loadedPath))});
         m_prof.status = 1;
         m_prof.blobs.clear();
+        m_prof.values.clear();
         m_prof.phase = P::Measuring;
         m_prof.t0 = std::chrono::steady_clock::now();
         m_prof.lastSec = -1;
@@ -4558,6 +4617,51 @@ void RackEngine::profilingButton(int i) {
   }
   updateProfilingView();
   m_redraw = true;
+}
+
+// There will be no new profile: stopped, failed, or the engine is gone. The DSP leaves the amplifier and the cabinet in the initial
+// position of a measurement (up to 22 dB off the rig, and the panel showed that as the rig's until 2026-12-28): the rig as it was.
+void RackEngine::noProfile(ProfPhase then, int status) {
+  m_prof.phase = then;
+  m_prof.status = status;
+  if (const auto before = std::move(m_prof.before)) {   // else: a refinement
+    m_lock[lockSet(m_loadedPath)] = before->locks;
+    m_prof.keepPage = m_locksKept = true;
+    const std::string next = m_pendingRig;
+    loadChanged(before->rig);
+    if (!next.empty()) m_pendingRig = next;   // another one is about to be loaded
+  }
+  updateProfilingView();
+}
+
+// A rig is about to be loaded: the DSP would go on measuring or refining, into that one
+void RackEngine::stopProfiling() {
+  if (m_prof.phase == ProfPhase::Refining) sendNrpn(16068, 0);
+  if (!m_prof.before) return;
+  sendNrpn(16067, 0);
+  noProfile(ProfPhase::Armed, 16);
+  m_pendingRig.clear();
+  m_forceReload = false;
+}
+
+// The profile is complete: a step of UNDO, and names of its own -- the owner and the date as the device sets them (its macros
+// TagNewProfile, CopyDatesForProfiling). What else the rig said about its amplifier and cabinet is not true of these.
+void RackEngine::newProfile() {
+  m_prof.unstored = true;
+  m_panel.AddRigStep(m_rigStep = std::move(m_prof.before));
+  std::string now = timestamp();
+  now[13] = now[16] = ':';
+  m_stringEdits[1] = "New Profile";
+  m_stringEdits[2] = m_owner;
+  m_stringEdits[3] = now;
+  for (const auto& s : m_rig.strings) {
+    if (s.first < 16 || s.first >= 46) continue;   // 16.. the amplifier's, 32.. the cabinet's: name, author, date, time, ...
+    const int tag = s.first % 16;
+    m_stringEdits[s.first] = tag == 1 || s.first == 23 || s.first == 43 ? m_owner : tag == 2 ? now.substr(0, 10) : tag == 3 ? now.substr(11) : "";
+  }
+  for (const auto& t : m_panel.MorphTargets()) if (t.first >= 1280 && t.first < 1664) m_panel.Receive(kMorphId + t.first, -1, true);   // the old amplifier's, tone stack's and cabinet's
+  m_stringEdits[16] = "New Amp";
+  if (hasCabinet()) m_stringEdits[32] = "New Cabinet";
 }
 
 bool RackEngine::ProfilingFromRemote(int nrpn, int value, bool& refused) {
@@ -4594,6 +4698,14 @@ bool RackEngine::ProfilingFromRemote(int nrpn, int value, bool& refused) {
   return true;
 }
 
+void RackEngine::SetJackNames(const std::string& send, const std::string& ret) {
+  if (send == m_sendJack && ret == m_returnJack) return;
+  m_sendJack = send;
+  m_returnJack = ret;
+  updateProfilingView();
+  m_redraw = true;
+}
+
 void RackEngine::updateProfilingView() {
   ProfilingView v;
   using P = ProfPhase;
@@ -4609,7 +4721,7 @@ void RackEngine::updateProfilingView() {
       v.title = "PROFILER";
       v.info = ret;
       v.text = m_prof.status == 16 ? std::string("Aborted.\r") : std::string();
-      v.text += "Right output -> reference amp; its mic / DI -> right input. No guitar needed. Then Start.";
+      v.text += m_sendJack + " -> reference amp; its mic / DI -> " + m_returnJack + ". No guitar needed. Then Start.";
       break;
     case P::Measuring:
       v.title = "Profiling...";
@@ -4624,7 +4736,8 @@ void RackEngine::updateProfilingView() {
     case P::Done:
       v.title = "Profile created";
       v.info = ret;
-      v.text = (m_prof.status >= 6 && !statusText.empty() ? statusText + "\r" : std::string()) +
+      v.text = (!hasCabinet() && m_prof.status != 6 && m_prof.status != 10 ? "No cabinet in this signal: a profile of the amplifier only.\r"   // 6, 10: warnings
+                : m_prof.status >= 6 && !statusText.empty() ? statusText + "\r" : std::string()) +
                "Refine: press Refine and play chords. STORE keeps this profile.";
       break;
     case P::Failed:
@@ -4632,7 +4745,7 @@ void RackEngine::updateProfilingView() {
       v.info = ret;
       v.text = statusText.empty() ? std::string("No profile data from the DSP.") : statusText;
       if (m_prof.status == 2 || m_prof.status == 5)   // nothing / too little came back
-        v.text = "Nothing came back on the right input: right output -> amp, amp mic / DI -> right input.";
+        v.text = "Nothing came back on " + m_returnJack + ". " + m_sendJack + " -> amp; its mic / DI -> " + m_returnJack + ".";
       break;
     case P::Refining:
       v.title = "Refining...";
@@ -4644,7 +4757,7 @@ void RackEngine::updateProfilingView() {
   // the meters: what goes out on the Send and what comes back on the Return (peak, dBFS)
   auto meter = [](float d) { if (d <= -90.f) return std::string("--"); char b[16]; snprintf(b, sizeof b, "%.0f", d); return std::string(b); };
   v.text += "\rSend " + meter(m_sendDb) + " dBFS    Return " + meter(m_retDb) + " dBFS";
-  if (ph == P::Armed && m_retDb <= -90.f) v.text += "  (nothing on the right input)";
+  if (ph == P::Armed && m_retDb <= -90.f) v.text += "  (nothing on " + m_returnJack + ")";
   const bool busy = ph == P::Measuring || ph == P::Collecting || ph == P::Refining;
   v.soft[0] = busy ? std::string() : FormatValue("Profiling/CleanMode", m_panel.Value(16066, 0));
   v.soft[1] = FormatValue("Profiling/MonitorAB", m_panel.Value(16065, 0));

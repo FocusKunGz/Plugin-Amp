@@ -2530,6 +2530,8 @@ int main(int argc, char** argv) {
               perf(p + 1).slots[2].rig.empty() && !perf(p + 1).slotOn[2], "a slot's rig copied into the rig folder, the slot emptied", exported);
         check(e.SetRigFileTag(other, 5, "Somebody", err) && !e.Info(other).favourite && e.SetRigFileTag(other, 5, RackEngine::kOwner, err) && e.Info(other).favourite,
               "a favourite is a rig with the owner's name in its favourite tag, not a rig pack author's");
+        check(e.SetRigFileTag(other, 16, "Some Amp", err) && e.SetRigFileTag(other, 32, "Some Cab", err) && e.Info(other).ampTag == "Some Amp" && e.Info(other).cabTag == "Some Cab",
+              "the amplifier and the cabinet of a rig file are renamed", err);
         e.SetNames("Some Body", "");
         const bool star = e.Info(other).favourite, author = e.SetRigFileTag(other, 2, "Some Body", err);
         e.SetRigFilter(3);

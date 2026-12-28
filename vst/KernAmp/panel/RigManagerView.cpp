@@ -422,8 +422,8 @@ void RigManagerView::drawDetails(IGraphics& g) {
     kv("File", file ? baseName(path) : std::string());
     y += 6;
     section("Amp");
-    kv("Name", r.ampTag);
-    kv("Cabinet", r.cabTag);
+    kv("Name", r.ampTag, file ? 16 : -1);
+    kv("Cabinet", r.cabTag, file ? 32 : -1);
     kv("Gain", r.gain >= 0 ? fw.formatValue("Stack/Amp/Gain", r.gain) : std::string());
   }
   if (pi < 0) return;
@@ -965,7 +965,7 @@ void RigManagerView::edit(int kind, int id, const IRECT& r, const std::string& p
   std::string was = m_search;
   if (kind == 1) {
     const auto& i = m_engine.Info(path);
-    was = id == 1 ? i.name : id == 2 ? i.author : i.comment;
+    was = id == 1 ? i.name : id == 2 ? i.author : id == 16 ? i.ampTag : id == 32 ? i.cabTag : i.comment;
   } else if (kind == 2) {
     const Performance& p = m_engine.Performances().at((size_t)perf);
     if (p.unused && id != 16384) return;   // a name makes it a performance

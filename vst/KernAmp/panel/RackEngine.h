@@ -173,11 +173,11 @@ class RackEngine {
   // Copies a performance file (.kipf / .kperformance, any name) into the first empty performance position.
   // Returns the position (1..125), 0 on failure (`err` says why).
   int ImportPerformanceFile(const std::string& path, std::string& err);
-  bool CanStore() const { return m_haveRig && !m_rigBytes.empty() && !IsPerfPath(m_settings.rigPath); }
+  bool CanStore() const { return m_haveRig && !m_rigBytes.empty() && !m_prof.before && !IsPerfPath(m_settings.rigPath); }
   // A loaded performance slot is stored back into that slot: STORE in performance mode (2026-11-19). WriteKipr with the
   // panel edits and string edits, then the performance is written (editPerf): one of the device's 125 (PerfBank, the
   // positions Rig Manager syncs) into <rig folder>/Performances, one read from a .kipf / .kperformance file into that file.
-  bool CanStoreSlot() const { return m_haveRig && !m_rigBytes.empty() && IsPerfPath(m_settings.rigPath) && (m_loadedBankId > 0 || !m_loadedPerfFile.empty()); }
+  bool CanStoreSlot() const { return m_haveRig && !m_rigBytes.empty() && !m_prof.before && IsPerfPath(m_settings.rigPath) && (m_loadedBankId > 0 || !m_loadedPerfFile.empty()); }
   bool StoreSlot(std::string* what = nullptr);
   // Rig Manager's "store into a performance slot" (MIDI3 Performance/Target Bank + Target Slot for Store As,
   // then Actions/Execute 11): the loaded rig with its edits into slot `slot` of the performance at library
@@ -398,6 +398,7 @@ class RackEngine {
   bool ProfilingFromRemote(int nrpn, int value, bool& refused);
   // Audio thread: whether this block routes the Return input and the Send output (PROFILER mode).
   bool ProfilingIo() const { return Mode() == 4; }
+  void SetJackNames(const std::string& send, const std::string& ret);   // what the PROFILER page calls them
   // What the plug-in's outputs carry (Settings...; kept with the device's settings): 0 Main Out, 1 Monitor Out, 2 Direct Out,
   // 3 the headphones. Audio thread: the DSP's output slots for that (KemperCore::setOutputSlots), left * 8 + right; and
   // whether INPUT's Source is the Alternative Input -- the plug-in's other input.
@@ -498,6 +499,7 @@ class RackEngine {
   bool m_dropChanges = false;
   static std::string slotPath(int perf, int slot) { return "perf:" + std::to_string(perf) + "/" + std::to_string(slot); }
   struct Part;
+  struct RigStep;
   void replaceRig(RigState s, Module changed = Module::Count, const Part* part = nullptr);   // the loaded rig becomes this, one step of UNDO
   void stepRig(bool undo);                    // UNDO / REDO of such a step
   void loadChanged(RigState s);               // both: the loaded rig loads again, as this
@@ -691,6 +693,7 @@ class RackEngine {
   std::vector<uint8_t> m_dspMsg;                    // UI: the frame being assembled
   void pollDsp();
   void onDspValue(int id, int v);
+  std::chrono::steady_clock::time_point m_dspBehind;   // UI: a rig is on its way to the DSP; what it reports until it answers (16097), or until then, is about the one before
   std::chrono::steady_clock::time_point m_gainShown;   // UI: after a rig change, when the DSP's reports of the amp model's gain count
   int m_gainLate = -1;                                 // the last report before that
   void onDspBlob(int bank, const std::vector<uint8_t>& data);
@@ -704,6 +707,12 @@ class RackEngine {
     std::map<int, std::vector<uint8_t>> burstBlobs, blobs;
     bool changed = false;
     bool muted = false;                             // ON/OFF: the reference amp is silent (muteReference)
+    std::shared_ptr<RigStep> before;                // the rig at Start, while the measurement runs
+    std::map<int, int> values;                      // what the DSP has set since
+    bool unstored = false;                          // a new profile that is in no file yet
+    bool keepPage = false;                          // noProfile loads the rig again
+    bool made = false;                              // the engine plays a profile that m_stream does not have
+    std::chrono::steady_clock::time_point late;     // PROFILER was left while it refined: until then the refined profile can still come
     int generation = 0;                             // +1 for every complete blob set from the DSP
   } m_prof;
   std::atomic<bool> m_inClip{false};
@@ -711,10 +720,16 @@ class RackEngine {
   std::chrono::steady_clock::time_point m_dspHeardAt, m_lightsAt, m_clipUntil;
   void updateLights();
   std::atomic<float> m_sendPk{0.f}, m_retPk{0.f};   // peaks since the UI last looked (linear, audio -> UI)
+  std::string m_sendJack = "Right output", m_returnJack = "the right input";
   float m_sendDb = -120.f, m_retDb = -120.f;        // UI: shown levels (peak hold with a fall-off)
   std::chrono::steady_clock::time_point m_meterAt;
   void sendNrpn(int n, int v);                      // straight to the DSP, model updated, not an edit
   void profilingButton(int i);
+  void noProfile(ProfPhase then, int status);
+  void newProfile();
+  void stopProfiling();
+  bool ownFile() const { return IsFilePath(m_settings.rigPath) && !m_prof.unstored; }   // the loaded rig is that file's: its names go into it at once
+  bool hasCabinet() const { return m_panel.Value(nrpn("Stack/Cabinet/Type"), 1) != 0; }   // the DSP sets 0 for a Direct Amp profile
   void muteReference(bool on);
   void updateProfilingView();
   std::string browseFolder() const;   // the rig folder (also while a performance slot is loaded)
@@ -805,7 +820,7 @@ class RackEngine {
   void showStore(Dlg d);
   bool exportRig(std::string& path);    // PERFORM: the loaded rig as it stands, as a new file in the rig folder
   // Dlg::Name: the name is typed into a field over the display (RackHost::TextWanted), a key then does it
-  enum class Naming { RigAs, Rig, PresetAs, Preset } m_naming = Naming::Rig;
+  enum class Naming { RigAs, Rig, PresetAs, Preset, NewRig, NewAmp, NewCab } m_naming = Naming::Rig;   // New...: of a new profile
   std::string m_typed;
   bool m_typing = false;                // the panel is to open that field
   void askName(Naming what, const std::string& name);

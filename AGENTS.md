@@ -359,11 +359,12 @@ cmake --build vst/KernAmp/build --config Release --target KernAmp-vst3
   的 Profiling 状态机）：进入模式发 ProfilerArmed、Start / Abort（StopStart）、Refine / Finish（PostProfiling）、Distorted / Clean、
   监听 Kemper / 参考音箱；收 DSP 回报的状态码（文案取固件 Profiling.xml 的 profilinglist）、Return Level、新 profile 的音箱参数
   （记为音色修改）和 4 个 524 字节 blob（0x11/0x21/0x31/0x41，和音色文件里的格式相同）。STORE 把 blob 写进 .kipr（`WriteKipr` 的
-  `blobs` 参数，只替换文件里已有的 blob 事件）。软旋钮 1 = Return Level。
+  `blobs` 参数，只替换文件里已有的 blob 事件）。软旋钮 1 = Return Level。（**2026-12-28 起：测量时 DSP 设的值全部算新 profile 的，STORE 总是存成新音色并问三个名字，
+  中止 / 失败后回到原来的音色，见文末**）
   - 引擎接口：`KemperCore::setProfilingIo(ret, send)`：Return → RX slot2，TX slot0（Direct Out / Send）→ send；
     `readDspToArm()`：读固件的 SHI 发送环（DSP→ARM），`RackEngine::AfterRender` 在音频线程搬进 SPSC 环，`Idle` 里解帧。
   - 插件 I/O 保持立体声：PROFILER 模式下**右输入 = Return，右输出 = Send**（Send 不乘输出增益），左输出 = 主输出（监听）。2026-12-24 起右输入平时也是 Return / Alternative Input，见文末。
-    没有加额外总线，免得改变已有工程的总线布局。
+    （独立 App 2026-12-28 起可以选哪个输入 / 输出，见文末。）没有加额外总线，免得改变已有工程的总线布局。
   - 验证：`profile_e2e <segDir> <unpack> <rig.kipr>`：Send 经"假音箱"（直通 / 5 kHz 一阶低通）回到 Return，各做一次 Profiling
     （约 43 s 音频，arm64 约 8.5 s），状态码 7、4 个 blob、存成新音色再加载，两个 profile 的频响差：5 kHz −2.6 dB、10 kHz −5.9 dB
     （理论 −3.0 / −7.0），2.5 kHz 以下 ±0.5 dB。**没有接过真实音箱**：真机 Send / Return 的模拟电平、HAL 增益请求（16324 等，
@@ -1013,9 +1014,9 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   - 底栏新增 **Settings...** 按钮（`kCtrlSettingsBtn`，在 Size... 后面），弹出一个扁平菜单（子菜单在各平台报告选择的方式不一样，所以没用）：
     MIDI channel（Omni / 1..16）、Guitar input（Input 1 (L) / Input 2 (R)）、仅 standalone（`APP_API`）：**Audio / MIDI devices...**，
     调用 `KernAmpOpenAppPreferences()`（新文件 `AppPrefs.cpp`，只在 `APP_API` 下有内容）：往主窗口 `PostMessage(gHWND, WM_COMMAND, 40006 /*ID_PREFERENCES*/)`，即打开 iPlug2 自带的 Preferences（用 Post，因为它是模态框而这里在弹出菜单的回调里）。第一版把这段直接写在 `KernAmp.cpp` 里，macOS CI 报 `unknown type name 'HWND'` / `WM_COMMAND` 未声明（KernAmp.cpp 看不到 SWELL 类型），所以挪到单独的文件，那里才 include `IPlugSWELL.h`（Windows 是 `<windows.h>`）。
-  - `KernAmpConfig`：新增 `midiChannel`（"0".."16"，0 = omni）和 `inputChannel`（"1" / "2"），读写 config.json，所有实例共用；非法值保持默认。
+  - `KernAmpConfig`：新增 `midiChannel`（"0".."16"，0 = omni）和 `inputChannel`（"1" / "2"；2026-12-28 起到 "16"，另有 `returnInput` / `sendOutput`，见文末），读写 config.json，所有实例共用；非法值保持默认。
   - `KernAmp::ProcessMidiMsg`：`mMidiChan != 0` 时丢掉其它通道的消息（Program Change、CC 都过滤）。`mMidiChan` / `mInputSel` 是 `std::atomic<int>`，音频线程只读。
-  - `KernAmp::ProcessBlock`：`mInputSel == 1` 且至少 2 路输入时，用本地指针对把 inputs[0] / inputs[1] 对调（吉他 = 输入 2，输入 1 变成 PROFILER 模式的 Return）。不改宿主的数组。
+  - `KernAmp::ProcessBlock`：`mInputSel == 1` 且至少 2 路输入时，用本地指针对把 inputs[0] / inputs[1] 对调（吉他 = 输入 2，输入 1 变成 PROFILER 模式的 Return）。不改宿主的数组。（2026-12-28 起由 `KernAmp::UsedJacks` 决定，见文末。）
 - **怎么检查的**：`KernAmpConfig.cpp` 单独编译并做了写入 → 读出往返（含引号转义）；iPlug2 固定版本（5c2df9d）里核对了 `IPopupMenu::Item` 的 `kTitle` / `kChecked`、`AddSeparator`、
   `IMidiMsg::Channel()`、`ID_PREFERENCES` 的处理（`IPlugAPP_dialog.cpp`）和 gHWND 是全局符号（`IPlugAPP_main.cpp`）。
 - **没有检查的（如实）**：**KernAmp.cpp / KernAmp.h 的改动没有编译**（本机没有 iPlug2 / VST3 SDK / macOS / Windows 工具链），没有在 DAW 或 standalone 里点过。需要所有者先本地编译：
@@ -1046,7 +1047,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - **记住音频接口**（补丁 `vst/patches/iplug2-app-keep-device.patch`，应用顺序：`app-input-channels` → `app-keep-device` → `app-vector-chunks`，三个都在临时仓库里对固定版本按顺序 `git apply --check` 通过）：
   iPlug2 本来就把设备名写在 `settings.ini`（`~/Library/Application Support/KernAmp/` 或 `%LOCALAPPDATA%\KernAmp\`），但启动时找不到已保存的设备（接口还没插、没就绪）就换成系统默认设备，
   **并且用默认设备名覆盖 `settings.ini`** —— 声音走内置扬声器，选择也丢了。现在：启动前 `settings.ini` 里已经有 `outdev` 时（`mSavedDevices`），找不到的输入 / 输出设备不再换成默认，也不写回；
-  音频保持关闭并弹出说明（接上后重启，或在 Preferences 里选）。第一次运行（没有 `settings.ini`）仍用默认设备。
+  音频保持关闭并弹出说明（~~接上后重启~~ 2026-12-28 起接上就自动开始，见文末；或在 Preferences 里选）。第一次运行（没有 `settings.ini`）仍用默认设备。
 - **没有检查的**：没编译、没在 macOS / Windows 上运行；接口拔掉后的弹窗文案、状态栏提示（"waiting for audio ... check Preferences"）没看过。已经被旧版本覆盖成内置扬声器的用户要在 Preferences 里重新选一次并点 OK。
 
 ## 2026-12-13（补充）PERFORM 模式 Program Change 的"就近"改为插件和 standalone 都一样（所有者要求）
@@ -1866,7 +1867,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   - 模拟器里没有运行的一步：给短单元补默认值（0xA083C748，要整个参数树），用的是我们从同一份资源读出的默认值。“remapped type” 的表只用于限制了效果类型的机型（`AllStompTypes` 关），没做。
   - 做法（工具不入库）：`uc_hook` 换掉打印、补默认值和输出三个函数，其余是固件的机器码；1255 个 2 s。以后要核对 ARM 程序里别的计算，可以用同样的办法。
 - **独立 App：后来才插上、或拔了再插的 MIDI 设备自动打开**（以前要开一次 Preferences）：`iplug2-app-keep-midi.patch` 的 `IPlugAPPHost::ReconnectMIDI`，`KernAmp::OnIdle` 调用，约每秒看一次设备数量，变了才找选着的那个；打不开时不会崩溃，等下一次变化。只看数量：同一秒里拔一个、插另一个看不到。
-  音频接口没有这样做（仍要重启或在 Preferences 里选）。
+  ~~音频接口没有这样做（仍要重启或在 Preferences 里选）。~~ 2026-12-28 起音频接口也这样，见文末。
 - **独立 App：第二次启动没有声音，如果输入和输出是两个同名的设备**（耳机、蓝牙耳机常见；CI 的 Mac 上就是这样）：`settings.ini` 只存名字，按名字找时两边都拿到第一个，打开失败，也没有提示。新补丁 `iplug2-app-twin-devices.patch`：要有那个方向的通道才算。
   看到、当时没改的（已在文末 2026-12-27 一节修好）：第一次启动用 44.1 kHz，只支持 48 kHz 的设备打不开（状态栏提示 "waiting for audio"，要在 Preferences 里选采样率）。
 - **检查**：
@@ -1973,7 +1974,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - **以前**：App 总是只打开声卡的两个输出，Settings... 只能选这一对放哪个输出。
 - **现在**：App 打开声卡从 Preferences 选的那一对开始的全部输出（最多 16 个；声卡拒绝时退回两个），Settings... 的 "Audio interface outputs"（下一节起是 Settings > Outputs 页）每一对一个子菜单：Off / Main Out / Monitor Out / Direct Out / Send / Headphones（第一对没有 Off，其余默认 Off）。
   只有两个输出（或 3 个）时菜单和以前一样。同一个输出可以放到几对上；各自的音量 / EQ / 源在 OUTPUT 页。存在设备设置里（`kPlugOutput + 对`，`session.txt`）。
-- **插件（VST3 / AU）没有做**：多输出要加总线，会改变已有工程的布局；AU 效果在 Logic 里也没有多输出。`PLUG_CHANNEL_IO` 只在 `APP_API` 下是 "2-16"。
+- **插件（VST3 / AU）没有做**：多输出要加总线，会改变已有工程的布局；AU 效果在 Logic 里也没有多输出。`PLUG_CHANNEL_IO` 只在 `APP_API` 下是 "2-16"（2026-12-28 起 "16-16"：输入也全部打开，见文末）。
 - 做法：`KemperCore::setJackCapture`（全部 8 个 TX slot，和 outL / outR 一样受 Live 模式提前）；`HostRateBridge` 现在 11 路（L、R、Send、8 个 slot；没用的给空指针，不做卷积）；`KernAmp::ProcessBlock` 的 `fillJacks`；补丁 `iplug2-app-wide-output.patch`（名字排在 `vector-chunks` 之后）。
   Direct Out 在 PROFILER 模式就是 Send，用 DSP 自己的电平（不加 8.69 + 5 dB）。没有整数比的采样率（旧的线性插值）只有第一对有声音。界面测试的 dump 多一行 `outputs <n> from <first>`。
 - **随机测试找到并修好的两个旧错（Morph 开着时按 UNDO）**：(1) 退回旋钮自己的值时，DSP 收到的是那个值，面板却显示 Morph 值：`Flush` 现在重发 Morph 值；(2) 移动 / 粘贴哇音再 UNDO，Pedal Range 停在旧的 Morph 值：去掉的 Morph 值改为在其他写入之后才发。
@@ -1989,7 +1990,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 
 - **以前**：底栏的 Settings... 是一个约 30 项的长菜单，窗口大小是另一个菜单 Size...。
 - **现在**（`panel/SettingsView`，盖在面板上，和 DSP Info 一样）：左边四栏，右边一行一个设置，所有选项并排、点一下就换：
-  Audio（App：打开 Preferences；吉他输入）、Outputs（每一对输出；只有两个输出或在宿主里 = 一行 "Plug-in output"）、MIDI（App：打开 Preferences；通道；踏板类型）、Display（窗口大小）。× / Esc / 再按 Settings 关闭。
+  Audio（App：打开 Preferences；吉他输入；2026-12-28 起 App 还有 Return input / Send output）、Outputs（每一对输出；只有两个输出或在宿主里 = 一行 "Plug-in output"）、MIDI（App：打开 Preferences；通道；踏板类型）、Display（窗口大小）。× / Esc / 再按 Settings 关闭。
   Size... 按钮去掉了（移到 Display），底栏的状态行多了位置。设置本身、存的地方（config.json / 工程）和以前一样。
 - **加一个设置**：只改 `KernAmp::SettingRows`（一行 = 名字、说明、选项、现在是哪个、选了做什么）；`SettingsView` 不知道内容。最多放得下 8 行（没有说明的）。选择在松开鼠标时才算：Preferences 是模态框，按下时打开会丢掉松开事件。
   声卡和 MIDI 设备仍在 iPlug2 自己的 Preferences 对话框里选，没有搬进来。界面测试命令 `settings`（开 / 关）。
@@ -2005,3 +2006,45 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - **检查**（Linux，真实 14.2.2 固件，220.5 Hz 正弦）：改前按两次 IIII 后 −5 变成 0，换音色仍是 0；改后一直是 −5；MK2 和改前相同，先 MK2 再切到 MK1 也对。面板旋钮、Rig Manager 旋钮、A–D 里的 Transpose 效果在 MK1 / MK2 下都量过，本来就对。
   `rack_e2e` 加了 1 条；失败的只有和以前一样的 7 项。
 - **没验证**：所有者遇到的是不是就是这一个（没说怎么操作的）；真机 MK1 上这样的效果键怎样没有查到。
+
+## 2026-12-28 后插上的声卡不用重启 App / 选择 Send 和 Return / Profiling 存下来的音色没有箱体、名字改不了（所有者的三句：“พอเสียบ audio interface ใหม่ละมันหาไม่เจอ ต้องรีแอปใหม่”、“capture ใน preference น่าจะแยกได้ว่าจะให้ไป input output ไหน”、“ละตอนนี้คือมันเป็นแค่ amp ไม่ได้ capture cab มาด้วย ละเปลี่ยนชื่อ ampไม่ได้”）
+
+**1. 独立 App 的声卡**（新补丁 `iplug2-audio-hotplug.patch`；`KernAmp::OnIdle` 每次调用 `KernAmpReconnectAudio`）
+- **原因**：iPlug2 只在启动时找一次声卡，所以后插上的不在 Preferences 里；选着的那个拔掉时 RtAudio 关掉流，之后没有谁再打开它。
+- **现在**：Preferences 每次打开时重新找，开着时列表也会更新；选着的声卡（回）来了就自动打开（约 1 s 看一次，每次设备变化最多试 3 次）。选着但没接上的留在列表里、保持选中。**从不自动换成别的声卡**（2026-12-13 的决定）。
+  状态栏写 "no audio -- <名字> is not connected ..."。正在放声音、Preferences 也没开时什么都不查；ASIO 不查（找设备会加载所有驱动）；有菜单打开时不查。
+  重新插上的设备在 RtAudio 里是新的 ID。顺带：拔掉的瞬间关流时不再卡死（原来无限等 `mAudioDone`）；没接上的设备有 0 个通道时，`inputChannels - 1` 不再下溢。
+  启动时没接上：仍先弹出说明框，按 OK 之后才有窗口；接上就开始放。
+
+**2. 吉他 / Return / Send 用声卡的哪个通道**（Settings > Audio，只有独立 App）
+- App 现在也打开声卡的全部输入（`PLUG_CHANNEL_IO "16-16"`；声卡拒绝时依次退回 2 个输入、2 个输出、两者都 2 个）。config.json：`inputChannel` / `returnInput` / `sendOutput`（"1"–"16"，从打开的第一个通道数起，默认 1 / 2 / 2；页面上显示声卡自己的编号）。
+  `KernAmp::UsedJacks()` 是唯一决定用哪个的地方：声卡没有那么多通道时退回默认，不改文件；吉他和 Return 选成同一个时互换。INPUT 的 Source = Alternative Input 时两者对调。
+- PROFILER 模式里选中的输出只放 Send（DSP 自己的电平），其他输出照常；所以把 Send 选到 3 以后，输出 1–2 仍是立体声监听。PROFILER 页上的说明文字用声卡的编号（`RackEngine::SetJackNames`）。
+- 插件（VST3 / AU）不变：吉他之外的输入 = Return，右输出 = Send。没有整数比的采样率（旧的线性插值）只有第一对和 Send 有声音。
+
+**3. Profiling 的结果**
+- **原因**：Start 时 DSP 把箱头 / EQ / 箱体的参数（1280–1551）设成初始值，按测到的信号决定箱体开关（1538）和类型（1536），并且都报告出来；插件只把结果码之后的那几个算作修改。所以 STORE 写的是新的 4 个 blob + **原来那个音色**的 EQ、Definition、箱体设置和箱体开关：
+  最多和听到的差 15 dB；从箱体关着的音色开始时，存下来就只有箱头。现在测量期间 DSP 设的值全部留着（`m_prof.values`），profile 完整时一起成为修改（一步 UNDO）。
+- 测量用的是音频信号，所以真的没有箱体的信号（DI、负载箱、直接用线接回来）DSP 自己判断成 Direct Amp（1536 = 0、1538 = 0）：页面上写 "No cabinet in this signal: a profile of the amplifier only."。
+- **这一轮还发现并修好的**（都用真实 DSP 量过）：
+  - 存的和听到的差 3.3 dB：DSP 报告了 CleanGain（1285）却没有用它，所以 profile 完成后再发一次。
+  - Direct Amp 的 profile 完成后约 2.5 s 内离开 PROFILER（没有 Refine 过），DSP 从此没有声音：以前离开时总是发 16068 = 0，现在只在 Refine 时发。
+  - Abort、失败、测量中途换模式 / 停用插件：DSP 停在初始位置（和音色最多差 22 dB），面板也显示那些值：现在重新加载 Start 时的音色（连同没存的改动，`noProfile`）。测量中途换音色（MIDI、浏览）：先中止再换（`stopProfiling`）。
+  - 测量时别的键和旋钮不动作（只有 Abort / Monitor 等软键、Return Level、MASTER VOLUME），Morph 先回到 0；新 profile 去掉旧箱头的 Morph 值。
+  - Refine 到一半离开 PROFILER：DSP 仍把 Refine 的结果算完并在 0.33 s 后送来，以前被忽略（听到的和存的不同），现在 2 s 内收下（`m_prof.late`）。
+  - 停用再激活（离线导出）：没存的 profile 丢了；**存过之后**下一个引擎也仍是原来的音色。现在 `Release` 用新的 blob 重建 `m_stream`（`m_prof.made`）。工程也带着没存的 profile；测量中途存的工程 = Start 时的音色。
+  - 换音色后 DSP 先报告的是上一个音色的值：到它回答 16097 = 0（约 0.3 s）或 2 s 为止不收（`m_dspBehind`）。
+- **STORE**：新 profile 总是存成新音色，不覆盖它从哪个音色做出来的（`m_prof.unstored`；和设备一样），依次问三个名字：Rig Name、Amplifier Name、Cabinet Name（没有箱体时只问两个），默认 New Profile / New Amp / New Cabinet；作者 = 机主名，日期 = 现在，其余箱头 / 箱体标签清空。
+  Rig Manager 的 Save / Duplicate 也存成新的（用默认名字，之后可以改）。存之前改名字、加星不写进原来的音色文件（`ownFile()`）。
+- **箱头 / 箱体的名字**：Rig Manager 右栏双击 Amp 的 Name 或 Cabinet（写进音色文件，原件进 Trash）；面板上本来就能改：AMP > Amp Tags、CABINET > Cabinet Tags。没存的名字现在也显示在屏幕上（`PanelModel::stringEdits`）。
+- 以前存的 profile 带着旧音色的 EQ 和箱体开关：文件里没有正确的值，只能手动把 CABINET 打开、调 EQ，或者重新做一次。
+
+**检查**（Linux，真实 14.2.2 固件）：
+- `profile_e2e` 加了一种参考箱头：失真 + 喇叭，从箱体关着、Bass 拧到最大、Gain 带 Morph 值的音色开始：Abort 恢复面板和声音，存成新音色，有箱体和自己的 Bass，重新加载 / 停用再激活后和测完听到的差 < 0.5 dB，名字是自己的。3 个起始音色都通过。
+  另外的小 harness（10 种假箱头：带 / 不带箱体、干净 / 失真、不同电平、直通）：存的 = 听到的；Refine、UNDO、演出槽、锁、浏览模式里 STORE、改名、收藏都试过。
+- `rack_e2e` 加了 1 条，350 通过，失败的只有和以前一样的 7 项。主输出和改前逐字节相同（4 个音色，App 44.1 / 48 kHz、插件 44.1 / 96 kHz，第二个输入有噪声）。
+- 随机测试：加了一个假 DSP 会做 profile 的版本（开始、中止、失败、Refine、离开、存、存工程、停用再激活、换音色、踏板混在一起）。上面 Morph、`late`、`made`、`m_dspWrites` 这几条就是它找到的；改后插件 + App 约 48000 步没有不一致。
+- 声卡：补丁里的函数接假的 RtAudio 编译运行（拔、插、换 ID、没接上时启动、Preferences 开着、打不开、第一次启动、同名设备），55 项 + 约 64000 步随机操作都对；15 个补丁在固定版本的干净副本上按顺序都能打上。
+  三个通道在整个 App（没有窗口）里逐个采样核对：2–16 个输入 / 输出、44.1 / 48 kHz；设置页在真实的界面（没有屏幕）里点过。
+- CI 新增 `tests/uitest/hotplug_test.py`（只是信息）：Mac 上用 BlackHole 做一个假声卡，拔、插、没接上时启动再插上。
+- **没验证**：真实的声卡、真实的箱头和麦克风、DAW；Windows（同一个补丁，没编译）。

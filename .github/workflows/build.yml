@@ -163,6 +163,11 @@ jobs:
           sleep 5
           python3 vst/KernAmp/tests/uitest/outputs_test.py "$APP_BUNDLE"
 
+      # The chosen interface unplugged and plugged in again, or only after the start (made of the one above). Informational too.
+      - name: Audio interface plugged in later
+        continue-on-error: true
+        run: python3 vst/KernAmp/tests/uitest/hotplug_test.py "$APP_BUNDLE"
+
       # Apple's own validator, the one Logic Pro runs on every new Audio Unit. Informational: a failure is a warning, not
       # a red build, because auval on a hosted runner (no audio hardware, no user session) can fail for reasons that
       # have nothing to do with the plug-in. The full log is in the step's output.

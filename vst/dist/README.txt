@@ -53,7 +53,8 @@ Installing on macOS (macOS 10.15 or newer; Apple silicon and Intel)
    used an older KernAmp Audio Unit (type aufx) have to insert it again: Logic treats the MIDI-controlled version as
    a different plug-in.
 
-The standalone app picks its audio device under Preferences > Audio.
+The standalone app picks its audio device under Settings > Audio > Open Preferences. An interface that is plugged in
+later appears there, and the chosen one plays again when it is plugged in again; no restart is needed.
 
 
 Installing on Windows (64-bit)
@@ -91,6 +92,9 @@ Good to know
 - Standalone app with an audio interface that has more than two outputs: Settings > Outputs lists its pairs, and
   each can play Main Out, Monitor Out, Direct Out / Send or Headphones - for example Main on 1-2 for the PA and
   Monitor on 3-4. Each of them has its own volume and EQ on the OUTPUT pages.
+- Profiling (mode knob on PROFILER): output 2 goes to your amplifier, its microphone comes back on input 2. The
+  standalone app can use other channels of the interface for them: Settings > Audio, Send output and Return input.
+  STORE makes a new rig and asks for its name and those of the amplifier and the cabinet.
 - The keys I-IIII in the bottom bar (MIDI CC 75-78) switch what the rig has assigned to them, or modules A-D if
   it has nothing. Right-click a key to choose something else, then STORE the rig to keep it.
 - KernAmp is a working prototype. It has not been compared systematically with a real Profiler. Classic
