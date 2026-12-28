@@ -3,6 +3,13 @@ import AppKit
 if !CGPreflightPostEventAccess() { print("no permission to send events"); exit(2) }
 func send(_ e: CGEvent?) { e!.post(tap: .cghidEventTap); usleep(50000) }
 let args = CommandLine.arguments
+if args[1] == "activate" {
+  let app = NSWorkspace.shared.runningApplications.first { $0.localizedName == "KernAmp" }
+  app?.activate(options: [.activateAllWindows])
+  usleep(800000)
+  print("front:", NSWorkspace.shared.frontmostApplication?.localizedName ?? "-")
+  exit(0)
+}
 if args[1] == "key" {
   for down in [true, false] {
     let e = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(args[2])!, keyDown: down)

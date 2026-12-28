@@ -33,8 +33,13 @@ try:
     end = time.time() + 40
     while time.time() < end and state().get("Output device") is None: time.sleep(0.5)
     time.sleep(3)
-    print("state", state(), "frames", frames(), flush=True)
-    print("PASS" if state().get("Output device") == THAI and frames() not in (None, "0") else "FAIL", "the device with a Thai name: chosen, plays", flush=True)
+    print("state", state(), flush=True)
+    print("PASS" if state().get("Output device") == THAI else "FAIL", "the device with a Thai name is chosen", flush=True)
+    front = ev("activate")
+    if "KernAmp" not in front:
+        subprocess.run(["open", bundle]); time.sleep(2)
+        front += ev("activate")
+    print("activated", front, "alive", app.poll() is None, flush=True)
     shot("audio")
     before = state().get("Output device")
     ev("click", "1332", "139")   # Output device (its row has a hint: 111 .. 167)
@@ -45,9 +50,10 @@ try:
     while time.time() < end and state().get("Output device") == before: time.sleep(0.3)
     time.sleep(1.5)
     after = state().get("Output device")
-    print("PASS" if after != before and f"outdev={after}\n" in open(config + "/settings.ini").read() else "FAIL", "chosen from the menu with the mouse and the keyboard:", before, "->", after, "frames", frames(), flush=True)
+    print("PASS" if after != before and f"outdev={after}\n" in open(config + "/settings.ini").read() else "FAIL", "chosen from the menu with the mouse and the keyboard:", before, "->", after, flush=True)
     shot("chosen")
     ev("click", "100", "187"); time.sleep(1); shot("display")   # section Display
+    print("front", ev("activate"))
     ev("key", "53"); time.sleep(1)                               # Esc closes the page
     shot("rack")
     ev("key", "43", "cmd"); time.sleep(1.5); shot("cmdcomma")    # Cmd+, opens Audio

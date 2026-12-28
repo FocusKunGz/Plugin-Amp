@@ -188,6 +188,19 @@ jobs:
           wait
           python3 .github/tmp/agg.py "$W"
 
+      - name: TEMP the Thai system font
+        continue-on-error: true
+        timeout-minutes: 3
+        run: |
+          W="$RUNNER_TEMP/rt"; mkdir -p "$W"; ls -la /System/Library/Fonts /System/Library/Fonts/Supplemental | grep -i thon
+          python3 - "$W/fontinfo.h" <<'PY'
+          import sys
+          s = open('vst/iPlug2/IGraphics/IGraphicsPrivate.h').read()
+          open(sys.argv[1], 'w').write(s[s.index('class IFontInfo\n'):s.index('/** Used to manage raw font data. */')])
+          PY
+          clang++ -std=c++17 -w -I"$W" -Ivst/iPlug2/WDL -Ivst/iPlug2/Dependencies/IGraphics/NanoVG/src .github/tmp/ttc.cpp -o "$W/ttc"
+          "$W/ttc" $(find /System/Library/Fonts -name 'Thonburi*')
+
       - name: TEMP pictures of the Settings page
         continue-on-error: true
         timeout-minutes: 5

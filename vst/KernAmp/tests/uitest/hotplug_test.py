@@ -6,6 +6,7 @@ chosen on the Settings page.
 
 No firmware or hardware needed: the interface is an aggregate device that a small Swift program makes of BlackHole 16ch
 (brew install --cask blackhole-16ch) and takes away again. BlackHole itself stays connected: the app must not switch to it.
+What plays is asked of macOS: without firmware the app has no engine, and its own count of frames stays 0.
 """
 import os, re, shutil, subprocess, sys, tempfile, time
 
@@ -26,17 +27,22 @@ func devices() -> [AudioObjectID] {
   AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, &size, &ids)
   return ids
 }
+func runs(_ id: AudioObjectID) -> Bool {
+  var a = address(kAudioDevicePropertyDeviceIsRunningSomewhere), size = UInt32(4), on = UInt32(0)
+  return AudioObjectGetPropertyData(id, &a, 0, nil, &size, &on) == 0 && on != 0
+}
 var device = AudioObjectID(0)
 while let line = readLine() {
-  if line == "plug" {
+  if line == "running" {
+    print(devices().filter(runs).map { text($0, kAudioObjectPropertyName) }.joined(separator: ", "))
+  } else if line == "plug" {
     let of = devices().first { text($0, kAudioObjectPropertyName).hasPrefix("BlackHole") } ?? 0
     let what: [String: Any] = [kAudioAggregateDeviceUIDKey: "kernamp-test-interface", kAudioAggregateDeviceNameKey: "Test Interface",
                                kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: text(of, kAudioDevicePropertyDeviceUID)]]]
-    print(line, AudioHardwareCreateAggregateDevice(what as CFDictionary, &device))
+    print(line, AudioHardwareCreateAggregateDevice(what as CFDictionary, &device), devices().map { text($0, kAudioObjectPropertyName) })
   } else {
-    print(line, AudioHardwareDestroyAggregateDevice(device))
+    print(line, AudioHardwareDestroyAggregateDevice(device), devices().map { text($0, kAudioObjectPropertyName) })
   }
-  print("   devices:", devices().map { text($0, kAudioObjectPropertyName) })
   fflush(stdout)
 }
 """
@@ -48,7 +54,7 @@ for path, content in ((config + "/settings.ini", "[audio]\nsr=48000\nindev=Test 
     with open(path, "w") as f:
         f.write(content)
 subprocess.run(["swiftc", tmp + "/interface.swift", "-o", tmp + "/interface"], check=True)
-interface = subprocess.Popen([tmp + "/interface"], stdin=subprocess.PIPE, text=True)
+interface = subprocess.Popen([tmp + "/interface"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 app = None
 failed = 0
 
@@ -56,6 +62,10 @@ failed = 0
 def tell(line):
     interface.stdin.write(f"{line}\n")
     interface.stdin.flush()
+    reply = interface.stdout.readline().strip()
+    if line != "running":
+        print("  ", reply, flush=True)
+    return reply
 
 
 def start():
@@ -75,9 +85,12 @@ def chosen(row):   # on the Settings page
     return state(f"set 0 {row} =")
 
 
-def plays():   # None: the app says nothing (yet)
-    frames = state("audio.frames")
-    return frames and frames != "0"
+def plays(device="Test Interface"):
+    return device in tell("running")
+
+
+def silent():   # no device at all runs
+    return tell("running") == ""
 
 
 def check(condition, seconds, what):
@@ -87,7 +100,7 @@ def check(condition, seconds, what):
         time.sleep(0.1)
     ok = condition() and app.poll() is None
     failed += not ok
-    print("PASS" if ok else "FAIL", what, f"({time.time() - began:.1f} s)", "" if ok else f"exit code {app.poll()}, frames {state('audio.frames')}", flush=True)
+    print("PASS" if ok else "FAIL", what, f"({time.time() - began:.1f} s)", "" if ok else f"exit code {app.poll()}, running: {tell('running')}", flush=True)
 
 
 try:
@@ -95,12 +108,12 @@ try:
     time.sleep(2)
     app = start()
     check(plays, 40, "the app plays on the interface")
-    check(lambda: state("inputs") == state("outputs") == "16 from 0", 2, "all its channels are open")
+    check(lambda: state("inputs") == state("outputs") == "16 from 0", 5, "all its channels are open")
     for n in (1, 2):
         tell("unplug")
-        check(lambda: plays() is False, 10, "unplugged: no audio, and not from another device")
+        check(silent, 10, "unplugged: no audio, and not from another device")
         time.sleep(3)
-        check(lambda: plays() is False, 1, "...nor later")
+        check(silent, 1, "...nor later")
         tell("plug")
         check(plays, 15, "plugged in again: it plays")
     app.kill()
@@ -109,8 +122,8 @@ try:
     tell("unplug")
     time.sleep(2)
     app = start()
-    check(lambda: plays() is False, 40, "started without the interface: no audio")
-    check(lambda: chosen("Output device") == "Test Interface  (not connected)", 5, "the Settings page says why")
+    check(lambda: chosen("Output device") == "Test Interface  (not connected)", 40, "started without the interface: the Settings page says so")
+    check(silent, 1, "...and no audio")
     tell("plug")
     check(plays, 15, "plugged in after the start: it plays")
     app.kill()
@@ -123,7 +136,7 @@ try:
     check(lambda: plays() and chosen("Output device") == "Test Interface", 40, "started again on the interface")
     choice = [("Input device", "BlackHole 16ch"), ("Output device", "BlackHole 16ch"), ("Sample rate", "44.1 kHz"), ("Buffer size", "256")]
     check(lambda: all(chosen(row) == value for row, value in choice), 30, "another device, rate and buffer chosen on the Settings page")
-    check(plays, 10, "it plays there")
+    check(lambda: plays("BlackHole 16ch") and not plays(), 10, "it plays there")
     ini = open(config + "/settings.ini").read()
     if not all(line in ini for line in ("indev=BlackHole 16ch\n", "outdev=BlackHole 16ch\n", "sr=44100\n", "buffer=256\n")):
         failed += 1

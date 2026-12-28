@@ -82,6 +82,8 @@ echo "== iPlug2 patches (vst/patches/iplug2-*.patch) =="
 #   iplug2-nanovg-mtl-mipmap-nowait.patch (2026-11-20): NanoVG's Metal backend waited for the GPU after generating the
 #   mipmaps of every new texture (~2.3 ms on the UI thread); the panel re-creates its LCD texture on most frames while a
 #   long rig name scrolls. One command queue runs its buffers in order, so later draws see the mipmaps anyway.
+#   iplug2-ttc-fonts.patch (2026-12-28): a system font in a .ttc file (Thonburi, for Thai names on the Mac) could not be loaded: the tables
+#   of a face were looked up from the face, not from the start of the file.
 #   iplug2-vst3-program-change.patch (2026-12-13): iPlug2's VST3 wrapper has no Program Change in its IMidiMapping, so
 #   REAPER (which delivers PCs to a VST3 only that way) never reached ProcessMidiMsg. Adds a "Program Change" parameter
 #   (controller 130, program / 127), maps every MIDI channel to it, and reads kLegacyMIDICCOutEvent as MIDI too.

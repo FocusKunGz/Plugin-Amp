@@ -1,0 +1,35 @@
+diff --git a/IGraphics/IGraphicsPrivate.h b/IGraphics/IGraphicsPrivate.h
+index edcf19b00..55290c21a 100644
+--- a/IGraphics/IGraphicsPrivate.h
++++ b/IGraphics/IGraphicsPrivate.h
+@@ -219,11 +219,11 @@ private:
+   
+   uint32_t LocateTable(const char *tag)
+   {
+-    uint16_t numTables = GetUInt16(4);
++    uint16_t numTables = GetUInt16(mFaceLocation + 4);
+     
+     for (uint16_t i = 0; i < numTables; ++i)
+     {
+-      uint32_t tableLocation = 12 + (16 * i);
++      uint32_t tableLocation = mFaceLocation + 12 + (16 * i);
+       if (MatchTag(tableLocation, tag))
+         return GetUInt32(tableLocation + 8);
+     }
+@@ -327,7 +327,7 @@ private:
+       {
+         if (faceIdx < GetSInt32(8))
+         {
+-          mData += GetUInt32(12 + faceIdx * 4);
++          mFaceLocation = GetUInt32(12 + faceIdx * 4); // KernAmp patch: was added to mData, but the tables count from the start of the file
+           return;
+         }
+       }
+@@ -364,6 +364,7 @@ private:
+ private:
+   const unsigned char* mData;
+   
++  uint32_t mFaceLocation = 0;
+   uint32_t mHeadLocation = 0;
+   uint32_t mNameLocation = 0;
+   uint32_t mHheaLocation = 0;

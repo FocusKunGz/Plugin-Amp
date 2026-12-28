@@ -1,4 +1,4 @@
-import subprocess, sys, time
+import os, subprocess, sys, time
 W = sys.argv[1]
 def run(*a, t=60):
     try:
@@ -31,11 +31,15 @@ for v in ("old", "new"):
     if v == "new":
         run(x, "pair", "Agg B", "16", "2", "BlackHole 2ch")                   # the old one writes past the end of the buffer here
         run(x, "pair", "ลำโพง ทดสอบ", "0", "2", "BlackHole 2ch")
-    for multi in ("Multi A", "Multi B"):                                      # a Multi-Output Device: who plays what?
-        for first, n in (("0", "2"), ("2", "2"), ("0", "16")):
+    for multi in ("Multi A", "Multi B") if v == "new" else ():                                      # a Multi-Output Device: who plays what?
+        for first, n in (("0", "2"),):
             for loop, k in (("BlackHole 2ch", "2"), ("BlackHole 16ch", "6")):
                 run(x, "pair", multi, first, n, loop, "0", k)
-    run(x, "two", "BlackHole 2ch", "BlackHole 16ch", "15")
-    run(x, "two", "BlackHole 16ch", "Agg A", "15")
+    for frames in ("128", "512"):
+        os.environ["FRAMES"] = frames
+        for how in ("base", "two"):
+            run(x, how, "BlackHole 2ch", "BlackHole 16ch", "15")
+            run(x, how, "BlackHole 16ch", "Agg A", "15")
+    os.environ["FRAMES"] = "128"
 for d in devices:
     d.close()

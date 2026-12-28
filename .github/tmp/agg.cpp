@@ -2,6 +2,7 @@
 // agg list | agg pair <device> <first> <n> <recorder> [<its first> <its n>] | agg two <in device> <out device> <seconds>
 #include "RtAudio.h"
 #include <chrono>
+#include <memory>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -22,12 +23,15 @@ struct Tones { unsigned n = 0; double t = 0; };   // channel c: 300 + 100 c Hz
 static int play(void* o, void*, unsigned frames, double, RtAudioStreamStatus, void* u) { Tones& T = *(Tones*)u; double* d = (double*)o; for (unsigned c = 0; c < T.n; ++c) for (unsigned s = 0; s < frames; ++s) d[c * frames + s] = 0.25 * std::sin(2 * M_PI * (300 + 100 * c) * ((T.t + s) / kRate)); T.t += frames; return 0; }
 struct Rec { unsigned n = 0; std::vector<std::vector<float>> v; size_t max = 0; };
 static int record(void*, void* i, unsigned frames, double, RtAudioStreamStatus, void* u) { Rec& R = *(Rec*)u; const double* d = (const double*)i; for (unsigned c = 0; c < R.n; ++c) for (unsigned s = 0; s < frames && R.v[c].size() < R.max; ++s) R.v[c].push_back((float)d[c * frames + s]); return 0; }
-static int through(void* o, void* i, unsigned frames, double, RtAudioStreamStatus, void*) { memcpy(o, i, sizeof(double) * 2 * frames); return 0; }
+static int gCalls = 0, gLate[2] = {}, gSame = 0; static double gMax = 0;   // through: calls, gaps between them in blocks, the same input block again
+static int through(void* o, void* i, unsigned frames, double, RtAudioStreamStatus, void*) { memcpy(o, i, sizeof(double) * 2 * frames);
+  static auto at = std::chrono::steady_clock::now(); const auto now = std::chrono::steady_clock::now(); const double gap = std::chrono::duration<double>(now - at).count() * kRate / frames; at = now;
+  static double prev = 0; if (gCalls++ > 50) { gMax = std::max(gMax, gap); gLate[0] += gap > 1.5; gLate[1] += gap > 2.5; gSame += prev == ((double*)i)[7] && prev != 0; } prev = ((double*)i)[7]; return 0; }
 struct Stream {
   RtAudio a{RtAudio::MACOSX_CORE, err};
   Stream(const char* out, unsigned ofirst, unsigned on, const char* in, unsigned ifirst, unsigned iN, RtAudioCallback cb, void* u) {
     RtAudio::DeviceInfo i; RtAudio::StreamParameters op, ip; if (out) { op.deviceId = find(a, out, i); op.firstChannel = ofirst; op.nChannels = on; } if (in) { ip.deviceId = find(a, in, i); ip.firstChannel = ifirst; ip.nChannels = iN; }
-    RtAudio::StreamOptions opt; opt.flags = RTAUDIO_NONINTERLEAVED; unsigned frames = 128;
+    RtAudio::StreamOptions opt; opt.flags = RTAUDIO_NONINTERLEAVED; unsigned frames = getenv("FRAMES") ? atoi(getenv("FRAMES")) : 128;
     if (a.openStream(out ? &op : nullptr, in ? &ip : nullptr, RTAUDIO_FLOAT64, kRate, &frames, cb, u, &opt) != RTAUDIO_NO_ERROR || a.startStream() != RTAUDIO_NO_ERROR) { printf("cannot open: %s\n", a.getErrorText().c_str()); exit(4); }
   }
   ~Stream() { if (a.isStreamRunning()) a.stopStream(); if (a.isStreamOpen()) a.closeStream(); }
@@ -56,10 +60,10 @@ int main(int argc, char** argv) {
     const char* dev = argv[2]; const unsigned first = atoi(argv[3]), n = atoi(argv[4]); const char* loop = argv[5]; const unsigned rf = argc > 6 ? atoi(argv[6]) : 0; Tones T; T.n = n; Rec R; RtAudio::DeviceInfo i; { RtAudio a(RtAudio::MACOSX_CORE, err); find(a, loop, i); } R.n = argc > 7 ? atoi(argv[7]) : std::min(16u, i.inputChannels); R.v.resize(R.n); R.max = kRate * 3 / 2;
     { Stream out(dev, first, n, nullptr, 0, 0, play, &T); sleepMs(500); Stream in(nullptr, 0, 0, loop, rf, R.n, record, &R); sleepMs(2000); }
     printf("   %s, outputs %u-%u, heard on %s from %u:", dev, first + 1, first + n, loop, rf + 1); for (unsigned c = 0; c < R.n; ++c) { int t; double l, r; judge(R.v[c], t, l, r); if (t < 0) printf(" [%u -]", c + 1); else printf(" [%u tone %d %.1f dB, rest %.0f]", c + 1, t, l, r); } printf("  (%zu frames)\n", R.v.empty() ? 0 : R.v[0].size()); return 0; }
-  if (what == "two") {   // <in device> <out device> <seconds>: the first two inputs to the first two outputs; a tone goes in, the jumps of what comes out are counted
+  if (what == "two" || what == "base") {   // base: the tone goes to the out device directly   // <in device> <out device> <seconds>: the first two inputs to the first two outputs; a tone goes in, the jumps of what comes out are counted
     const char* in = argv[2]; const char* out = argv[3]; const int sec = atoi(argv[4]); Tones T; T.n = 2; Rec R; R.n = 2; R.v.resize(2); R.max = (size_t)kRate * sec;
-    { Stream src(in, 0, 2, nullptr, 0, 0, play, &T); sleepMs(300); Stream app(out, 0, 2, in, 0, 2, through, nullptr); sleepMs(500); Stream rec(nullptr, 0, 0, out, 0, 2, record, &R); sleepMs(sec * 1000 + 500); }
+    { Stream src(what == "base" ? out : in, 0, 2, nullptr, 0, 0, play, &T); sleepMs(300); std::unique_ptr<Stream> app; if (what == "two") app.reset(new Stream(out, 0, 2, in, 0, 2, through, nullptr)); sleepMs(500); Stream rec(nullptr, 0, 0, out, 0, 2, record, &R); sleepMs(sec * 1000 + 500); }
     const double k = 2 * std::cos(2 * M_PI * 300 / kRate); size_t jumps = 0, last = 0; double peak = 0; const auto& v = R.v[0]; for (size_t s = 2; s < v.size(); ++s) { peak = std::max(peak, (double)std::fabs(v[s])); if (std::fabs(v[s] - k * v[s - 1] + v[s - 2]) > 1e-3) { if (!last || s - last > 64) ++jumps; last = s; } }
-    printf("   in %s, out %s: %zu jumps in %.1f s, peak %.3f\n", in, out, jumps, v.size() / (double)kRate, peak); return 0; }
+    printf("   %s in %s, out %s, %s frames: %zu jumps in %.1f s, peak %.3f; calls %d, the same block again %d, late > 1.5 blocks %d, > 2.5 blocks %d, worst %.1f blocks\n", what.c_str(), in, out, getenv("FRAMES") ? getenv("FRAMES") : "128", jumps, v.size() / (double)kRate, peak, gCalls, gSame, gLate[0], gLate[1], gMax); return 0; }
   return 1;
 }
