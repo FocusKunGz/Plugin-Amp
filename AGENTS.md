@@ -2071,6 +2071,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - Settings > MIDI > **Hold TAP for the tuner**：Off（默认）/ 1.5 / 2 / 2.5 / 3 s（config.json `tapTuner`，所有实例共用）。CC 30 按住那么久 → TUNER；再按一次 → 回到 PERFORM（同一个槽）或 BROWSER，那一下不算 TAP。用旋钮 / CC 31 打开的调音器，按一下 TAP 也关。
   只从 BROWSER / PERFORM 进。打开这个功能时 CC 30 按住不再是 Beat Scanner（面板的 TAP 键不变）。代码：`KernAmp::HandleTap / TapHeld`。
 - **踏板松开时要发 0**。所有者的踏板现在每次只发 127，这样分不出按住，所以永远不会进（TAP 照常）。只有收到过 CC 30 的 0 才在按住时打开；这个踏板的第一次长按因此到松开时才进。Pedal switches = Latching 时这个功能不起作用。
+- **所有者的踏板用不了它**（只发 127，也不能同时发两个命令），决定保留、默认关（“ปล่อยค้างไว้นั้นแหละ”）；同时踩两个键或连踩两下进调音器不要做，也不要再提。
 - 一次 TAP 会打开音色的 Tempo（所有者的多数音色是关的）；长按时收回（`RackEngine::MidiTap / DropTap`），音色不算修改。
 
 **检查**（Linux）：
