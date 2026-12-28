@@ -2059,7 +2059,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   点的那一刻设备刚好不见了：静音，而不是继续用旧的（`CloseAudio`）。
 - **声卡的通道总是从第 1 个起全部打开**。以前在 Preferences 里选了别的起始通道（`in1 / out1`）的，启动时换算一次（`KernAmpFirstChannels`）：3–4 → Settings > Outputs 里 1–2 = Off、3–4 = Main Out，吉他 / Return / Send 的编号跟着加。
 - **Settings > Outputs 的第一对也可以 Off**（有 4 个以上输出时；存成 `set 300000 4`）。只有两个输出时没有 Off，存着的 Off 当作 Main Out。
-- 泰文字用系统字体（Thonburi / Leelawadee UI，`UiFont`）：Roboto 没有。
+- 泰文字用系统字体（Thonburi / Leelawadee UI，`UiFont`）：Roboto 没有。iPlug2 读不了 `.ttc` 字体文件（表的位置要从文件开头算，它从那一个字体算），所以 Mac 上泰文先是空白：补丁 `iplug2-ttc-fonts.patch`。
 
 **2. 3–4 像 bitcrusher**（RtAudio 的 CoreAudio 部分，补丁 `iplug2-rtaudio-two-devices.patch`）
 - **原因**：聚合设备（Mac 扬声器 2 路 + 声卡）有几条 stream。RtAudio 用设备**第一条** stream 的通道数（2）去写 3–4 所在的那条（例如 4 路），采样的位置全错。1–2 在第一条里，所以正常。输入也一样。（起初回复所有者说可能是时钟，不对。）
@@ -2076,6 +2076,12 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 
 **检查**（Linux）：
 - RtAudio 接假的 CoreAudio：输出 728 种、输入 1456 种 stream 排法，改前错 224 / 448，改后 0；两个设备（时钟差 30 ppm）改前 120 s 几千次跳动，改后 0–3 次；ASan / UBSan / TSan 干净。
-- Settings 页在真实的界面（没有屏幕）里逐个选项点过（App 和插件），看过截图；接假的声卡随机点约 41000 步。整个 App（没有窗口）：第一对 Off 时 3–4 和原来 1–2 逐位相同，换算只做一次。主输出和改前逐字节相同（App / 插件，44.1 / 96 kHz）。17 个补丁按顺序都能打上。
+- Settings 页在真实的界面（没有屏幕）里逐个选项点过（App 和插件），看过截图；接假的声卡随机点约 41000 步。整个 App（没有窗口）：第一对 Off 时 3–4 和原来 1–2 逐位相同，换算只做一次。主输出和改前逐字节相同（App / 插件，44.1 / 96 kHz）。18 个补丁按顺序都能打上。
 - TAP：整个插件 / App（没有窗口，假的 DSP）36 项：各种发法的踏板、每种时间、PERFORM 的槽、换音色、重开。
 - `rack_e2e` 350 通过，失败的只有和以前一样的 7 项。随机测试约 41000 步：只报了一种，Refine 时移动效果会发一帧，用真实 DSP 试过，对 profile 没有影响。
+- **Mac**（GitHub 的 runner，run 52378111519，`b7685a0`，全部代码；之后只去掉了临时的 CI 步骤、改了文档）：构建、引擎单元测试（arm64 和 Rosetta）、`exchange_test`、`midi_test`、`outputs_test`、`hotplug_test`（全部 14 项）和 auval 都通过。
+  - 用 BlackHole 2ch + 16ch 做的真实 CoreAudio 聚合设备：输出 3–4 改前是 bitcrusher 那种声音（其余成分比信号还大），改后干净（−170 dB）；输入 3–4 一样。输入和输出是两个设备：128 帧时 15 s 里 867 / 1419 次跳动 → 49 / 67 次（直接放也有 10 / 27 次：虚拟机常晚 2–4 块），512 帧时 389 / 660 → 4 / 1 次（和直接放一样）。
+    Multi-Output Device（“1–2 同时从两边出来”的那种）只有 2 个输出，每个子设备都放同样的 1–2。
+  - 用真实的鼠标和键盘在设置页的菜单里换设备、Esc 关闭、⌘, 打开；泰文名字的设备能选、能看到名字。
+  - `hotplug_test` 问 macOS 哪个设备在跑：没有固件时 `audio.frames` 永远是 0，第一版因此全部报失败。App 用命令行启动时不是前台程序，发按键之前要先 `activate`。
+- **没验证**：真实的声卡 / 聚合设备 / 踏板；Windows。

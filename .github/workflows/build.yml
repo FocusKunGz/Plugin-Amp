@@ -168,44 +168,6 @@ jobs:
         continue-on-error: true
         run: python3 vst/KernAmp/tests/uitest/hotplug_test.py "$APP_BUNDLE"
 
-      # TEMPORARY (2026-12-28, removed again before the merge): RtAudio before and after its patch on real CoreAudio devices, and pictures
-      # of the Settings page
-      - name: TEMP RtAudio on an aggregate device
-        continue-on-error: true
-        timeout-minutes: 10
-        run: |
-          brew install --cask blackhole-2ch
-          sudo killall coreaudiod
-          sleep 5
-          W="$RUNNER_TEMP/rt"; mkdir -p "$W/old" "$W/new"
-          R=vst/iPlug2/Dependencies/IPlug/RTAudio
-          cp $R/RtAudio.h "$W/old/"; cp $R/RtAudio.h $R/RtAudio.cpp "$W/new/"
-          git -C vst/iPlug2 show HEAD:Dependencies/IPlug/RTAudio/RtAudio.cpp > "$W/old/RtAudio.cpp"
-          swiftc .github/tmp/interface2.swift -o "$W/interface" || swiftc .github/tmp/interface.swift -o "$W/interface"
-          for v in old new; do
-            clang++ -std=c++17 -O1 -w -D__MACOSX_CORE__ -I"$W/$v" .github/tmp/agg.cpp "$W/$v/RtAudio.cpp" -framework CoreAudio -framework CoreFoundation -o "$W/agg_$v" &
-          done
-          wait
-          python3 .github/tmp/agg.py "$W"
-
-      - name: TEMP the Thai system font
-        continue-on-error: true
-        timeout-minutes: 3
-        run: |
-          W="$RUNNER_TEMP/rt"; mkdir -p "$W"; ls -la /System/Library/Fonts /System/Library/Fonts/Supplemental | grep -i thon
-          python3 - "$W/fontinfo.h" <<'PY'
-          import sys
-          s = open('vst/iPlug2/IGraphics/IGraphicsPrivate.h').read()
-          open(sys.argv[1], 'w').write(s[s.index('class IFontInfo\n'):s.index('/** Used to manage raw font data. */')])
-          PY
-          clang++ -std=c++17 -w -I"$W" -Ivst/iPlug2/WDL -Ivst/iPlug2/Dependencies/IGraphics/NanoVG/src .github/tmp/ttc.cpp -o "$W/ttc"
-          "$W/ttc" $(find /System/Library/Fonts -name 'Thonburi*')
-
-      - name: TEMP pictures of the Settings page
-        continue-on-error: true
-        timeout-minutes: 5
-        run: python3 .github/tmp/shots.py "$RUNNER_TEMP/rt" "$APP_BUNDLE"
-
       # Apple's own validator, the one Logic Pro runs on every new Audio Unit. Informational: a failure is a warning, not
       # a red build, because auval on a hosted runner (no audio hardware, no user session) can fail for reasons that
       # have nothing to do with the plug-in. The full log is in the step's output.
