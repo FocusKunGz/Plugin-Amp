@@ -14,7 +14,8 @@ class Agg:
         self.p.stdin.close()
         self.p.wait()
         time.sleep(1)
-devices = [Agg("Agg A", "BlackHole 2ch", "BlackHole 16ch"), Agg("Agg B", "BlackHole 16ch", "BlackHole 2ch"), Agg("ลำโพง ทดสอบ", "BlackHole 2ch")]
+devices = [Agg("Agg A", "BlackHole 2ch", "BlackHole 16ch"), Agg("Agg B", "BlackHole 16ch", "BlackHole 2ch"), Agg("ลำโพง ทดสอบ", "BlackHole 2ch"),
+           Agg("Multi A", "BlackHole 2ch", "BlackHole 16ch"), Agg("Multi B", "BlackHole 16ch", "BlackHole 2ch")]
 for v in ("old", "new"):
     print("=====", v, flush=True)
     x = W + "/agg_" + v
@@ -30,6 +31,10 @@ for v in ("old", "new"):
     if v == "new":
         run(x, "pair", "Agg B", "16", "2", "BlackHole 2ch")                   # the old one writes past the end of the buffer here
         run(x, "pair", "ลำโพง ทดสอบ", "0", "2", "BlackHole 2ch")
+    for multi in ("Multi A", "Multi B"):                                      # a Multi-Output Device: who plays what?
+        for first, n in (("0", "2"), ("2", "2"), ("0", "16")):
+            for loop, k in (("BlackHole 2ch", "2"), ("BlackHole 16ch", "6")):
+                run(x, "pair", multi, first, n, loop, "0", k)
     run(x, "two", "BlackHole 2ch", "BlackHole 16ch", "15")
     run(x, "two", "BlackHole 16ch", "Agg A", "15")
 for d in devices:
