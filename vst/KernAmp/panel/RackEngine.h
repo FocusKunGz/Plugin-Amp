@@ -367,6 +367,10 @@ class RackEngine {
   // A pedal whose switch latches (one message per press, 127 and 0 in turn): CC 80 (morph) and CC 75-78 (effect buttons)
   // switch on / off with the value; CC 50-54, a slot or rig each, count every message as a press
   void SetLatchPedal(bool on) { m_latchPedal = on; }   // UI thread
+  // MIDI TAP where a long press opens the tuner (KernAmp::HandleTap): MidiTap = one whole tap, no beat scanner while it is held;
+  // DropTap: it was the beginning of a long press -- a tap switches the tempo of the rig on, that is taken back
+  void MidiTap();
+  void DropTap();
   void SetSoftTap(bool on) { m_softTap.store(on, std::memory_order_relaxed); }   // TAP measured by tap() instead of the DSP
   bool FollowsHostTempo() const { return m_followHost.load(std::memory_order_relaxed); }
   bool HostTempoActive() const;                     // following, and the host gives a tempo
@@ -421,6 +425,11 @@ class RackEngine {
   // warms synchronously), then -- only if it returned an engine -- DrainWrites + render, then EndBlock.
   // budgetSec: the host block's length (nFrames / sample rate), for the Dropouts count; 0 = not measured.
   KemperCore* BeginBlock(bool offline, double budgetSec = 0);
+  // The clock of what is timed in the music (Morph's Rise / Fall, a held effect button or TAP): in an offline bounce it goes at the pace
+  // of the audio. By the wall clock a Morph took as many times longer as the bounce was faster than real time (2026-12-26).
+  std::chrono::steady_clock::time_point now() const {
+    return std::chrono::steady_clock::now() + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::nanoseconds(m_offlineAhead.load(std::memory_order_relaxed)));
+  }
   bool Morphing() const { return m_morphRamp.on; }   // any thread: a Morph ramp is on its way (Idle moves it)
   void EndBlock();
   void DrainWrites(KemperCore& core);
@@ -614,6 +623,7 @@ class RackEngine {
   std::string m_touchOrig;          // the soft knob being turned: its value text when the turn began (the popup's [..])
   std::atomic<bool> m_softTap{false};
   bool m_tapRelease = false;        // panel TAP: pressed, its release goes out on the next Idle (a press the DSP can see)
+  bool m_tapSwitchedOn = false;     // the last MidiTap switched the rig's tempo on
   bool m_ccTapHeld = false;         // CC 30 value 1 came, its 0 (release) not yet
   bool m_ccPerfHeld = false;        // CC 48/49 value 1 came in performance mode, its 0 stops (no second step)
   int m_midiBank = 1;               // Bank Select LSB (CC 32), 1..5: the 128-slot page the next Program Change addresses
@@ -673,12 +683,7 @@ class RackEngine {
   // DSP like any write. The rig's Morph values are in the model (PanelModel::MorphTargets).
   double m_morphAcc = 0;               // fractional steps of EditMorphTarget
   int m_morphPos = 0;
-  // The clock of what is timed in the music (Morph's Rise / Fall, a held effect button): in an offline bounce it goes at the pace of the
-  // audio. By the wall clock a Morph took as many times longer as the bounce was faster than real time (2026-12-26).
-  std::chrono::steady_clock::time_point now() const {
-    return std::chrono::steady_clock::now() + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::nanoseconds(m_offlineAhead.load(std::memory_order_relaxed)));
-  }
-  std::atomic<int64_t> m_offlineAhead{0};                  // ns
+  std::atomic<int64_t> m_offlineAhead{0};                  // ns, for now()
   std::chrono::steady_clock::time_point m_offlineAt{};     // audio thread: the last offline block
   struct MorphRamp { std::atomic<bool> on{false}; int from = 0, to = 0; double seconds = 0; std::chrono::steady_clock::time_point start; } m_morphRamp;
   void setMorph(int position);

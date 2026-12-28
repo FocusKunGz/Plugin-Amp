@@ -42,6 +42,7 @@ struct Config {
     // "1" = the MIDI pedal's switches latch (127 on one press, 0 on the next): the value is on / off for morph and the
     // effect buttons I-IIII, each message is a press for the slots (RackEngine::SetLatchPedal)
     std::string latchPedal = "0";
+    std::string tapTuner = "0";      // MIDI TAP (CC 30) held for so many seconds opens the tuner; "0" = off (KernAmp::HandleTap)
     std::string owner, deviceName;   // SYSTEM > Edit Owner, all instances (RackEngine::SetNames)
 };
 

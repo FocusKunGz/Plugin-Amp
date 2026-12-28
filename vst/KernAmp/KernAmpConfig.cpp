@@ -181,6 +181,8 @@ bool LoadConfig(Config& cfg)
     }
     v = FindStringField(json, "latchPedal", found);
     if (found && (v == "0" || v == "1")) cfg.latchPedal = v;
+    v = FindStringField(json, "tapTuner", found);
+    if (found) cfg.tapTuner = v;
     v = FindStringField(json, "owner", found);
     if (found) cfg.owner = v;
     v = FindStringField(json, "deviceName", found);
@@ -211,6 +213,7 @@ bool SaveConfig(const Config& cfg)
       << "  \"returnInput\": \"" << JsonEscape(cfg.returnInput) << "\",\n"
       << "  \"sendOutput\": \"" << JsonEscape(cfg.sendOutput) << "\",\n"
       << "  \"latchPedal\": \"" << JsonEscape(cfg.latchPedal) << "\",\n"
+      << "  \"tapTuner\": \"" << JsonEscape(cfg.tapTuner) << "\",\n"
       << "  \"owner\": \"" << JsonEscape(cfg.owner) << "\",\n"
       << "  \"deviceName\": \"" << JsonEscape(cfg.deviceName) << "\"\n"
       << "}\n";

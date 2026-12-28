@@ -256,6 +256,12 @@ private:
   // UI thread: NRPN address / value MSB being assembled (CC 99/98, 6), -1 = none; mode before CC 31 opened the tuner
   int mNrpnMsb = -1, mNrpnLsb = -1, mNrpnValMsb = 0, mModeBeforeTuner = -1;
   bool mTunerByVolume = false;   // the volume pedal opened the tuner
+  // Settings > MIDI, "Hold TAP for the tuner" (config.json tapTuner): CC 30
+  enum { kTapUp, kTapDown, kTapUsed } mTap = kTapUp;   // used: that press opened or closed the tuner
+  std::chrono::steady_clock::time_point mTapAt{};
+  bool mTapReleases = false;     // the pedal sends a 0 when it is released: without one a tap looks like a press that is still held
+  bool HandleTap(int value);     // UI thread, as the next one; false: not used, an ordinary TAP
+  void TapHeld();
   void HandleMidiCC(int cc, int value);   // UI thread
   void HandleMidi();                      // UI thread: what ProcessMidiMsg stored
   void IdleRack(int settleMs);            // UI thread: mRack.Idle, and what follows a new rig

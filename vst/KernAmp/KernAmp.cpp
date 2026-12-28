@@ -551,7 +551,7 @@ void KernAmp::StoreConfig()
   using C = kernamp::Config;
   C file = mConfig;
   kernamp::LoadConfig(file);
-  for (auto f : {&C::segDir, &C::rigStream, &C::model, &C::fwDir, &C::uiScale, &C::pedalLinks, &C::midiChannel, &C::inputChannel, &C::returnInput, &C::sendOutput, &C::latchPedal, &C::owner, &C::deviceName})
+  for (auto f : {&C::segDir, &C::rigStream, &C::model, &C::fwDir, &C::uiScale, &C::pedalLinks, &C::midiChannel, &C::inputChannel, &C::returnInput, &C::sendOutput, &C::latchPedal, &C::tapTuner, &C::owner, &C::deviceName})
     if (mConfig.*f != mSavedConfig.*f) file.*f = mConfig.*f;
   kernamp::SaveConfig(file);
   mSavedConfig = mConfig;
@@ -684,6 +684,10 @@ std::vector<kernamp::SettingRow> KernAmp::SettingRows(int section)
                     [store](int n) { store(&kernamp::Config::midiChannel, std::to_string(n)); }});
     rows.push_back({"Pedal switches", "Momentary: 127 pressed, 0 released.   Latching: 127 and 0 on alternate presses.", {"Momentary", "Latching"},
                     mConfig.latchPedal == "1" ? 1 : 0, [store](int n) { store(&kernamp::Config::latchPedal, n ? "1" : "0"); }});
+    static const std::vector<std::string> kHolds = {"0", "1.5", "2", "2.5", "3"};
+    rows.push_back({"Hold TAP for the tuner", "MIDI CC 30. The next press goes back. The pedal has to send 0 when it is released.",
+                    {"Off", "1.5 s", "2 s", "2.5 s", "3 s"}, (int)(std::find(kHolds.begin(), kHolds.end(), mConfig.tapTuner) - kHolds.begin()) % 5,
+                    [store](int n) { store(&kernamp::Config::tapTuner, kHolds[(size_t)n]); }});
   }
   else
   {
@@ -1257,6 +1261,7 @@ void KernAmp::OnIdle()
     StoreConfig();
   }
   NoteMorphed();
+  TapHeld();
   if (mRack.TakeRedraw()) RedrawPanel();   // e.g. a notice on the LCD timed out
   if (mRack.TakeProfileChanged()) { SeedParamsFromModel(true); RedrawPanel(); }   // a new profile's amp values
   if (!mUiTest.empty()) RunUiTestStep();
@@ -1340,6 +1345,36 @@ void KernAmp::WaitForIdle(int nFrames)
   }
 }
 
+// TAP (CC 30) held opens the tuner, the next press goes back to PERFORM or the browser. On the device a held TAP starts the beat
+// scanner: not while this is on. A latching pedal cannot hold (each of its messages is a press).
+bool KernAmp::HandleTap(int v)
+{
+  if (std::atof(mConfig.tapTuner.c_str()) <= 0 || mConfig.latchPedal == "1") { mTap = kTapUp; return false; }
+  if (v == 0)
+  {
+    if (mTap == kTapUp) return false;   // from a pedal that only sends that: a tap
+    mTapReleases = true;
+    TapHeld();                          // its first long press: known only now
+    mTap = kTapUp;
+    return true;
+  }
+  if (mTap != kTapUp) mTapReleases = false;   // no 0 came
+  mTap = Mode() == 1 ? kTapUsed : kTapDown;
+  mTapAt = mRack.now();
+  if (Mode() == 1) CloseTuner();
+  else mRack.MidiTap();
+  return true;
+}
+
+void KernAmp::TapHeld()
+{
+  if (mTap != kTapDown || !mTapReleases || (Mode() != 2 && Mode() != 3)) return;
+  if (mRack.now() - mTapAt < std::chrono::duration<double>(std::atof(mConfig.tapTuner.c_str()))) return;
+  mTap = kTapUsed;
+  mRack.DropTap();
+  SetMode(1);
+}
+
 void KernAmp::ProcessMidiMsg(const IMidiMsg& msg)
 {
 #if !defined(APP_API)
@@ -1387,7 +1422,7 @@ void KernAmp::HandleMidiCC(int cc, int v)
       break;
 
     default:
-      if (!mRack.HandleMidiCC(cc, v)) return;
+      if (!(cc == 30 && HandleTap(v)) && !mRack.HandleMidiCC(cc, v)) return;
       break;
   }
   FlushPanelWrites();

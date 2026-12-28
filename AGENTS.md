@@ -590,7 +590,7 @@ Finish 全部走通（插件内部 Send→Return 回路）。RM 编辑器里改�
 - **独立 App 在单声道输入上不出声**（2026-11-20，所有者的 MacBook Pro 一直停在 "loading engine..."）：iPlug2 的 App 宿主总是按插件的 2 路输入去开
   输入设备，RtAudio 遇到通道不够的设备（MacBook 内置麦克风、单输入声卡）直接拒绝开流，只打一条 debug 信息；没有音频块，引擎永远不预热。
   `vst/patches/iplug2-app-input-channels.patch`（`bootstrap.sh` 在固定版本检出后自动打，已打过就跳过）：输入通道 = min(插件, 设备)，设备没有的
-  输入给静音。插件自己的状态栏在 3 s 内没有音频块时显示 "waiting for audio"（App：提示检查 Preferences > Audio），不再一直 "loading engine..."。
+  输入给静音。插件自己的状态栏在 3 s 内没有音频块时显示 "waiting for audio"（App：提示检查 Settings > Audio），不再一直 "loading engine..."。
   验证：本机没有单声道输入，用临时版本把输入限制成 1 路：开流成功、引擎就绪、有声音（临时改动已撤回）；真机 MacBook 还没试。
 - macOS：`cmake -S vst/KernAmp -B <b> -G Xcode` 可构建 APP 和 VST3（arm64，2026-11-18）。bootstrap 需要能访问 GitHub。
   iPlug2 的 post-build 会把 VST3 复制到 `~/Library/Audio/Plug-Ins/VST3/`。Windows 上新面板未构建过。
@@ -1005,7 +1005,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 
 ## 2026-12-13 Settings... 菜单：MIDI 通道过滤、吉他输入选择、standalone 的音频 / MIDI 设备入口（所有者要求：让程序能调 MIDI 和 audio 设置）
 
-（**2026-12-27 起 Settings... 是一个分栏的页面，见文末**）
+（**2026-12-27 起 Settings... 是一个分栏的页面；2026-12-28 起 macOS 上声卡和 MIDI 设备也在那一页选，不再有 Preferences 窗口，见文末**）
 
 - **背景**：standalone app 本来就有 iPlug2 的 Preferences 对话框（`resources/main.rc` 的 `IDD_DIALOG_PREF`：驱动、输入 / 输出设备、buffer、采样率、
   输入 / 输出声道、MIDI 输入 / 输出设备和通道；Windows 在 File > Preferences，macOS 在 KernAmp > Preferences…，⌘,）。VST3 / AU 的音频设备由宿主管，插件里没法选。
@@ -1047,7 +1047,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - **记住音频接口**（补丁 `vst/patches/iplug2-app-keep-device.patch`，应用顺序：`app-input-channels` → `app-keep-device` → `app-vector-chunks`，三个都在临时仓库里对固定版本按顺序 `git apply --check` 通过）：
   iPlug2 本来就把设备名写在 `settings.ini`（`~/Library/Application Support/KernAmp/` 或 `%LOCALAPPDATA%\KernAmp\`），但启动时找不到已保存的设备（接口还没插、没就绪）就换成系统默认设备，
   **并且用默认设备名覆盖 `settings.ini`** —— 声音走内置扬声器，选择也丢了。现在：启动前 `settings.ini` 里已经有 `outdev` 时（`mSavedDevices`），找不到的输入 / 输出设备不再换成默认，也不写回；
-  音频保持关闭并弹出说明（~~接上后重启~~ 2026-12-28 起接上就自动开始，见文末；或在 Preferences 里选）。第一次运行（没有 `settings.ini`）仍用默认设备。
+  音频保持关闭并弹出说明（~~接上后重启~~ 2026-12-28 起接上就自动开始，macOS 上也不再弹窗，见文末；或在 Settings > Audio 里选）。第一次运行（没有 `settings.ini`）仍用默认设备。
 - **没有检查的**：没编译、没在 macOS / Windows 上运行；接口拔掉后的弹窗文案、状态栏提示（"waiting for audio ... check Preferences"）没看过。已经被旧版本覆盖成内置扬声器的用户要在 Preferences 里重新选一次并点 OK。
 
 ## 2026-12-13（补充）PERFORM 模式 Program Change 的"就近"改为插件和 standalone 都一样（所有者要求）
@@ -1211,6 +1211,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - **standalone 的音频设备**（补丁 `vst/patches/iplug2-app-select-channels.patch`，应用顺序 input-channels → keep-device → select-channels → vector-chunks，四个在固定版本上依次 `git apply` 通过）：
   (1) Preferences 里选的输入 / 输出声道（`in1` / `out1`）以前只存进 `settings.ini`，`InitAudio` 一直 `firstChannel = 0`，所以多于 2 路的接口只能用 1–2。现在流从选中的声道开始
   （输入 = min(插件输入, 设备输入 − first)；输出为了放下插件的全部输出，起点会前移）。Preferences 的 L 选项选的是一对（R 固定 = L + 1，iPlug2 的 TEMP 写法），所以选 3 = 声道 3 / 4。
+  （**(1) 已被 2026-12-28 取代**：总是从第一个通道开始全部打开，用哪几个在 Settings 里选，见文末。）
   (2) 流成功启动后立即 `UpdateINI()`（原来只在 Preferences 用 OK 关闭时才写）。所有者说“重开不记得接口”：我没能确定原因，这是我找到的唯一一处保存时机的缺口，**没有复现**。
   (3) “拔掉旧接口才弹警告”：那是上次加的 keep-device 补丁的设计（保存的设备不在就不换成默认，保持静音并提示）。没改。
   **没有编译、没有在 macOS / Windows 上运行。**
@@ -1972,7 +1973,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 ## 2026-12-27 独立 App：声卡的每一对输出各选一个（所有者：“อยากให้ setting มีแยก output เหมือน monitor out ไปออกoutput 3-4 … audio interface มากกว่า 2 out”）
 
 - **以前**：App 总是只打开声卡的两个输出，Settings... 只能选这一对放哪个输出。
-- **现在**：App 打开声卡从 Preferences 选的那一对开始的全部输出（最多 16 个；声卡拒绝时退回两个），Settings... 的 "Audio interface outputs"（下一节起是 Settings > Outputs 页）每一对一个子菜单：Off / Main Out / Monitor Out / Direct Out / Send / Headphones（第一对没有 Off，其余默认 Off）。
+- **现在**：App 打开声卡从 Preferences 选的那一对开始（**2026-12-28 起总是从第一个开始**）的全部输出（最多 16 个；声卡拒绝时退回两个），Settings... 的 "Audio interface outputs"（下一节起是 Settings > Outputs 页）每一对一个子菜单：Off / Main Out / Monitor Out / Direct Out / Send / Headphones（~~第一对没有 Off~~ 2026-12-28 起也有；其余默认 Off）。
   只有两个输出（或 3 个）时菜单和以前一样。同一个输出可以放到几对上；各自的音量 / EQ / 源在 OUTPUT 页。存在设备设置里（`kPlugOutput + 对`，`session.txt`）。
 - **插件（VST3 / AU）没有做**：多输出要加总线，会改变已有工程的布局；AU 效果在 Logic 里也没有多输出。`PLUG_CHANNEL_IO` 只在 `APP_API` 下是 "2-16"（2026-12-28 起 "16-16"：输入也全部打开，见文末）。
 - 做法：`KemperCore::setJackCapture`（全部 8 个 TX slot，和 outL / outR 一样受 Live 模式提前）；`HostRateBridge` 现在 11 路（L、R、Send、8 个 slot；没用的给空指针，不做卷积）；`KernAmp::ProcessBlock` 的 `fillJacks`；补丁 `iplug2-app-wide-output.patch`（名字排在 `vector-chunks` 之后）。
@@ -1982,7 +1983,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   - 整个 App（没有窗口）：四对各放一个输出，每一对和“只选那个输出时的第一对”**逐位相同**，44.1 / 48 kHz、Live 开 / 关都一样；第一对不受影响；Monitor 音量拧到 0 只有 3-4 没声音；OFF 全部静音；PROFILER；重开后还在。
   - 补丁里的函数接假的 RtAudio（ASan）：1–32 个输出、四种起始通道、三种缓冲、拒绝多通道的声卡，216 种都对。13 个旧补丁加新的一个按顺序都能打上。菜单在真实的界面（没有屏幕）里点过。
   - 主输出和改前逐字节相同（3 个音色）。`resampler_test` 24 项通过（加了更多输出）。`rack_e2e` 加了 2 条，失败的只有和以前一样的 7 项。随机测试改后插件 + App 约 70000 步没有不一致。
-  - CI 新增 `tests/uitest/outputs_test.py`（只是信息）：虚拟的 16 路声卡（BlackHole），App 打开 16 个；选 3-4 时从第 3 个开始打开 14 个。
+  - CI 新增 `tests/uitest/outputs_test.py`（只是信息）：虚拟的 16 路声卡（BlackHole），App 打开 16 个；~~选 3-4 时从第 3 个开始打开 14 个~~（2026-12-28 起检查的是旧的选择换算过来）。
 - macOS 构建通过（run 52118281485，`99b7d90`，全部代码）：引擎单元测试（arm64 和 Rosetta）、`resampler_test`、`rm_net_test`、`exchange_test`、`midi_test`、`outputs_test`（16 路虚拟声卡，两项）和 auval 也都通过。
 - **没验证**：真实的多输出声卡（有的声卡第 3 个以后的输出要在它自己的混音软件里放开）。
 
@@ -1990,10 +1991,10 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 
 - **以前**：底栏的 Settings... 是一个约 30 项的长菜单，窗口大小是另一个菜单 Size...。
 - **现在**（`panel/SettingsView`，盖在面板上，和 DSP Info 一样）：左边四栏，右边一行一个设置，所有选项并排、点一下就换：
-  Audio（App：打开 Preferences；吉他输入；2026-12-28 起 App 还有 Return input / Send output）、Outputs（每一对输出；只有两个输出或在宿主里 = 一行 "Plug-in output"）、MIDI（App：打开 Preferences；通道；踏板类型）、Display（窗口大小）。× / Esc / 再按 Settings 关闭。
+  Audio（App：打开 Preferences（**2026-12-28 起 macOS 上直接在这里选设备，MIDI 也是，见文末**）；吉他输入；2026-12-28 起 App 还有 Return input / Send output）、Outputs（每一对输出；只有两个输出或在宿主里 = 一行 "Plug-in output"）、MIDI（App：打开 Preferences；通道；踏板类型）、Display（窗口大小）。× / Esc / 再按 Settings 关闭。
   Size... 按钮去掉了（移到 Display），底栏的状态行多了位置。设置本身、存的地方（config.json / 工程）和以前一样。
 - **加一个设置**：只改 `KernAmp::SettingRows`（一行 = 名字、说明、选项、现在是哪个、选了做什么）；`SettingsView` 不知道内容。最多放得下 8 行（没有说明的）。选择在松开鼠标时才算：Preferences 是模态框，按下时打开会丢掉松开事件。
-  声卡和 MIDI 设备仍在 iPlug2 自己的 Preferences 对话框里选，没有搬进来。界面测试命令 `settings`（开 / 关）。
+  ~~声卡和 MIDI 设备仍在 iPlug2 自己的 Preferences 对话框里选，没有搬进来。~~（2026-12-28 起只有 Windows 这样。）界面测试命令 `settings`（开 / 关）。
 - **检查**（Linux，真实的界面、没有屏幕，真实 14.2.2 固件，App 和插件各一遍）：每个选项点一遍（config.json、引擎、显示都跟着）；2 / 3 / 5 / 8 / 16 个输出；没有重叠和出界；三种窗口大小；和 Rig Manager / DSP Info 互相关闭；看过截图。
 - macOS 构建通过（run 52122393674，`34f8f43`，全部代码）：引擎单元测试、`exchange_test`、`midi_test`、`outputs_test` 和 auval 也都通过（它们不点这一页）。
 - **没验证**：在 Mac 上点过（尤其是从这一页打开 Preferences）；DAW 里从 Display 改窗口大小。
@@ -2011,13 +2012,13 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 
 **1. 独立 App 的声卡**（新补丁 `iplug2-audio-hotplug.patch`；`KernAmp::OnIdle` 每次调用 `KernAmpReconnectAudio`）
 - **原因**：iPlug2 只在启动时找一次声卡，所以后插上的不在 Preferences 里；选着的那个拔掉时 RtAudio 关掉流，之后没有谁再打开它。
-- **现在**：Preferences 每次打开时重新找，开着时列表也会更新；选着的声卡（回）来了就自动打开（约 1 s 看一次，每次设备变化最多试 3 次）。选着但没接上的留在列表里、保持选中。**从不自动换成别的声卡**（2026-12-13 的决定）。
-  状态栏写 "no audio -- <名字> is not connected ..."。正在放声音、Preferences 也没开时什么都不查；ASIO 不查（找设备会加载所有驱动）；有菜单打开时不查。
+- **现在**：Settings 页打开着时（下一节；Windows 上是 Preferences）列表会更新；选着的声卡（回）来了就自动打开（约 1 s 看一次，每次设备变化最多试 3 次）。选着但没接上的留在列表里、保持选中。**从不自动换成别的声卡**（2026-12-13 的决定）。
+  状态栏写 "no audio -- <名字> is not connected ..."。正在放声音、那一页也没开时什么都不查；ASIO 不查（找设备会加载所有驱动）；有菜单打开时不查。
   重新插上的设备在 RtAudio 里是新的 ID。顺带：拔掉的瞬间关流时不再卡死（原来无限等 `mAudioDone`）；没接上的设备有 0 个通道时，`inputChannels - 1` 不再下溢。
-  启动时没接上：仍先弹出说明框，按 OK 之后才有窗口；接上就开始放。
+  启动时没接上：接上就开始放（macOS 上不再先弹说明框，见下一节）。
 
 **2. 吉他 / Return / Send 用声卡的哪个通道**（Settings > Audio，只有独立 App）
-- App 现在也打开声卡的全部输入（`PLUG_CHANNEL_IO "16-16"`；声卡拒绝时依次退回 2 个输入、2 个输出、两者都 2 个）。config.json：`inputChannel` / `returnInput` / `sendOutput`（"1"–"16"，从打开的第一个通道数起，默认 1 / 2 / 2；页面上显示声卡自己的编号）。
+- App 现在也打开声卡的全部输入（`PLUG_CHANNEL_IO "16-16"`；声卡拒绝时依次退回 2 个输入、2 个输出、两者都 2 个）。config.json：`inputChannel` / `returnInput` / `sendOutput`（"1"–"16"，默认 1 / 2 / 2；从打开的第一个通道数起，2026-12-28 起就是声卡自己的编号，见下一节）。
   `KernAmp::UsedJacks()` 是唯一决定用哪个的地方：声卡没有那么多通道时退回默认，不改文件；吉他和 Return 选成同一个时互换。INPUT 的 Source = Alternative Input 时两者对调。
 - PROFILER 模式里选中的输出只放 Send（DSP 自己的电平），其他输出照常；所以把 Send 选到 3 以后，输出 1–2 仍是立体声监听。PROFILER 页上的说明文字用声卡的编号（`RackEngine::SetJackNames`）。
 - 插件（VST3 / AU）不变：吉他之外的输入 = Return，右输出 = Send。没有整数比的采样率（旧的线性插值）只有第一对和 Send 有声音。
@@ -2044,7 +2045,36 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   另外的小 harness（10 种假箱头：带 / 不带箱体、干净 / 失真、不同电平、直通）：存的 = 听到的；Refine、UNDO、演出槽、锁、浏览模式里 STORE、改名、收藏都试过。
 - `rack_e2e` 加了 1 条，350 通过，失败的只有和以前一样的 7 项。主输出和改前逐字节相同（4 个音色，App 44.1 / 48 kHz、插件 44.1 / 96 kHz，第二个输入有噪声）。
 - 随机测试：加了一个假 DSP 会做 profile 的版本（开始、中止、失败、Refine、离开、存、存工程、停用再激活、换音色、踏板混在一起）。上面 Morph、`late`、`made`、`m_dspWrites` 这几条就是它找到的；改后插件 + App 约 48000 步没有不一致。
-- 声卡：补丁里的函数接假的 RtAudio 编译运行（拔、插、换 ID、没接上时启动、Preferences 开着、打不开、第一次启动、同名设备），55 项 + 约 64000 步随机操作都对；15 个补丁在固定版本的干净副本上按顺序都能打上。
+- 声卡：补丁里的函数接假的 RtAudio 编译运行（拔、插、换 ID、没接上时启动、Preferences 开着、打不开、第一次启动、同名设备），55 项 + 约 64000 步随机操作都对；当时的 15 个补丁在固定版本的干净副本上按顺序都能打上。
   三个通道在整个 App（没有窗口）里逐个采样核对：2–16 个输入 / 输出、44.1 / 48 kHz；设置页在真实的界面（没有屏幕）里点过。
 - CI 新增 `tests/uitest/hotplug_test.py`（只是信息）：Mac 上用 BlackHole 做一个假声卡，拔、插、没接上时启动再插上。
 - **没验证**：真实的声卡、真实的箱头和麦克风、DAW；Windows（同一个补丁，没编译）。
+
+## 2026-12-28 声卡和 MIDI 设备都在 Settings 页里选 / 聚合设备的 3–4 输出像 bitcrusher（所有者：“audio device มันไม่ยอมให้ไป output อื่นที่ preferences”、“ทำให้ทุกอย่างอยู่ใน setting audio ได้ไหม … midi ก็ให้มันเลือกได้ใน setting midi เลย”、“พอ3-4ให้มันเป็นแค่ monitor มัน bitcrusher เลย ทั้งที่ 1-2 ปกติ”）
+
+**1. 设备都在 Settings 页**（macOS 的独立 App；Windows 仍用 iPlug2 的 Preferences 窗口）
+- Settings > Audio：Input device、Output device、Sample rate（只列两个设备都有的）、Buffer size，下面是 Guitar / Return / Send。Settings > MIDI：MIDI input、MIDI output。点了立即生效并写进 `settings.ini`。
+  菜单 Preferences…（⌘,）打开这一页（`KernAmp::OnHostRequestingPreferences`）；macOS 上不再有那个窗口，设备没接上也不再弹说明框（状态栏和这一页会写）。
+- 做法：`AppPrefs.{h,cpp}`（`KernAmpDevices / KernAmpChooseDevice` 读写 App 宿主的状态）、`SettingRow::menu`（下拉菜单）、补丁 `iplug2-audio-settings-page.patch`。这一页开着时约每秒重新找一次设备；选着但没接上的写 "<名字>  (not connected)"。
+  点的那一刻设备刚好不见了：静音，而不是继续用旧的（`CloseAudio`）。
+- **声卡的通道总是从第 1 个起全部打开**。以前在 Preferences 里选了别的起始通道（`in1 / out1`）的，启动时换算一次（`KernAmpFirstChannels`）：3–4 → Settings > Outputs 里 1–2 = Off、3–4 = Main Out，吉他 / Return / Send 的编号跟着加。
+- **Settings > Outputs 的第一对也可以 Off**（有 4 个以上输出时；存成 `set 300000 4`）。只有两个输出时没有 Off，存着的 Off 当作 Main Out。
+- 泰文字用系统字体（Thonburi / Leelawadee UI，`UiFont`）：Roboto 没有。
+
+**2. 3–4 像 bitcrusher**（RtAudio 的 CoreAudio 部分，补丁 `iplug2-rtaudio-two-devices.patch`）
+- **原因**：聚合设备（Mac 扬声器 2 路 + 声卡）有几条 stream。RtAudio 用设备**第一条** stream 的通道数（2）去写 3–4 所在的那条（例如 4 路），采样的位置全错。1–2 在第一条里，所以正常。输入也一样。（起初回复所有者说可能是时钟，不对。）
+- **还修了**：输入和输出是两个设备时，两个线程共用一个输入块和一个转换缓冲，正在读的块被下一块盖掉；现在排队（最多 3 块），两个时钟的差积累到一块时才重复 / 漏一块。所以输出设备和输入设备不同时，那一行有说明。
+  设备名按 UTF-8 读（以前是系统编码，泰文等名字存了以后对不上，选了也用不了：“不让换到别的输出”的一个原因，推断）；聚合设备改了组成会重新读通道数；两个设备都没有存着的采样率时，用共同的、不超过 48 kHz 的最高一个。
+- 给以后的代理：在 Linux 上可以用假的 CoreAudio（几十行）编译运行真实的 `RtAudio.cpp`，两个 bug 都是这样重现的。
+
+**3. MIDI TAP 按住 = 调音器**（同日，所有者：“เหยียบ midi cc tap tempo ค้างละเข้า tuner ละพอเหยียบอีกรอบเข้า perform ไม่ก็ browse … 1.5-3 วิ … ปรับใน setting ได้ … เปิดปิดฟังชันนี้ได้”）
+- Settings > MIDI > **Hold TAP for the tuner**：Off（默认）/ 1.5 / 2 / 2.5 / 3 s（config.json `tapTuner`，所有实例共用）。CC 30 按住那么久 → TUNER；再按一次 → 回到 PERFORM（同一个槽）或 BROWSER，那一下不算 TAP。用旋钮 / CC 31 打开的调音器，按一下 TAP 也关。
+  只从 BROWSER / PERFORM 进。打开这个功能时 CC 30 按住不再是 Beat Scanner（面板的 TAP 键不变）。代码：`KernAmp::HandleTap / TapHeld`。
+- **踏板松开时要发 0**。所有者的踏板现在每次只发 127，这样分不出按住，所以永远不会进（TAP 照常）。只有收到过 CC 30 的 0 才在按住时打开；这个踏板的第一次长按因此到松开时才进。Pedal switches = Latching 时这个功能不起作用。
+- 一次 TAP 会打开音色的 Tempo（所有者的多数音色是关的）；长按时收回（`RackEngine::MidiTap / DropTap`），音色不算修改。
+
+**检查**（Linux）：
+- RtAudio 接假的 CoreAudio：输出 728 种、输入 1456 种 stream 排法，改前错 224 / 448，改后 0；两个设备（时钟差 30 ppm）改前 120 s 几千次跳动，改后 0–3 次；ASan / UBSan / TSan 干净。
+- Settings 页在真实的界面（没有屏幕）里逐个选项点过（App 和插件），看过截图；接假的声卡随机点约 41000 步。整个 App（没有窗口）：第一对 Off 时 3–4 和原来 1–2 逐位相同，换算只做一次。主输出和改前逐字节相同（App / 插件，44.1 / 96 kHz）。17 个补丁按顺序都能打上。
+- TAP：整个插件 / App（没有窗口，假的 DSP）36 项：各种发法的踏板、每种时间、PERFORM 的槽、换音色、重开。
+- `rack_e2e` 350 通过，失败的只有和以前一样的 7 项。随机测试约 41000 步：只报了一种，Refine 时移动效果会发一帧，用真实 DSP 试过，对 profile 没有影响。

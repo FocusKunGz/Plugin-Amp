@@ -440,6 +440,7 @@ void RackEngine::rigChanged() {
   for (const auto& kv : m_dspWrites)
     if (kv.first >= 16000) m_panel.Receive(kv.first, kv.second, false);
   if (m_fxPage >= 0) updateFxPage();   // the new rig's effect-button assignments
+  m_tapSwitchedOn = false;
   for (auto& w : m_fxBtnWas) w.clear();   // a button held across the change has nothing to put back in the new rig
   // morph: the rig's own sound (its stream carries the parameters, not morphed)
   m_panel.SetMorphShown({});
@@ -4067,6 +4068,21 @@ void RackEngine::tapOnce() {
   if (m_tapRelease) dspTap(false);   // the previous tap's release first
   dspTap(true);
   m_tapRelease = true;   // released by Idle: press and release in one block can be missed by the DSP
+}
+
+void RackEngine::MidiTap() {
+  const int n = nrpn("Patch/TempoEnable");
+  const bool was = m_panel.Value(n, 1) != 0;
+  tapOnce();
+  m_tapSwitchedOn = !was && m_panel.Value(n, 1) != 0;
+}
+
+void RackEngine::DropTap() {
+  if (!std::exchange(m_tapSwitchedOn, false)) return;
+  const int n = nrpn("Patch/TempoEnable");
+  if (m_panel.LoadedValue(n) != 0) { m_panel.SetValue(n, 0); return; }   // the user's own edit
+  m_panel.SetGlobal(n, 0);
+  m_panel.ForgetEdit(n);
 }
 
 void RackEngine::dspTap(bool press) {
