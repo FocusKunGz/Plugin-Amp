@@ -20,6 +20,10 @@ constexpr float kPad = 12, kHeadH = 44, kSideW = 220, kBtnH = 26;
 double nowSec() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 }  // namespace
 
+const char* UiFont(const std::string& text) {
+  return text.find("\xE0\xB8") != std::string::npos || text.find("\xE0\xB9") != std::string::npos ? "Thai" : "Roboto-Regular";
+}
+
 SettingsView::SettingsView(const IRECT& bounds, std::vector<std::string> sections, std::function<std::vector<SettingRow>(int)> rows,
                            std::function<void()> onClose)
     : IControl(bounds), m_sections(std::move(sections)), m_build(std::move(rows)), m_onClose(std::move(onClose)) {
@@ -36,7 +40,7 @@ void SettingsView::Draw(IGraphics& g) {
   m_rows = m_build(m_section);
   m_hits.clear();
   auto text = [&](float size, const IColor& c, const std::string& s, const IRECT& r, EAlign a = EAlign::Near) {
-    g.DrawText(IText(size, c, "Roboto-Regular", a, EVAlign::Middle), s.c_str(), r);
+    g.DrawText(IText(size, c, UiFont(s), a, EVAlign::Middle), s.c_str(), r);
   };
 
   g.FillRect(kBack, mRECT);
@@ -61,9 +65,9 @@ void SettingsView::Draw(IGraphics& g) {
   }
 
   const float L = mRECT.L + kSideW + 28, R = mRECT.R - 28;
-  y = mRECT.T + kHeadH + 6;
-  text(16.f, kText, m_sections[(size_t)m_section], IRECT(L, y, R, y + 30));
-  y += 32;
+  y = mRECT.T + kHeadH + 2;
+  text(16.f, kText, m_sections[(size_t)m_section], IRECT(L, y, R, y + 28));
+  y += 28;
   for (int i = 0; i < (int)m_rows.size(); ++i) {
     const SettingRow& row = m_rows[(size_t)i];
     const float h = row.hint.empty() ? 37.f : 56.f, mid = y + h / 2;
@@ -75,9 +79,18 @@ void SettingsView::Draw(IGraphics& g) {
     float all = 0;
     for (const auto& c : row.choices) {
       IRECT m;
-      g.MeasureText(IText(13.f, kText, "Roboto-Regular", EAlign::Center, EVAlign::Middle), c.c_str(), m);
+      g.MeasureText(IText(13.f, kText, UiFont(c), EAlign::Center, EVAlign::Middle), c.c_str(), m);
       w.push_back(std::max(38.f, m.W() + 24.f));
       all += w.back();
+    }
+    if (row.menu) {
+      const IRECT c(R - w[(size_t)row.now] - 18, mid - kBtnH / 2, R, mid + kBtnH / 2);
+      g.FillRoundRect(kOn, c, 6.f);
+      text(13.f, kText, row.choices[(size_t)row.now], c.GetReducedFromLeft(12.f));
+      for (float s : {-4.f, 4.f}) g.DrawLine(kText, R - 14 + s, mid - 2, R - 14, mid + 2, nullptr, 1.5f);
+      m_hits.push_back({c, i, 0});
+      y += h;
+      continue;
     }
     float x = R - all;
     g.FillRoundRect(row.now < 0 ? kOn : kTrack, IRECT(x, mid - kBtnH / 2, R, mid + kBtnH / 2), 6.f);
@@ -98,6 +111,18 @@ void SettingsView::OnMouseUp(float x, float y, const IMouseMod& mod) {
     const int choice = h.choice;
     if (h.row == -2) { close(); return; }
     if (h.row == -1) m_section = choice;
+    else if (m_rows[(size_t)h.row].menu) {
+      const SettingRow& row = m_rows[(size_t)h.row];
+      m_menu.Clear();
+      for (int k = 0; k < (int)row.choices.size(); ++k)
+        m_menu.AddItem(new IPopupMenu::Item(row.choices[(size_t)k].c_str(), k == row.now ? IPopupMenu::Item::kChecked : IPopupMenu::Item::kNoFlags, k));
+      m_menu.SetFunction([this, pick = row.pick](IPopupMenu* menu) {
+        if (const IPopupMenu::Item* it = menu->GetChosenItem()) pick(it->GetTag());
+        SetDirty(false);
+      });
+      GetUI()->CreatePopupMenu(*this, m_menu, h.r);
+      return;
+    }
     else {
       const auto pick = m_rows[(size_t)h.row].pick;   // a copy: a new window size can draw, which makes the rows again
       pick(choice);

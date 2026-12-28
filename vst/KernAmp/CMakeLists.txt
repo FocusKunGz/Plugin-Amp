@@ -100,7 +100,8 @@ iplug_add_plugin(${PROJECT_NAME}
     KernAmp.cpp
     HostRate.cpp
     HostRate.h
-    AppPrefs.cpp   # standalone only (empty elsewhere): the "Audio / MIDI devices..." entry
+    AppPrefs.cpp   # standalone only (empty elsewhere): the devices of Settings > Audio and > MIDI
+    AppPrefs.h
     panel/RackEngine.cpp
     panel/RackEngine.h
     panel/RackPanel.cpp

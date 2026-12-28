@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The audio interface of the standalone app (macOS): unplugged, plugged in again, and plugged in only after the start.
+"""The audio interface of the standalone app (macOS): unplugged, plugged in again, plugged in only after the start, and another one
+chosen on the Settings page.
 
   hotplug_test.py <KernAmp.app>
 
@@ -9,8 +10,8 @@ No firmware or hardware needed: the interface is an aggregate device that a smal
 import os, re, shutil, subprocess, sys, tempfile, time
 
 INTERFACE = """
-import AppKit
 import CoreAudio
+import Foundation
 func address(_ what: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
   return AudioObjectPropertyAddress(mSelector: what, mScope: kAudioObjectPropertyScopeGlobal, mElement: 0)
 }
@@ -32,15 +33,8 @@ while let line = readLine() {
     let what: [String: Any] = [kAudioAggregateDeviceUIDKey: "kernamp-test-interface", kAudioAggregateDeviceNameKey: "Test Interface",
                                kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: text(of, kAudioDevicePropertyDeviceUID)]]]
     print(line, AudioHardwareCreateAggregateDevice(what as CFDictionary, &device))
-  } else if line == "unplug" {
+  } else {
     print(line, AudioHardwareDestroyAggregateDevice(device))
-  } else {   // a process: the OK of its message
-    NSRunningApplication(processIdentifier: pid_t(line)!)?.activate(options: .activateIgnoringOtherApps)
-    usleep(300000)
-    for down in [true, false] {
-      CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: down)!.post(tap: .cghidEventTap)
-      usleep(50000)
-    }
   }
   print("   devices:", devices().map { text($0, kAudioObjectPropertyName) })
   fflush(stdout)
@@ -77,6 +71,10 @@ def state(key):
     return found and found[1]
 
 
+def chosen(row):   # on the Settings page
+    return state(f"set 0 {row} =")
+
+
 def plays():   # None: the app says nothing (yet)
     frames = state("audio.frames")
     return frames and frames != "0"
@@ -110,19 +108,26 @@ try:
     os.remove(tmp + "/state.txt")
     tell("unplug")
     time.sleep(2)
-    app = start()   # says that the interface is missing: OK
-    for n in range(20):
-        time.sleep(1)
-        if state("mode") or app.poll() is not None:
-            break
-        tell(app.pid)
-    check(lambda: plays() is False, 5, "started without the interface: no audio")
+    app = start()
+    check(lambda: plays() is False, 40, "started without the interface: no audio")
+    check(lambda: chosen("Output device") == "Test Interface  (not connected)", 5, "the Settings page says why")
     tell("plug")
     check(plays, 15, "plugged in after the start: it plays")
+    app.kill()
+    app.wait()
+    os.remove(tmp + "/state.txt")
+    with open(tmp + "/script.txt", "w") as f:
+        f.write("dump state\nwait 200\n" * 20 + "settings\nset 0 Output device = BlackHole 16ch\nset 0 Input device = BlackHole 16ch\n"
+                "set 0 Sample rate = 44.1 kHz\nset 0 Buffer size = 256\n" + "dump state\nwait 200\n" * 300)
+    app = start()
+    check(lambda: plays() and chosen("Output device") == "Test Interface", 40, "started again on the interface")
+    choice = [("Input device", "BlackHole 16ch"), ("Output device", "BlackHole 16ch"), ("Sample rate", "44.1 kHz"), ("Buffer size", "256")]
+    check(lambda: all(chosen(row) == value for row, value in choice), 30, "another device, rate and buffer chosen on the Settings page")
+    check(plays, 10, "it plays there")
     ini = open(config + "/settings.ini").read()
-    if "outdev=Test Interface\n" not in ini:
+    if not all(line in ini for line in ("indev=BlackHole 16ch\n", "outdev=BlackHole 16ch\n", "sr=44100\n", "buffer=256\n")):
         failed += 1
-        print("FAIL settings.ini has another device\n" + ini)
+        print("FAIL settings.ini has something else\n" + ini)
 finally:
     if app:
         app.kill()

@@ -1,0 +1,130 @@
+diff --git a/Dependencies/IPlug/RTAudio/RtAudio.cpp b/Dependencies/IPlug/RTAudio/RtAudio.cpp
+index b4ceaa5fa..04ce7ea2e 100644
+--- a/Dependencies/IPlug/RTAudio/RtAudio.cpp
++++ b/Dependencies/IPlug/RTAudio/RtAudio.cpp
+@@ -48,6 +48,7 @@
+ #include <climits>
+ #include <cmath>
+ #include <algorithm>
++#include <atomic>
+ 
+ #if defined(_WIN32)
+ #include <windows.h>
+@@ -978,6 +979,12 @@ struct CoreHandle {
+   bool internalDrain;     // Indicates if stop is initiated from callback or not.
+   bool xrunListenerAdded[2];
+   bool disconnectListenerAdded[2];
++  // KernAmp patch: input and output on two devices: each calls in a thread of its own, whenever it likes. The input blocks wait here
++  // for the output's call; it used to read the one block there was while the next was written over it.
++  static const unsigned int nBlocks = 4;
++  std::vector<char> blocks;                  // nBlocks times the user's input buffer; empty: one device
++  std::vector<char> inputBuffer;             // the input's own "device" buffer
++  std::atomic<unsigned int> written{0}, read{0};
+ 
+   CoreHandle()
+     :deviceBuffer(0), drainCounter(0), internalDrain(false) { nStreams[0] = 1; nStreams[1] = 1; id[0] = 0; id[1] = 0; procId[0] = 0; procId[1] = 0; xrun[0] = false; xrun[1] = false; xrunListenerAdded[0] = false; xrunListenerAdded[1] = false; disconnectListenerAdded[0] = false; disconnectListenerAdded[1] = false; }
+@@ -1135,7 +1142,14 @@ void RtApiCore :: probeDevices( void )
+ 
+   // Fill or update the deviceList_ and also save a corresponding list of Ids.
+   for ( unsigned int n=0; n<nDevices; n++ ) {
+-    if ( std::find( deviceIds_.begin(), deviceIds_.end(), ids[n] ) != deviceIds_.end() ) {
++    const auto known = std::find( deviceIds_.begin(), deviceIds_.end(), ids[n] );
++    if ( known != deviceIds_.end() ) {
++      // KernAmp patch: an aggregate device can have other channels than the last time
++      RtAudio::DeviceInfo &was = deviceList_[known - deviceIds_.begin()], info;
++      if ( probeDeviceInfo( ids[n], info ) ) {
++        info.ID = was.ID;
++        was = info;
++      }
+       continue; // We already have this device.
+     }
+     else { // There is a new device to probe.
+@@ -1219,7 +1233,7 @@ bool RtApiCore :: probeDeviceInfo( AudioDeviceID id, RtAudio::DeviceInfo& info )
+ #if defined( UNICODE ) || defined( _UNICODE )
+   CFStringGetCString(cfname, mname, length * 3 + 1, kCFStringEncodingUTF8);
+ #else
+-  CFStringGetCString(cfname, mname, length * 3 + 1, CFStringGetSystemEncoding());
++  CFStringGetCString(cfname, mname, length * 3 + 1, kCFStringEncodingUTF8);   // KernAmp patch: "X's AirPods" and Thai names
+ #endif
+   info.name.append( (const char *)mname, strlen(mname) );
+   info.name.append( ": " );
+@@ -1240,7 +1254,7 @@ bool RtApiCore :: probeDeviceInfo( AudioDeviceID id, RtAudio::DeviceInfo& info )
+ #if defined( UNICODE ) || defined( _UNICODE )
+   CFStringGetCString(cfname, name, length * 3 + 1, kCFStringEncodingUTF8);
+ #else
+-  CFStringGetCString(cfname, name, length * 3 + 1, CFStringGetSystemEncoding());
++  CFStringGetCString(cfname, name, length * 3 + 1, kCFStringEncodingUTF8);
+ #endif
+   info.name.append( (const char *)name, strlen(name) );
+   CFRelease( cfname );
+@@ -1790,7 +1804,9 @@ bool RtApiCore :: probeDeviceOpen( unsigned int deviceId, StreamMode mode, unsig
+   stream_.deviceFormat[mode] = RTAUDIO_FLOAT32;
+ 
+   if ( streamCount == 1 )
+-    stream_.nDeviceChannels[mode] = description.mChannelsPerFrame;
++    // KernAmp patch: the channels of this stream; description is that of the device's first one. "Outputs 3-4" of an aggregate
++    // device (the Mac's speakers and an interface with four outputs) got their samples two apart instead of four.
++    stream_.nDeviceChannels[mode] = streamChannels;
+   else // multiple streams
+     stream_.nDeviceChannels[mode] = channels;
+   stream_.nUserChannels[mode] = channels;
+@@ -1846,6 +1862,11 @@ bool RtApiCore :: probeDeviceOpen( unsigned int deviceId, StreamMode mode, unsig
+     goto error;
+   }
+ 
++  if ( mode == INPUT && stream_.mode == OUTPUT && handle->id[0] != id ) {   // KernAmp patch
++    handle->blocks.assign( CoreHandle::nBlocks * bufferBytes, 0 );
++    handle->inputBuffer.resize( stream_.nDeviceChannels[1] * *bufferSize * formatBytes( stream_.deviceFormat[1] ) );
++  }
++
+   // If possible, we will make use of the CoreAudio stream buffers as
+   // "device buffers".  However, we can't do this if using multiple
+   // streams.
+@@ -2225,8 +2246,17 @@ bool RtApiCore :: callbackEvent( AudioDeviceID deviceId,
+       handle->xrun[1] = false;
+     }
+ 
+-    int cbReturnValue = callback( stream_.userBuffer[0], stream_.userBuffer[1],
++    // KernAmp patch: the next block of the other device; the last one again if there is none, one is left out if there are too many
++    char *input = stream_.userBuffer[1];
++    const unsigned int ready = handle->written - handle->read;
++    if ( !handle->blocks.empty() ) {
++      if ( ready > 2 ) handle->read += ready - 2;
++      input = &handle->blocks[( handle->read - ( ready ? 0 : 1 ) ) % CoreHandle::nBlocks * ( handle->blocks.size() / CoreHandle::nBlocks )];
++    }
++
++    int cbReturnValue = callback( stream_.userBuffer[0], input,
+                                   stream_.bufferSize, streamTime, status, info->userData );
++    if ( ready ) handle->read++;
+     if ( cbReturnValue == 2 ) {
+       abortStream();
+       return SUCCESS;
+@@ -2360,7 +2390,8 @@ bool RtApiCore :: callbackEvent( AudioDeviceID deviceId,
+     }
+     else { // read from multiple streams
+       Float32 *outBuffer = (Float32 *) stream_.userBuffer[1];
+-      if ( stream_.doConvertBuffer[1] ) outBuffer = (Float32 *) stream_.deviceBuffer;
++      char *deviceBuffer = handle->inputBuffer.empty() ? stream_.deviceBuffer : handle->inputBuffer.data();   // KernAmp patch
++      if ( stream_.doConvertBuffer[1] ) outBuffer = (Float32 *) deviceBuffer;
+ 
+       if ( stream_.deviceInterleaved[1] == false ) { // mono mode
+         UInt32 bufferBytes = inBufferList->mBuffers[handle->iStream[1]].mDataByteSize;
+@@ -2426,10 +2457,17 @@ bool RtApiCore :: callbackEvent( AudioDeviceID deviceId,
+       
+       if ( stream_.doConvertBuffer[1] ) { // convert from our internal "device" buffer
+         convertBuffer( stream_.userBuffer[1],
+-                       stream_.deviceBuffer,
++                       deviceBuffer,
+                        stream_.convertInfo[1] );
+       }
+     }
++
++    // KernAmp patch: for the output device's call (it has not come for a while if there is no room; the block before is never written over)
++    if ( !handle->blocks.empty() && handle->written - handle->read < CoreHandle::nBlocks - 1 ) {
++      const size_t size = handle->blocks.size() / CoreHandle::nBlocks;
++      memcpy( &handle->blocks[handle->written % CoreHandle::nBlocks * size], stream_.userBuffer[1], size );
++      handle->written++;
++    }
+   }
+ 
+  unlock:

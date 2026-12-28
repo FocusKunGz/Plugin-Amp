@@ -51,7 +51,8 @@ echo "== iPlug2 patches (vst/patches/iplug2-*.patch) =="
 #   iplug2-app-twin-devices.patch (2026-12-25): a saved audio device is looked up by name; of two devices with one name (a headset: one
 #   with the inputs, one with the outputs) the first one was taken for both, and the app had no sound from the second start on.
 #   iplug2-app-unsupported-rate.patch (2026-12-27): the standalone app starts at 44.1 kHz; a device that only has 48 kHz could not be opened
-#   and there was no sound (and no message) until another rate was chosen in Preferences. Now such a device is opened at its own rate.
+#   and there was no sound (and no message) until another rate was chosen in Preferences. Now such a device is opened at its own rate, one
+#   that the input device has too.
 #   iplug2-app-device-name.patch (2026-12-17): the real reason the standalone app never remembered the audio interface on macOS: CoreAudio
 #   names are "Manufacturer: Device" and GetAudioDeviceName returned " Device" (leading blank); settings.ini is written with the blank but SWELL's
 #   GetPrivateProfileString trims it on read, so the saved name never matched a device again. The name is now returned without the blank.
@@ -65,6 +66,14 @@ echo "== iPlug2 patches (vst/patches/iplug2-*.patch) =="
 #   not in Preferences, and the chosen one, unplugged and plugged in again, stayed silent until a restart. Now Preferences lists what is
 #   connected, and the chosen devices are opened as soon as they are (back) there. Another device is never taken by itself. Also: a device
 #   that goes away while its stream is closed no longer hangs the app.
+#   iplug2-audio-settings-page.patch (2026-12-28, after the one above): on the Mac the devices are on the plug-in's own Settings page
+#   (KernAmp/AppPrefs.cpp reads and changes them in the app's host); Preferences... (Cmd+,) opens that page, and a missing device is
+#   named in the window instead of in a message box.
+#   iplug2-rtaudio-two-devices.patch (2026-12-28), RtAudio on the Mac: a channel pair in the second or a later stream of a device (outputs
+#   3-4 of an aggregate device made of the Mac's speakers and an interface) was written with the channel count of the first stream: the
+#   sound was torn, like a bitcrusher. With the input and the output on two devices, each calls in a thread of its own and the one input
+#   block was overwritten while it was read; now a few of them wait in line. Device names are UTF-8 (the Mac's in Thai; "X's AirPods"),
+#   and an aggregate device that was changed is looked at again.
 #   iplug2-au-bypass.patch (2026-12-26): the Audio Unit's bypass switch deactivated the plug-in: the emulated DSP was torn down and bypass off meant
 #   1.5 s of silence. Also a preset name of more than 63 bytes in the state a host hands back was written past its buffer.
 #   iplug2-midi-out.patch (2026-12-24): the standalone app and the Audio Unit sent every MIDI message with three bytes; a Program

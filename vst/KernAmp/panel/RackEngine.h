@@ -402,10 +402,11 @@ class RackEngine {
   // What the plug-in's outputs carry (Settings...; kept with the device's settings): 0 Main Out, 1 Monitor Out, 2 Direct Out,
   // 3 the headphones. Audio thread: the DSP's output slots for that (KemperCore::setOutputSlots), left * 8 + right; and
   // whether INPUT's Source is the Alternative Input -- the plug-in's other input.
-  // Standalone app, an audio interface with more than two outputs: `pair` 1.. = its outputs 3-4, 5-6...; -1 = nothing (as at first).
+  // Standalone app, an audio interface with more than two outputs: `pair` 1.. = its outputs 3-4, 5-6...; -1 = nothing (as at first;
+  // the pair 0 too can be set to that).
   static constexpr int kOutPairs = 8;
-  int PlugOutput(int pair = 0) const { return m_own.at(kPlugOutput + pair) - (pair > 0); }
-  void SetPlugOutput(int out, int pair = 0) { m_own[kPlugOutput + pair] = out + (pair > 0); syncJacks(); }
+  int PlugOutput(int pair = 0) const { const int v = m_own.at(kPlugOutput + pair); return pair ? v - 1 : v < 4 ? v : -1; }
+  void SetPlugOutput(int out, int pair = 0) { m_own[kPlugOutput + pair] = pair ? out + 1 : out < 0 ? 4 : out; syncJacks(); }
   int OutputSlots(int pair = 0) const { return m_outSlots[pair].load(std::memory_order_relaxed); }
   bool AlternativeInput() const { return m_altInput.load(std::memory_order_relaxed); }
   // Audio thread, after every renderBlock: the bytes the DSP queued for the ARM, handed to the UI thread
@@ -649,7 +650,7 @@ class RackEngine {
   // the volumes 16256.. MASTER VOLUME moves; all, as the device comes), Performance/Direct Select Enable ("Perf.Load": what
   // CC 48 / 49 do in PERFORM; 0 Pending, 1 Keep Slot, 2 Slot 1), Global/MidiOutPortA, B (+ 4: their MIDI channels): whether the
   // two external devices get the program changes of the performance slots, Store/StoreSetsFavouritFlag ("Auto Favorite") and
-  // Global/InOutLedsBlue. PlugOutput() is not of the device (its pairs after the first: 0 = nothing, 1 + what it returns).
+  // Global/InOutLedsBlue. PlugOutput() is not of the device (4 = nothing; its pairs after the first: 0 = nothing, 1 + what it returns).
   static constexpr int kOutLink = 100501, kPerfLoad = 100900, kMidiOut = 102000, kAutoFavorite = 200009, kLedsBlue = 200120, kPlugOutput = 300000;
   std::map<int, int> m_own = {{kOutLink, 1}, {kOutLink + 1, 1}, {kOutLink + 2, 1}, {kOutLink + 3, 1}, {kOutLink + 4, 1}, {kPerfLoad, 0},
                               {kMidiOut, 0}, {kMidiOut + 1, 0}, {kMidiOut + 4, 0}, {kMidiOut + 5, 0}, {kAutoFavorite, 0}, {kLedsBlue, 0}, {kPlugOutput, 0},

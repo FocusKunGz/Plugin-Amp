@@ -20,6 +20,8 @@ Script steps (coordinates in the 1400 x 392 panel design space; `#` starts a com
 | `segments <dir>` | use `<dir>` as the DSP segment folder, as the "Segments..." button |
 | `mode n` | turn the mode knob: 0 off, 1 tuner, 2 browser, 3 perform, 4 profiler |
 | `pc n` | a MIDI Program Change with data byte n (0..127), handed over like one from the host |
+| `settings` | open / close the Settings page |
+| `set n label = choice` | a choice on section `n` of the Settings page (0 Audio, 1 Outputs, 2 MIDI), open or not; `dump` writes them all like this |
 | `rmlink` | the "RM Link" button (Rig Manager network device on / off) |
 | `live` | the "Live" button (Live mode on / off; `dump` writes `live <frames early> mismatches <n> load <x>`) |
 | `dspinfo` | open / close the DSP info page (clicks go to it while it is open) |
@@ -42,8 +44,8 @@ virtual one); the macOS build runs it.
 
 The engine-level counterpart without any UI is `rack_e2e` (tests/rack_e2e.cpp).
 
-`outputs_test.py <KernAmp.app>` checks that the app opens every output of an audio interface (macOS, with the virtual device BlackHole
-16ch); the macOS build runs it.
+`outputs_test.py <KernAmp.app>` checks that the app opens every output of an audio interface and takes over the outputs that
+Preferences had been set to before the Settings page had them (macOS, with the virtual device BlackHole 16ch); the macOS build runs it.
 
-`hotplug_test.py <KernAmp.app>` checks the audio interface that is unplugged, plugged in again, or plugged in after the start (macOS,
-with a device made of BlackHole 16ch); the macOS build runs it.
+`hotplug_test.py <KernAmp.app>` checks the audio interface that is unplugged, plugged in again, or plugged in after the start, and
+another one chosen on the Settings page (macOS, with a device made of BlackHole 16ch); the macOS build runs it.

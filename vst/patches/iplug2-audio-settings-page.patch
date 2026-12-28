@@ -1,0 +1,114 @@
+diff --git a/IPlug/APP/IPlugAPP.h b/IPlug/APP/IPlugAPP.h
+index c1e7a9c00..194577f80 100644
+--- a/IPlug/APP/IPlugAPP.h
++++ b/IPlug/APP/IPlugAPP.h
+@@ -54,6 +54,9 @@ public:
+   
+   //IPlugAPP
+   void AppProcess(double** inputs, double** outputs, int nFrames);
++  /** KernAmp patch (vst/patches/iplug2-audio-settings-page.patch): Preferences... (Cmd+,) was chosen
++   * @return true if the plug-in showed settings of its own instead */
++  virtual bool OnHostRequestingPreferences() { return false; }
+ 
+ private:
+   IPlugAPPHost* mAppHost = nullptr;
+diff --git a/IPlug/APP/IPlugAPP_dialog.cpp b/IPlug/APP/IPlugAPP_dialog.cpp
+index 21b85931e..2c27a3d10 100644
+--- a/IPlug/APP/IPlugAPP_dialog.cpp
++++ b/IPlug/APP/IPlugAPP_dialog.cpp
+@@ -644,6 +644,9 @@ WDL_DLGRET IPlugAPPHost::MainDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
+         }
+         case ID_PREFERENCES:
+         {
++          if (pAppHost->GetPlug()->OnHostRequestingPreferences())   // KernAmp patch
++            return 0;
++
+           INT_PTR ret = DialogBox(gHINSTANCE, MAKEINTRESOURCE(IDD_DIALOG_PREF), hwndDlg, IPlugAPPHost::PreferencesDlgProc);
+ 
+           if (ret == IDOK)
+diff --git a/IPlug/APP/IPlugAPP_host.cpp b/IPlug/APP/IPlugAPP_host.cpp
+index 566d46755..84e7e48a9 100644
+--- a/IPlug/APP/IPlugAPP_host.cpp
++++ b/IPlug/APP/IPlugAPP_host.cpp
+@@ -499,9 +499,11 @@ bool IPlugAPPHost::TryToChangeAudio()
+     UpdateINI();
+   }
+ 
++#ifdef OS_WIN   // KernAmp patch: on the Mac the plug-in's window says it (KernAmpNoAudio)
+   if (failedToFindDevice)
+     MessageBox(gHWND, mSavedDevices ? "The audio device saved in the settings was not found (is the interface connected?).\n\nAudio stays off so the sound does not come out of another device. It starts as soon as this one is connected, or choose another in Preferences."
+                                     : "Please check the audio settings", "Error", MB_OK);
++#endif
+ 
+   if (inputID && outputID)
+   {
+@@ -622,6 +624,7 @@ void IPlugAPPHost::ReconnectMIDI()
+     return;
+ 
+   mMidiPorts = ports;
++  ProbeMidiIO();   // the lists of the settings page
+ 
+   for (ERoute direction : {ERoute::kInput, ERoute::kOutput})
+   {
+@@ -645,14 +648,14 @@ void IPlugAPPHost::ReconnectMIDI()
+ 
+ void KernAmpReconnectMIDI() { if (IPlugAPPHost::sInstance) IPlugAPPHost::sInstance->ReconnectMIDI(); }
+ 
+-void IPlugAPPHost::ReconnectAudio()
++void IPlugAPPHost::ReconnectAudio(bool pageOpen)
+ {
+   if (!mDAC || mState.mAudioDriverType == kDeviceASIO)   // looking for ASIO devices loads all their drivers
+     return;
+ 
+   const bool playing = mDAC->isStreamRunning();   // RtAudio closes the stream when its device is unplugged
+ 
+-  if (playing && !mPreferences)
++  if (playing && !mPreferences && !pageOpen)
+     mAudioIdle = 0;
+   else
+     mAudioIdle++;
+@@ -701,7 +704,7 @@ void IPlugAPPHost::ReconnectAudio()
+   }
+ }
+ 
+-void KernAmpReconnectAudio() { if (IPlugAPPHost::sInstance) IPlugAPPHost::sInstance->ReconnectAudio(); }
++void KernAmpReconnectAudio(bool pageOpen) { if (IPlugAPPHost::sInstance) IPlugAPPHost::sInstance->ReconnectAudio(pageOpen); }
+ 
+ // KernAmp patch: true = no audio runs; missing = the chosen device, if it is not connected
+ bool KernAmpNoAudio(std::string& missing)
+diff --git a/IPlug/APP/IPlugAPP_host.h b/IPlug/APP/IPlugAPP_host.h
+index 73f9b17ba..268004344 100644
+--- a/IPlug/APP/IPlugAPP_host.h
++++ b/IPlug/APP/IPlugAPP_host.h
+@@ -71,6 +71,10 @@ extern HINSTANCE gHINSTANCE;
+ void KernAmpAppInputs(int& first, int& count);   // KernAmp patch
+ void KernAmpAppOutputs(int& first, int& count);
+ bool KernAmpNoAudio(std::string& missing);
++// KernAmp patch (vst/patches/iplug2-audio-settings-page.patch): the devices on the plug-in's own settings page, vst/KernAmp/AppPrefs.cpp
++void KernAmpDevices(int what, std::vector<std::string>& names, std::string& chosen);
++void KernAmpChooseDevice(int what, const std::string& name);
++void KernAmpFirstChannels(int& in, int& out);
+ 
+ BEGIN_IPLUG_NAMESPACE
+ 
+@@ -230,8 +234,8 @@ public:
+   bool SelectMIDIDevice(ERoute direction, const char* portName);
+   /** KernAmp patch: opens a chosen MIDI device again that was not there and now is (KernAmp::OnIdle calls it) */
+   void ReconnectMIDI();
+-  /** KernAmp patch: the same for the chosen audio device; and the lists of an open Preferences show what is plugged in now */
+-  void ReconnectAudio();
++  /** KernAmp patch: the same for the chosen audio device; and the lists of an open Preferences or settings page show what is plugged in now */
++  void ReconnectAudio(bool pageOpen);
+   
+   static int AudioCallback(void* pOutputBuffer, void* pInputBuffer, uint32_t nFrames, double streamTime, RtAudioStreamStatus status, void* pUserData);
+   static void MIDICallback(double deltatime, std::vector<uint8_t>* pMsg, void* pUserData);
+@@ -303,6 +307,9 @@ private:
+   friend void ::KernAmpAppInputs(int& first, int& count);
+   friend void ::KernAmpAppOutputs(int& first, int& count);
+   friend bool ::KernAmpNoAudio(std::string& missing);
++  friend void ::KernAmpDevices(int what, std::vector<std::string>& names, std::string& chosen);
++  friend void ::KernAmpChooseDevice(int what, const std::string& name);
++  friend void ::KernAmpFirstChannels(int& in, int& out);
+   
+   friend class IPlugAPP;
+ };

@@ -15,6 +15,7 @@
 // this program. If not, see <https://www.gnu.org/licenses/>.
 
 #include "KernAmp.h"
+#include "AppPrefs.h"
 #include "update/FirmwareImport.h"
 #include "panel/MidiAssign.h"
 #ifdef KERNAMP_RIGMANAGER_NET
@@ -230,6 +231,14 @@ KernAmp::KernAmp(const InstanceInfo& info)
     // the panel's UI font: from the plug-in's resources, else the copy compiled into the binary
     if (!pGraphics->LoadFont("Roboto-Regular", ROBOTO_FN))
       pGraphics->LoadFont("Roboto-Regular", const_cast<unsigned char*>(kUiFontData), kUiFontSize);
+    // for Thai, which Roboto does not have (names of devices and folders): the system's own
+#ifdef OS_WIN
+    static const char* kThaiFont = "Leelawadee UI";
+#else
+    static const char* kThaiFont = "Thonburi";
+#endif
+    if (!pGraphics->LoadFont("Thai", kThaiFont, ETextStyle::Normal))
+      pGraphics->LoadFont("Thai", const_cast<unsigned char*>(kUiFontData), kUiFontSize);
     const IRECT b = pGraphics->GetBounds();
 
     // The rack front panel: LEDs and LCD follow the panel model, which reads the user's own
@@ -371,6 +380,18 @@ void KernAmp::ToggleSettings()
   v->Hide(!v->IsHidden());
   RedrawPanel();
 }
+
+#if defined(APP_API) && !defined(OS_WIN)
+bool KernAmp::OnHostRequestingPreferences()
+{
+  IGraphics* g = GetUI();
+  auto* v = g ? dynamic_cast<kernamp::SettingsView*>(g->GetControlWithTag(kCtrlSettings)) : nullptr;
+  if (!v) return false;
+  if (v->IsHidden()) ToggleSettings();
+  v->ShowSection(0);
+  return true;
+}
+#endif
 
 #ifdef OS_MAC
 float KernAmpScaleForScreen(int w, int h);   // ScreenFit.mm
@@ -524,15 +545,6 @@ float KernAmp::UiScale()
   return kPreferred * ScaleForScreen((int)(PLUG_WIDTH * kPreferred), (int)(PLUG_HEIGHT * kPreferred));
 }
 
-#if defined(APP_API)
-void KernAmpOpenAppPreferences();   // AppPrefs.cpp
-void KernAmpReconnectMIDI();        // vst/patches/iplug2-app-keep-midi.patch
-void KernAmpReconnectAudio();       // vst/patches/iplug2-audio-hotplug.patch
-bool KernAmpNoAudio(std::string& missing);
-void KernAmpAppInputs(int& first, int& count);   // vst/patches/iplug2-app-wide-output.patch
-void KernAmpAppOutputs(int& first, int& count);
-#endif
-
 // The file is shared by all instances: only what this one changed goes in, not the state it was opened with
 void KernAmp::StoreConfig()
 {
@@ -566,7 +578,7 @@ KernAmp::Jacks KernAmp::UsedJacks() const
   KernAmpAppInputs(first, ins);
   KernAmpAppOutputs(first, outs);
 #endif
-  Jacks j{mInputSel.load(std::memory_order_relaxed), mReturnSel.load(std::memory_order_relaxed), mSendSel.load(std::memory_order_relaxed)};
+  Jacks j{mInputSel.load(std::memory_order_relaxed), mReturnSel.load(std::memory_order_relaxed), mSendSel.load(std::memory_order_relaxed), outs};
   if (j.guitar >= ins) j.guitar = 0;
   if (j.ret >= ins || j.ret == j.guitar) j.ret = j.guitar ? 0 : 1;
   if (j.send >= outs) j.send = 1;
@@ -582,15 +594,45 @@ std::vector<kernamp::SettingRow> KernAmp::SettingRows(int section)
     ApplySettingsFromConfig();
     StoreConfig();
   };
-#if defined(APP_API)
-  auto devices = [&](const char* label, const char* hint) {   // iPlug2's standalone Preferences dialog (AppPrefs.cpp)
+#if defined(APP_API) && defined(OS_WIN)
+  auto preferences = [&](const char* label, const char* hint) {   // iPlug2's standalone Preferences dialog
     rows.push_back({label, hint, {"Open Preferences..."}, -1, [](int) { KernAmpOpenAppPreferences(); }});
+  };
+#elif defined(APP_API)
+  std::string chosen;   // what the last devices() found chosen
+  auto devices = [&](const char* label, const char* hint, int what) {
+    std::vector<std::string> names;
+    KernAmpDevices(what, names, chosen);
+    const size_t now = std::find(names.begin(), names.end(), chosen) - names.begin();
+    const bool rate = what == kAppSampleRate, device = !rate && what != kAppBufferSize, gone = now == names.size();
+    if (gone) names.push_back(chosen);
+    auto shown = names;
+    for (auto& n : shown)
+    {
+      char khz[24];
+      snprintf(khz, sizeof khz, "%g kHz", std::atoi(n.c_str()) / 1000.0);
+      if (rate) n = khz;
+      else if (n == "off") n = "Off";   // iPlug2's names for these three
+      else if (n == "virtual input") n = "To KernAmp (a port for other programs)";
+      else if (n == "virtual output") n = "From KernAmp (a port for other programs)";
+    }
+    if (gone && device) shown.back() += "  (not connected)";
+    rows.push_back({label, hint, shown, (int)now, [=](int n) { KernAmpChooseDevice(what, names[(size_t)n]); }, device || names.size() > 11});
   };
 #endif
   if (section == 0)
   {
+#if defined(APP_API) && defined(OS_WIN)
+    preferences("Audio device", "Interface, sample rate and buffer size.");
+#elif defined(APP_API)
+    devices("Input device", "", kAppAudioIn);
+    const std::string in = chosen;
+    devices("Output device", "", kAppAudioOut);
+    if (in != chosen) rows.back().hint = "Not the input device: two devices run on two clocks, which can click now and then.";
+    devices("Sample rate", "", kAppSampleRate);
+    devices("Buffer size", "", kAppBufferSize);
+#endif
 #if defined(APP_API)
-    devices("Audio device", "Interface, sample rate and buffer size.");
     auto channels = [](void (*open)(int&, int&)) {   // with the numbers they have on the interface
       int first, count;
       open(first, count);
@@ -621,21 +663,20 @@ std::vector<kernamp::SettingRow> KernAmp::SettingRows(int section)
 #endif
     if (outs < 4)
       rows.push_back({"Plug-in output", "Volume, EQ and source of each one: the OUTPUT pages.", {"Main Out", "Monitor Out", "Direct Out / Send", "Headphones"},
-                      mRack.PlugOutput(), [this](int n) { mRack.SetPlugOutput(n); }});
+                      std::max(mRack.PlugOutput(), 0), [this](int n) { mRack.SetPlugOutput(n); }});
     else   // an audio interface with more than two outputs: each pair plays one
       for (int p = 0; p < kernamp::RackEngine::kOutPairs && 2 * p + 1 < outs; ++p)
-      {
-        const int off = p ? 1 : 0;   // the first pair cannot be off
-        std::vector<std::string> jacks = {"Main Out", "Monitor Out", "Direct Out / Send", "Headphones"};
-        if (off) jacks.insert(jacks.begin(), "Off");
-        rows.push_back({"Output " + std::to_string(first + 2 * p + 1) + "-" + std::to_string(first + 2 * p + 2), "", jacks, mRack.PlugOutput(p) + off,
-                        [this, p, off](int n) { mRack.SetPlugOutput(n - off, p); }});
-      }
+        rows.push_back({"Output " + std::to_string(first + 2 * p + 1) + "-" + std::to_string(first + 2 * p + 2), "",
+                        {"Off", "Main Out", "Monitor Out", "Direct Out / Send", "Headphones"}, mRack.PlugOutput(p) + 1,
+                        [this, p](int n) { mRack.SetPlugOutput(n - 1, p); }});
   }
   else if (section == 2)
   {
-#if defined(APP_API)
-    devices("MIDI device", "The foot controller's MIDI input.");
+#if defined(APP_API) && defined(OS_WIN)
+    preferences("MIDI device", "The foot controller's MIDI input.");
+#elif defined(APP_API)
+    devices("MIDI input", "The foot controller.", kAppMidiIn);
+    devices("MIDI output", "Gets the Program Changes of the performance slots (SYSTEM pages).", kAppMidiOut);
 #endif
     std::vector<std::string> channels = {"Omni"};
     for (int n = 1; n <= 16; ++n) channels.push_back(std::to_string(n));
@@ -1032,7 +1073,7 @@ void KernAmp::UpdateStatusText()
       else if (mNoAudioSince == clk::time_point{}) mNoAudioSince = clk::now();
       const bool noAudio = !mRack.AudioStarted() && clk::now() - mNoAudioSince > std::chrono::seconds(3);
 #if defined(APP_API)
-      msg = noAudio ? "waiting for audio -- the audio device did not start: check Preferences > Audio" : "loading engine...";
+      msg = noAudio ? "waiting for audio -- the audio device did not start: check Settings > Audio" : "loading engine...";
 #else
       msg = noAudio ? "waiting for audio from the host" : "loading engine...";
 #endif
@@ -1092,6 +1133,9 @@ void KernAmp::UpdateStatusText()
     full = missing.empty() ? "no audio -- the audio device did not start: check Settings > Audio"
                            : "no audio -- " + missing + " is not connected (another device: Settings > Audio)";
 #endif
+  IText text = c->GetText();
+  snprintf(text.mFont, sizeof text.mFont, "%s", kernamp::UiFont(full));
+  c->SetText(text);
   c->As<ITextControl>()->SetStr(full.c_str());
 }
 
@@ -1137,6 +1181,20 @@ void KernAmp::OnActivate(bool active)
 {
   if (active)
   {
+#if defined(APP_API) && !defined(OS_WIN)
+    int in, out;   // the channels that Preferences had been set to begin with: now all are open, so the choices move there
+    KernAmpFirstChannels(in, out);
+    if (in + out > 0)
+    {
+      using C = kernamp::Config;
+      for (auto f : {&C::inputChannel, &C::returnInput, &C::sendOutput})
+        mConfig.*f = std::to_string(std::clamp(std::atoi((mConfig.*f).c_str()) + (f == &C::sendOutput ? out : in), 1, 16));
+      ApplySettingsFromConfig();
+      StoreConfig();
+      for (int p = kernamp::RackEngine::kOutPairs; out > 1 && p-- > 0;) mRack.SetPlugOutput(p < out / 2 ? -1 : mRack.PlugOutput(p - out / 2), p);
+      SaveSession();
+    }
+#endif
     mHostSampleRate = GetSampleRate();
     const double ratio = kDspSampleRate / mHostSampleRate;
     const size_t cap = (size_t)(GetBlockSize() * std::max(1.0, ratio)) + 8;
@@ -1205,7 +1263,9 @@ void KernAmp::OnIdle()
 #endif
 #if defined(APP_API)
   KernAmpReconnectMIDI();    // a MIDI device or an audio interface plugged in after the start
-  KernAmpReconnectAudio();
+  IGraphics* g = GetUI();
+  IControl* settings = g ? g->GetControlWithTag(kCtrlSettings) : nullptr;
+  KernAmpReconnectAudio(settings && !settings->IsHidden());
 #endif
 }
 
@@ -1399,7 +1459,8 @@ void KernAmp::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
 
   // Live mode: the main output 64 frames early, switched at once (RackEngine::SetLiveMode)
   core->setOutputLookahead(GetParam(kLiveMode)->Bool() ? kernamp::RackEngine::kLiveLookahead : 0);
-  const int slots = mRack.OutputSlots();   // Settings > Plug-in output
+  const bool firstOff = mRack.OutputSlots() < 0 && io.outs > 3;   // Settings > Outputs; without other outputs there is no Off
+  const int slots = mRack.OutputSlots() < 0 ? 2 * 8 + 3 : mRack.OutputSlots();
   core->setOutputSlots(slots / 8, slots % 8);
 
   // Push any changed knob/automation values + queued panel NRPNs into the engine (live).
@@ -1443,6 +1504,7 @@ void KernAmp::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
   };
   // in(slot, s): the sample at the DSP's scale. PROFILER: slot 0 is the Send, at the DSP's own level
   auto fillJacks = [&](auto&& in) {
+    for (int c = 0; firstOff && c < nOut; ++c) std::fill_n(outputs[c], nFrames, (sample)0);
     if (jacks)
       for (int c = 2; c < std::min(nAll, 2 * kernamp::RackEngine::kOutPairs); ++c)
         for (int s = 0; slot[c] >= 0 && s < nFrames; ++s)
@@ -1689,6 +1751,9 @@ void KernAmp::DumpUiTestState(const std::string& name)
   KernAmpAppInputs(first, count);
   o << "inputs " << count << " from " << first << "\n";
 #endif
+  for (int s = 0; s < 3; ++s)
+    for (const kernamp::SettingRow& row : SettingRows(s))
+      if (row.now >= 0) o << "set " << s << " " << row.label << " = " << row.choices[(size_t)row.now] << "\n";
   o << "nrpn.sent " << mNrpnSent.load() << "\nnrpn.last " << mLastNrpn.load() << " " << mLastNrpnValue.load() << "\n";
 }
 
@@ -1717,6 +1782,15 @@ void KernAmp::RunUiTestStep()
   else if (cmd == "rigmgr") { ToggleRigManager(); }   // the "Rig Manager" button
   else if (cmd == "dspinfo") { ToggleDspInfo(); }     // the "DSP Info" button
   else if (cmd == "settings") { ToggleSettings(); }   // the "Settings" button
+  else if (cmd == "set")   // a choice on the Settings page, written as in the dump: set <section> <label> = <choice>
+  {
+    int s = 0;
+    std::string what;
+    std::getline(in >> s >> std::ws, what);
+    for (const kernamp::SettingRow& row : SettingRows(s))
+      for (size_t k = 0; k < row.choices.size(); ++k)
+        if (row.label + " = " + row.choices[k] == what) row.pick((int)k);
+  }
   else if (cmd == "rmlink") { ToggleRmLink(); }       // the "RM Link" button
   else if (cmd == "live") { ToggleLiveMode(); }       // the "Live" button
   else if (cmd == "fx") { int i = 0, v = 0; in >> i >> v; mRack.EffectButton(i, v != 0); FlushPanelWrites(); RedrawPanel(); }   // effect key press 1 / release 0

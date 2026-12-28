@@ -18,7 +18,10 @@ struct SettingRow {
   std::vector<std::string> choices;   // all shown side by side
   int now;                            // the one that is on; -1: buttons, none is
   std::function<void(int)> pick;
+  bool menu = false;                  // only the one that is on is shown, a click lists them
 };
+
+const char* UiFont(const std::string& text);   // the font that has these characters
 
 class SettingsView : public iplug::igraphics::IControl {
  public:
@@ -26,9 +29,10 @@ class SettingsView : public iplug::igraphics::IControl {
                std::function<std::vector<SettingRow>(int section)> rows, std::function<void()> onClose);
 
   void Draw(iplug::igraphics::IGraphics& g) override;
-  void OnMouseUp(float x, float y, const iplug::igraphics::IMouseMod& mod) override;   // not down: Preferences is a modal dialog
+  void OnMouseUp(float x, float y, const iplug::igraphics::IMouseMod& mod) override;   // not down: a menu or a dialog can open
   bool OnKeyDown(float x, float y, const iplug::IKeyPress& key) override;
   bool IsDirty() override;   // a few times a second while open: the audio device can change behind it
+  void ShowSection(int section) { m_section = section; SetDirty(false); }
 
  private:
   struct Hit { iplug::igraphics::IRECT r; int row, choice; };   // row -1: section `choice`, -2: close
@@ -39,6 +43,7 @@ class SettingsView : public iplug::igraphics::IControl {
   std::function<void()> m_onClose;
   std::vector<SettingRow> m_rows;   // as drawn last, with their hits
   std::vector<Hit> m_hits;
+  iplug::igraphics::IPopupMenu m_menu;
   int m_section = 0;
   double m_lastDraw = 0;
 };

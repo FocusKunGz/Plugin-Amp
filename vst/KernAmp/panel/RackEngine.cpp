@@ -1191,7 +1191,7 @@ std::string RackEngine::FormatValue(const char* path, int value) const {
 void RackEngine::syncJacks() {
   static const int slots[] = {2 * 8 + 3, 1 * 8 + 1, 0, 6 * 8 + 7};
   for (int p = 0; p < kOutPairs; ++p) {
-    const int out = p == 0 && Mode() == 4 ? 0 : PlugOutput(p);
+    const int out = p == 0 && Mode() == 4 ? std::min(PlugOutput(), 0) : PlugOutput(p);
     m_outSlots[p].store(out < 0 ? -1 : out == 1 && m_panel.Value(16284) ? 1 * 8 + 0 : slots[out & 3], std::memory_order_relaxed);   // Global/MonitorStereoEnable
   }
   m_altInput.store(m_panel.Value(16300) == 1, std::memory_order_relaxed);                                      // Global/InputSource

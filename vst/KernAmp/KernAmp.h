@@ -133,6 +133,9 @@ public:
   void OnActivate(bool active) override;
 #if defined(APP_API)
   void OnReset() override { OnActivate(true); }   // the app sets the audio device's sample rate after it activated the plug-in
+#if !defined(OS_WIN)
+  bool OnHostRequestingPreferences() override;    // Cmd+, : Settings > Audio (vst/patches/iplug2-audio-settings-page.patch)
+#endif
 #endif
   void OnIdle() override;
   bool OnHostProgramChange(int idx) override { mPendingProgram.store(idx, std::memory_order_relaxed); return true; }   // see KernAmp.cpp (VST3 "Program" parameter)
@@ -171,7 +174,7 @@ private:
   std::atomic<int> mInputSel{0}, mReturnSel{1}, mSendSel{1};   // channels from 0, as chosen
   // The channels that are the guitar input, the RETURN and (in PROFILER mode) the SEND: as chosen, if the audio interface has them.
   // A plug-in has two of each: the RETURN is the input that is not the guitar, the SEND the right output.
-  struct Jacks { int guitar, ret, send; };
+  struct Jacks { int guitar, ret, send, outs; };   // outs: how many outputs there are
   Jacks UsedJacks() const;
   void UpdateStatusText();
   void ToggleRmLink();
