@@ -2149,6 +2149,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   - 用 14.2.4 跑 `rack_e2e`（三部分）：失败的只有和以前一样的 7 项；`profile_e2e` 全部通过。14.2.2 再跑一遍：同样只有这 7 项。
   - 整个插件（没有窗口，VST3 和 App，假的 DSP）：正在用 14.2.2 时导入：换到 14.2.4，同一个音色，没存的改动还在；换成旧的读取代码（= 读不了的 OS）时继续用 14.2.2。
   - C++ 和 Python 的解包结果相同；`rm_net_test` 仍是 Linux 文件时间的那 4 项；clang + libc++ `-fsyntax-only` 没有新的错误。
+  - **Mac**（run 52547960009，`00485bf`，全部代码；第三次才等到 Mac）：构建、引擎单元测试、`rm_net_test`、`exchange_test`、`midi_test`、`outputs_test`、`hotplug_test` 和 auval 都通过（它们不导入固件）。
 - **没验证**：Mac 上点 "Import kaos.bin..."；14.2.4 的真机；Rig Manager 新版本和 RM Link（14.2.4 的固件里有 "refusing plain protocol3 over the network" 这样的字样，真机的网络连接可能改成了加密的，没有研究）。
 
 ## 2026-12-29 聚合设备：弹一会儿后声音变碎（所有者的录屏：“แบบนี้เกิดจากไร”、“ใช้ aggrate device”；没有改代码）
