@@ -10,6 +10,14 @@ import json, os, shutil, subprocess, sys, tempfile, time
 DISK = """
 import DiskArbitration
 import Foundation
+if CommandLine.arguments[1] == "watch" {   // the events Rig Manager looks for volumes at: is ours there by then?
+  func now(_ what: String) { print(what, FileManager.default.fileExists(atPath: "/Volumes/KernAmp Rigs/Shared")); fflush(stdout) }
+  let session = DASessionCreate(nil)!
+  DARegisterDiskAppearedCallback(session, kDADiskDescriptionMatchVolumeMountable.takeUnretainedValue(), { _, _ in now("appeared") }, nil)
+  DARegisterDiskDisappearedCallback(session, nil, { _, _ in now("disappeared") }, nil)
+  DASessionScheduleWithRunLoop(session, CFRunLoopGetCurrent(), CFRunLoopMode.defaultMode.rawValue)
+  CFRunLoopRun()
+}
 var s = statfs()
 statfs(CommandLine.arguments[1], &s)
 let from = withUnsafePointer(to: &s.f_mntfromname) { $0.withMemoryRebound(to: CChar.self, capacity: 1024) { String(cString: $0) } }
@@ -61,10 +69,16 @@ write(config + "/config.json", json.dumps({"rigStream": rigs + "/Rig 0.kipr"}).e
 write(tmp + "/script.txt", b"wait 1000\nrmlink\nwait 25000\nrmlink\nwait 8000\nrmlink\nwait 60000\n")
 write(tmp + "/disk.swift", DISK.encode())
 subprocess.run(["swiftc", tmp + "/disk.swift", "-o", tmp + "/disk"], check=True)
+watch = subprocess.Popen([tmp + "/disk", "watch"], stdout=open(tmp + "/events.txt", "w"))
 app = subprocess.Popen([sys.argv[1] + "/Contents/MacOS/KernAmp", "--no-io"], env=dict(os.environ, HOME=tmp + "/home", KERNAMP_UITEST=tmp + "/script.txt"))
 try:
     took = until(lambda: os.path.isdir(VOLUME + "/Shared"), 20)
     check(took, f"RM Link on: the volume is there after {took:.1f} s")
+    until(lambda: b"appeared true" in content(tmp + "/events.txt"), 5)
+    check(b"appeared true" in content(tmp + "/events.txt"), "Rig Manager looks at a moment when it is there: " + content(tmp + "/events.txt").decode().replace("\n", ", "))
+    subprocess.run("hdiutil detach $(hdiutil attach -nomount ram://2048)", shell=True, capture_output=True)
+    until(lambda: b"disappeared" in content(tmp + "/events.txt"), 5)
+    print("events after another disk came and went:", content(tmp + "/events.txt").decode().split("\n"))
     disk = subprocess.run([tmp + "/disk", VOLUME], capture_output=True, text=True)
     protocol, removable, byte, name, _ = (disk.stdout.strip() or "- | - | 0 | - | -").split(" | ")
     check(protocol == "USB" or byte != "0", "Rig Manager takes it for a removable one: " + disk.stdout.strip() + disk.stderr[-300:])
@@ -88,6 +102,7 @@ try:
         print("SKIP quitting (no permission to send keys)")
 finally:
     app.kill()
+    watch.kill()
     subprocess.run(["hdiutil", "detach", VOLUME, "-force"], capture_output=True)
     shutil.rmtree(tmp)
 sys.exit(failed != 0)
