@@ -1095,39 +1095,18 @@ void KernAmp::UpdateStatusText()
       break;
     }
     case kernamp::RackEngine::kReady:
-      msg = (mHostSampleRate == kDspSampleRate) ? "ready" : mHostRateOn ? "ready (resampled to 44.1 kHz, +2.3 ms)" : "ready (best at 44.1 kHz)";
+      msg = "ready";
       break;
     case kernamp::RackEngine::kFailed: msg = "failed to load -- check the firmware/rig paths"; break;
     default: break;
   }
   std::string full = msg;
-  // what is loaded: firmware version (the user's update, X/Versions.xml) and the Profiler generation
-  const auto& ver = mRack.Firmware().versions();
-  const auto vn = ver.find("Version.Number");
-  if (vn != ver.end()) full += "   |   OS " + vn->second + " " + mRack.Settings().model;
-  if (mRack.GetStatus() == kernamp::RackEngine::kReady)
-  {
-    // basic performance: share of real time the emulated DSP takes, its instruction rate
-    const kernamp::DspInfo d = mRack.GetDspInfo();
-    if (d.running)
-    {
-      char perf[64];
-      snprintf(perf, sizeof perf, "   |   DSP %.0f%%  %.0f MIPS", d.load * 100.0, d.mips);
-      full += perf;
-      if (d.lookahead)   // Live mode: the DSP's own latency, and whether every early sample was final
-        full += d.lookaheadMismatches ? "   |   LIVE (check DSP Info: mismatches)" : "   |   LIVE: DSP latency 2.9 ms";
-    }
-  }
-  const std::string& pending = mRack.PendingRig();
-  if (!pending.empty()) full += "   |   next rig: " + pending.substr(pending.find_last_of("\\/") + 1);
+  // The line has room for about 50 characters: what there is to say comes right after the state, what is only good to know last (until
+  // 2026-12-29 the messages came last, and at 48 kHz nobody could read them).
   if (!mRack.Error().empty()) full += "   |   " + mRack.Error();
   if (!mImportNote.empty()) full += "   |   " + mImportNote;
-  if (mRack.HostTempoActive())
-  {
-    char t[48];
-    snprintf(t, sizeof t, "   |   tempo: host %.1f bpm", mRack.TempoBpm());
-    full += t;
-  }
+  const std::string& pending = mRack.PendingRig();
+  if (!pending.empty()) full += "   |   next rig: " + pending.substr(pending.find_last_of("\\/") + 1);
 #ifdef KERNAMP_RIGMANAGER_NET
   if (mRmLink)
   {
@@ -1145,6 +1124,30 @@ void KernAmp::UpdateStatusText()
     }
   }
 #endif
+  // what is loaded: firmware version (the user's update, X/Versions.xml) and the Profiler generation
+  const auto& ver = mRack.Firmware().versions();
+  const auto vn = ver.find("Version.Number");
+  if (vn != ver.end()) full += "   |   OS " + vn->second + " " + mRack.Settings().model;
+  if (mRack.GetStatus() == kernamp::RackEngine::kReady)
+  {
+    // basic performance: share of real time the emulated DSP takes, its instruction rate
+    const kernamp::DspInfo d = mRack.GetDspInfo();
+    if (d.running)
+    {
+      char perf[64];
+      snprintf(perf, sizeof perf, "   |   DSP %.0f%%  %.0f MIPS", d.load * 100.0, d.mips);
+      full += perf;
+      if (d.lookahead)   // Live mode: the DSP's own latency, and whether every early sample was final
+        full += d.lookaheadMismatches ? "   |   LIVE (check DSP Info: mismatches)" : "   |   LIVE: DSP latency 2.9 ms";
+    }
+    if (mHostSampleRate != kDspSampleRate) full += mHostRateOn ? "   |   resampled to 44.1 kHz, +2.3 ms" : "   |   best at 44.1 kHz";
+  }
+  if (mRack.HostTempoActive())
+  {
+    char t[48];
+    snprintf(t, sizeof t, "   |   tempo: host %.1f bpm", mRack.TempoBpm());
+    full += t;
+  }
 #if defined(APP_API)
   std::string missing;   // the rest does not matter then
   if (mRack.GetStatus() != kernamp::RackEngine::kNotConfigured && KernAmpNoAudio(missing))

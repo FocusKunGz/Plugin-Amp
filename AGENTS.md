@@ -2169,14 +2169,16 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - **做了的**（只有 macOS，`net/RigStick.{h,cpp}`、`RmLink::idleStick`，`KERNAMP_RIG_STICK`）：Rig Manager 会把 /Volumes 里可移除、有 `Shared` / `OS Update` / `Backups` 三个文件夹的卷列在 "Removable Media" 下（真机的 USB stick 就是这样）。
   底栏 **RM Link** 打开时除了原来的网络设备，还用 `hdiutil` 挂上一个很小的只读映像 "KernAmp Rigs"。映像只做一次（`<配置文件夹>/Rig Manager/stick.dmg`），`Shared` 是指向 `<配置文件夹>/Rig Manager/Shared` 的链接，里面是当前音色文件夹的音色和 `Performances/*.kipf` 的**副本**。
   - 为什么是副本：Rig Manager 对同名文件直接覆盖、删除不问，不能让它碰到用户自己的文件。副本的文件时间固定为 2000-01-01 00:00:01，时间不同的 = Rig Manager 新放进来的（KernAmp 重开后也认得）。
-  - 每秒看一次；放好 2 s 后导入：一个音色 = 导入并播放，几个 = 只导入，同名不同内容 = "<名字> 2"，演出 = 放进第一个空位置并进入。结果写在状态栏（"RM: in Rig Manager under Removable Media (KernAmp Rigs), added ..."）。
+  - 每秒看一次；放好 2 s 后导入：一个音色 = 导入并播放，几个 = 只导入，同名不同内容 = "<名字> 2"，演出 = 放进第一个空位置并进入。结果写在状态栏（"RM: Removable Media > KernAmp Rigs"、"RM: added ..."）。
   - 换到别的音色文件夹时自动重新挂一次；关掉 RM Link、退出时弹出（另一个实例接管时不弹出）。
   - **Rig Manager 只在有盘出现或消失的那一刻看 /Volumes**，而我们的卷出现时还没挂上（早 30 ms，macOS 26 上量的），所以挂好之后再接上、弹出一个 1 MB 的内存盘，让它再看一次。
   - `hdiutil` 的脚本在后台一个一个跑，只有最后要的那个算数（`run`：`lock` / `want` / `done`）：映像还在做的时候关掉 RM Link、退出、换文件夹，都不会留下多余的卷。`done` 只由真正做了事的那个写：脚本拿到锁的顺序不固定，不然连点几下之后状态栏会说卷不在。
   - `hdiutil create -srcfolder` 会把新映像临时挂在同一个名字下（runner 上 1–12 s），不能当成已经挂好：第一版的 Mac 测试因此以为卷几秒后“自己掉了”。
+- **顺带修的：底栏的状态文字一直看不全**。它只有约 326 px（50 个字符），48 kHz 时 "ready (resampled ...) | OS ... | DSP ..." 就占满了，后面的错误、导入结果、RM 的状态从来没有人看得到（在真实的界面里量的）。
+  现在顺序是：状态 → 错误 → 导入结果 → 下一个音色 → RM → OS / DSP / 重采样 / 宿主速度（`KernAmp::UpdateStatusText`）。**新的提示放在前面，并且量一下宽度。**
 - **做不到的**：从 Rig Manager 实时改声音、看到正在播放的音色、把音色存进某个槽（那些要真的 USB 设备）；Rig Manager 只在卷出现时读一次，所以在 KernAmp 里新存的音色要把 RM Link 关掉再打开才看得到；预设（.kpreset）不收。
 - **检查**：
-  - Linux，整个 App（没有窗口、假的 DSP、假的 `hdiutil`）54 项：副本、放一个 / 三个 / 同名 / 重复 / 坏的 / 别的文件、演出、覆盖和删除之后音色文件夹逐字节不变、换文件夹、关掉再开、两个实例来回接管、被用户弹出、`hdiutil` 失败、坏的映像、连点五下、做映像的时候关掉 / 退出 / 换文件夹、14 轮随机连点、5727 被占用（状态栏同时写卷和错误）、退出。
+  - Linux，整个 App（没有窗口、假的 DSP、假的 `hdiutil`）54 项：副本、放一个 / 三个 / 同名 / 重复 / 坏的 / 别的文件、演出、覆盖和删除之后音色文件夹逐字节不变、换文件夹、关掉再开、两个实例来回接管、被用户弹出、`hdiutil` 失败、坏的映像、连点五下、做映像的时候关掉 / 退出 / 换文件夹、14 轮随机连点、5727 被占用（状态栏同时写卷和错误）、退出。真实的界面（没有屏幕，48 kHz）：10 种提示都在看得见的宽度里。
   - Mac（GitHub 的 runner）：第一版的卷其实没有掉（见上面两条）；改好的版本还在等 Mac。
 - **没验证**：真的 Rig Manager（下载要 Kemper 账号，只能由所有者试）；第一次打开时 macOS 可能问 Rig Manager 能不能读可移除的卷，要允许；在 DAW 里（沙盒里的宿主可能不让运行 `hdiutil`，状态栏会写卷不在）。
 

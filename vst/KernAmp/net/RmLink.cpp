@@ -248,8 +248,8 @@ void RmLink::sendEditBuffer(RackEngine& rack, const std::map<int, int>& values, 
 std::string RmLink::StickText() const {
 #ifdef KERNAMP_RIG_STICK
   if (m_enabled && !kDisabled && !m_stickLibrary.empty()) {
-    if (m_stick.Mounted()) return std::string("in Rig Manager under Removable Media (") + RigStick::kName + ")" + m_stickNote;
-    return m_stick.Mounting() ? "connecting to Rig Manager..." : std::string("the volume ") + RigStick::kName + " is not there: turn RM Link off and on";
+    if (m_stick.Mounted()) return m_stickNote.empty() ? std::string("Removable Media > ") + RigStick::kName : m_stickNote;
+    return m_stick.Mounting() ? "connecting..." : std::string("no volume ") + RigStick::kName + ": turn RM Link off and on";
   }
 #endif
   return {};
@@ -290,11 +290,14 @@ void RmLink::idleStick(RackEngine& rack) {
       }
     }
     const std::string name = r.last.substr(r.last.find_last_of('/') + 1);
-    m_stickNote = r.imported == 1 ? ", added " + name : r.imported ? ", added " + std::to_string(r.imported) + " rigs" : rigs ? ", already here: " + name : "";
-    if (perfs) m_stickNote += ", added " + std::to_string(perfs) + (perfs == 1 ? " performance" : " performances");
-    if (r.failed + other) m_stickNote += ", " + std::to_string(r.failed + other) + " not taken (no rig or performance)";
-    if (!err.empty()) m_stickNote += ", " + err;
-    log("rig manager: from the stick" + m_stickNote);
+    m_stickNote.clear();
+    const auto say = [this](const std::string& what) { m_stickNote += (m_stickNote.empty() ? "" : ", ") + what; };
+    if (r.imported) say("added " + (r.imported == 1 ? name : std::to_string(r.imported) + " rigs"));
+    else if (rigs) say("already here: " + name);
+    if (perfs) say("added " + std::to_string(perfs) + (perfs == 1 ? " performance" : " performances"));
+    if (r.failed + other) say(std::to_string(r.failed + other) + " not taken (no rig or performance)");
+    if (!err.empty()) say(err);
+    log("rig manager: from the stick: " + m_stickNote);
     m_stickImported = true;
   }
   if (library != m_stickLibrary) {
