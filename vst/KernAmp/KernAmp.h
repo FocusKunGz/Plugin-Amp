@@ -19,7 +19,6 @@
 #include "HostRate.h"
 #include "IPlug_include_in_plug_hdr.h"
 #include "ISender.h"
-#include "IGraphicsPopupMenu.h"
 
 #include "KemperCore.h"
 #include "KernAmpConfig.h"
@@ -27,6 +26,7 @@
 #include "panel/RackPanel.h"
 #include "panel/RigManagerView.h"
 #include "panel/DspInfoView.h"
+#include "panel/SettingsView.h"
 #include "panel/EffectButtonsView.h"
 
 #include <array>
@@ -75,11 +75,11 @@ enum EControlTags
   kCtrlDspInfo,   // DSP info page (over the panel)
   kCtrlLiveBtn,   // "Live" button (Live mode)
   kCtrlDspInfoBtn, // "DSP Info" button
-  kCtrlSizeBtn,   // "Size" button: window scale menu
   kCtrlRmLinkBtn, // "RM Link" button: Rig Manager network device on / off (this instance)
   kCtrlFxButtons, // effect buttons I-IIII (the Remote's), with LEDs; right-click: assignment page
   kCtrlSegmentsBtn, // "Segments..." button: the folder with the user's DSP segment files
-  kCtrlSettingsBtn  // "Settings..." button: MIDI channel, guitar input, (standalone) audio / MIDI devices
+  kCtrlSettingsBtn, // "Settings" button
+  kCtrlSettings     // the settings page (over the panel)
 };
 
 using namespace iplug;
@@ -108,6 +108,7 @@ public:
   // Rig Manager opens as a taller window (kRigMgrDesignH design units high) and the rack size comes back on close
   void SetRigMgrLayout(bool open);
   void ToggleDspInfo();
+  void ToggleSettings();
   void ImportKaos(const std::string& kaosPath);   // the "Import kaos.bin..." step without the file dialog
   // Uses dir as the DSP segment folder if it holds segment files (saved, engine re-warmed); false = none there.
   bool SetSegmentFolder(const std::string& dir);
@@ -132,6 +133,9 @@ public:
   void OnActivate(bool active) override;
 #if defined(APP_API)
   void OnReset() override { OnActivate(true); }   // the app sets the audio device's sample rate after it activated the plug-in
+#if !defined(OS_WIN)
+  bool OnHostRequestingPreferences() override;    // Cmd+, : Settings > Audio (vst/patches/iplug2-audio-settings-page.patch)
+#endif
 #endif
   void OnIdle() override;
   bool OnHostProgramChange(int idx) override { mPendingProgram.store(idx, std::memory_order_relaxed); return true; }   // see KernAmp.cpp (VST3 "Program" parameter)
@@ -148,30 +152,30 @@ private:
   void OnChooseSegmentsClicked(); // "Segments...": the folder with the user's own DSP segment files
   void UpdateLiveButton();
   void ToggleLiveMode();
-  void RequestRewarm();          // mRack.Configure(current config) + seed the mirrored host params
+  void RequestRewarm(bool keepRig = true);   // an engine for the current config (the rig that plays, or the config's) + seed the mirrored host params
   static std::string SessionPath();
   void SaveSession();
-  // Window scale: "auto" = 1.3x shrunk to fit the screen, else the factor stored in the config (Size menu)
+  // Window scale: "auto" = 1.3x shrunk to fit the screen, else the factor stored in the config (Settings > Display)
   float UiScale();
-  void ShowSizeMenu(IControl* caller);
 #if IPLUG_EDITOR
   void OnParentWindowResize(int width, int height) override;   // host size -> scale of the fixed layout
   bool ConstrainEditorResize(int& w, int& h) const override;   // keep 1400:mDesignH
 #endif
-  IPopupMenu mSizeMenu;
   int mDesignH = PLUG_HEIGHT;        // design height of the window now: PLUG_HEIGHT (rack), taller while Rig Manager is open (UI thread)
   bool mRigMgrLayout = false;
   float mScaleBeforeRigMgr = 0.f;    // draw scale to go back to on close (0 = UiScale())
-  // Settings... (2026-12-13): MIDI channel filter, which input is the guitar, and in the standalone app the audio / MIDI
-  // device dialog (iPlug2's Preferences). Both values are in config.json (all instances); the atomics are what the
-  // audio thread reads.
-  void ShowSettingsMenu(IControl* caller);
-  void ApplySettingsFromConfig();         // mConfig.midiChannel / inputChannel -> the atomics
+  // The Settings page's rows (panel/SettingsView). MIDI channel, guitar input, pedal type and window size are in config.json (all
+  // instances); the atomics are what the audio thread reads.
+  std::vector<kernamp::SettingRow> SettingRows(int section);
+  void ApplySettingsFromConfig();         // mConfig -> the atomics
   void StoreConfig();                     // mConfig -> config.json
   void CloseTuner() { if (Mode() == 1) SetMode(mModeBeforeTuner > 1 ? mModeBeforeTuner : mRack.Performing() ? 3 : 2); }
-  IPopupMenu mSettingsMenu;
   std::atomic<int> mMidiChan{0};          // 0 = omni, 1..16 = only that MIDI channel
-  std::atomic<int> mInputSel{0};          // 0 = input 1 is the guitar (default), 1 = input 2
+  std::atomic<int> mInputSel{0}, mReturnSel{1}, mSendSel{1};   // channels from 0, as chosen
+  // The channels that are the guitar input, the RETURN and (in PROFILER mode) the SEND: as chosen, if the audio interface has them.
+  // A plug-in has two of each: the RETURN is the input that is not the guitar, the SEND the right output.
+  struct Jacks { int guitar, ret, send, outs; };   // outs: how many outputs there are
+  Jacks UsedJacks() const;
   void UpdateStatusText();
   void ToggleRmLink();
   void UpdateRmLinkButton();
@@ -198,14 +202,15 @@ private:
   double mHostSampleRate = 44100.0;
   kernamp::HostRateBridge mHostRate;
   bool mHostRateOn = false;                // mHostRate is set up for the current host rate
-  std::vector<double> mHrIn0, mHrIn1, mHrOut0, mHrOut1, mHrOut2;   // host-rate scratch for it
+  std::vector<double> mHrIn0, mHrIn1, mHrOut[kernamp::HostRateBridge::kOuts];   // host-rate scratch for it
   std::chrono::steady_clock::time_point mNoAudioSince{};   // UI: kWarming without an audio block since then
   double mDspFramesAccum = 0.0;          // fractional 44.1k frames carried across blocks
 
   std::vector<int32_t> mDspIn;           // mono 24-bit input @ 44.1k
   std::vector<int32_t> mDspOutL, mDspOutR; // stereo 24-bit output @ 44.1k
-  // PROFILER mode: the Return (input R -> RX slot 2) and the Send (TX slot 0 -> output R), 24-bit @ 44.1k
+  // PROFILER mode: the Return (-> RX slot 2) and the Send (TX slot 0 ->), 24-bit @ 44.1k
   std::vector<int32_t> mDspRet, mDspSend;
+  std::vector<int32_t> mDspJacks;        // KemperCore::setJackCapture, for the outputs after the first two
   std::vector<sample> mLoopBuf;          // KERNAMP_PROFLOOP: last block's Send, at the host rate
 
   // Parameter -> live NRPN. Sent from the audio thread only (no cross-thread race). We send a
@@ -217,8 +222,10 @@ private:
   // What the loaded rig itself has for each mirrored param (14-bit, -1 = not in the rig), recorded when
   // the params are seeded from the rig (UI thread) and read when an engine is primed (audio thread).
   std::atomic<int> mRigValue[kNumNrpnParams];
-  // The ones Morph plays at another value now (bits, set by OnIdle): the host's value is the rig's own and waits until Morph is back at 0
+  unsigned mRingSent = 0;                // bits: mLastSent came past the parameter, since the last rig stream (onSent)
+  // The ones Morph plays at another value now (bits, set before that value is on its way: NoteMorphed): the host's value is the rig's own and waits until Morph is back at 0
   std::atomic<unsigned> mMorphed{0};
+  void NoteMorphed();
   void SyncChangedParams(KemperCore& core);   // encode + sendSysEx changed params (audio thread)
 
 
@@ -249,7 +256,20 @@ private:
   // UI thread: NRPN address / value MSB being assembled (CC 99/98, 6), -1 = none; mode before CC 31 opened the tuner
   int mNrpnMsb = -1, mNrpnLsb = -1, mNrpnValMsb = 0, mModeBeforeTuner = -1;
   bool mTunerByVolume = false;   // the volume pedal opened the tuner
+  // Settings > MIDI, "Hold TAP for the tuner" (config.json tapTuner): CC 30
+  enum { kTapUp, kTapDown, kTapUsed } mTap = kTapUp;   // used: that press opened or closed the tuner
+  std::chrono::steady_clock::time_point mTapAt{};
+  bool mTapReleases = false;     // the pedal sends a 0 when it is released: without one a tap looks like a press that is still held
+  bool HandleTap(int value);     // UI thread, as the next one; false: not used, an ordinary TAP
+  void TapHeld();
   void HandleMidiCC(int cc, int value);   // UI thread
+  void HandleMidi();                      // UI thread: what ProcessMidiMsg stored
+  void IdleRack(int settleMs);            // UI thread: mRack.Idle, and what follows a new rig
+  // Offline bounce, audio thread: see WaitForIdle. mIdles is odd while OnIdle runs
+  void WaitForIdle(int nFrames);
+  std::atomic<uint32_t> mIdles{0};
+  double mSinceIdle = 0;                  // seconds of audio since it waited
+  bool mNoIdle = false;                   // nobody idles in this bounce
 
   // Hero spectrum analyzer: the amp output is pushed from the audio thread; the FFT runs on the
   // main thread (OnIdle). Cheap -- it never touches the DSP.

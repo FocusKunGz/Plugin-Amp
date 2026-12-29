@@ -38,7 +38,7 @@ constexpr float kTitleH = 30, kSideW = 250, kDetW = 300, kTopH = 40, kColH = 26,
 
 // columns: label, share of the width, sort key (RackEngine sort code / 2; -1 = not sortable)
 struct Col { const char* label; float w; int key; };
-const Col kCols[] = {{"Name", 0.27f, 0}, {"Date", 0.16f, 2}, {"Author", 0.14f, 1}, {"Gain", 0.1f, 4}, {"Favorite", 0.07f, -1}, {"Amp Name", 0.13f, 3},
+const Col kCols[] = {{"Name", 0.26f, 0}, {"Date", 0.17f, 2}, {"Author", 0.14f, 1}, {"Gain", 0.1f, 4}, {"Favorite", 0.07f, -1}, {"Amp Name", 0.13f, 3},
                      {"Cabinet Name", 0.13f, -1}};
 const Col kPerfCols[] = {{"#", 0.07f, -1}, {"Name", 0.31f, -1}, {"Date", 0.21f, -1}, {"Author", 0.17f, -1}, {"Comment", 0.24f, -1}};
 constexpr float kCardH = 81, kCardLowH = 42, kCardHeadH = 24;   // a slot card of the right column (low on the Rigs page), and its title row
@@ -422,8 +422,8 @@ void RigManagerView::drawDetails(IGraphics& g) {
     kv("File", file ? baseName(path) : std::string());
     y += 6;
     section("Amp");
-    kv("Name", r.ampTag);
-    kv("Cabinet", r.cabTag);
+    kv("Name", r.ampTag, file ? 16 : -1);
+    kv("Cabinet", r.cabTag, file ? 32 : -1);
     kv("Gain", r.gain >= 0 ? fw.formatValue("Stack/Amp/Gain", r.gain) : std::string());
   }
   if (pi < 0) return;
@@ -494,7 +494,10 @@ void RigManagerView::drawChain(IGraphics& g) {
     const bool amp = c.chain == 4;
     const uint32_t rgb = st.moduleLed[(size_t)c.mod].rgb;
     IColor col = kDim;
-    if (open && !empty && on && rgb > 1) col = IColor(255, (rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
+    if (open && !empty && on && rgb > 1) {
+      col = IColor(255, (rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
+      if (0.3f * col.R + 0.59f * col.G + 0.11f * col.B < 80.f) col = IColor(255, (2 * col.R + 255) / 3, (2 * col.G + 255) / 3, (2 * col.B + 255) / 3);   // the blue and red ones: hardly readable on the grey
+    }
     else if ((amp || cab) && on) col = kText;
     const auto fixedOn = c.part ? L.fixedOn[(size_t)c.part - 1] : std::vector<std::string>();
     if (!fixedOn.empty()) col = kText;
@@ -545,7 +548,7 @@ void RigManagerView::drawChain(IGraphics& g) {
     const float tx = m_morphBar.L + m_morphBar.W() * (float)m_engine.MorphPosition() / 16383.f;
     g.FillRoundRect(IColor(255, 70, 70, 74), IRECT(tx - 6, m_morphBar.T - 4, tx + 6, m_morphBar.B + 4), 2.f);
     g.DrawRoundRect(IColor(255, 170, 170, 176), IRECT(tx - 6, m_morphBar.T - 4, tx + 6, m_morphBar.B + 4), 2.f, nullptr, 1.f);
-    g.DrawText(IText(11.f, kDim, "Roboto-Regular", EAlign::Near, EVAlign::Middle), "Morph", IRECT(m_morphBar.L + 6, m_morphBar.T, m_morphBar.L + 60, m_morphBar.B));
+    g.DrawText(IText(11.f, kDim, "Roboto-Regular", EAlign::Near, EVAlign::Middle), "Morph", IRECT(m_morphBar.L + 10, m_morphBar.T, m_morphBar.L + 64, m_morphBar.B));
     m_hits.push_back({m_morphBar.GetPadded(8.f), 14, 0});
   }
   const float sbW = 8.f;
@@ -962,7 +965,7 @@ void RigManagerView::edit(int kind, int id, const IRECT& r, const std::string& p
   std::string was = m_search;
   if (kind == 1) {
     const auto& i = m_engine.Info(path);
-    was = id == 1 ? i.name : id == 2 ? i.author : i.comment;
+    was = id == 1 ? i.name : id == 2 ? i.author : id == 16 ? i.ampTag : id == 32 ? i.cabTag : i.comment;
   } else if (kind == 2) {
     const Performance& p = m_engine.Performances().at((size_t)perf);
     if (p.unused && id != 16384) return;   // a name makes it a performance
@@ -1213,7 +1216,7 @@ void RigManagerView::importPerformance() {
   if (file.GetLength() == 0) return;   // cancelled
   std::string err;
   const int id = m_engine.ImportPerformanceFile(file.Get(), err);
-  m_note = id ? "performance imported as position " + std::to_string(id) : err;
+  m_note = err;
   m_tab = 1;
   m_search.clear();
   refresh();
@@ -1222,7 +1225,11 @@ void RigManagerView::importPerformance() {
     // ("New Performance"); the imported one was never entered.
     const auto& lib = m_engine.Performances();
     for (int r = 0; r < rowCount(); ++r)
-      if (lib.at((size_t)m_perfRows[(size_t)r]).bankId == id) { load(r); break; }
+      if (lib.at((size_t)m_perfRows[(size_t)r]).bankId == id) {
+        m_note = "performance imported as position " + std::to_string(m_perfRows[(size_t)r] + 1);
+        load(r);
+        break;
+      }
   }
   SetDirty(false);
 }
@@ -1355,8 +1362,8 @@ void RigManagerView::OnMouseWheel(float x, float y, const IMouseMod& mod, float 
       SetDirty(false);
       return;
     }
-  if (chainRect().Contains(x, y)) { m_modScroll -= d > 0 ? 1 : -1; SetDirty(false); return; }   // clamped when drawn
-  m_scroll = std::max(0, std::min(m_scroll - (int)std::lround(d * 3), std::max(0, rowCount() - visibleRows())));
+  if (chainRect().Contains(x, y)) { m_modScroll -= m_wheel.take(d); SetDirty(false); return; }   // clamped when drawn
+  m_scroll = std::max(0, std::min(m_scroll - m_wheel.take(d * 3), std::max(0, rowCount() - visibleRows())));
   SetDirty(false);
 }
 
@@ -1375,6 +1382,8 @@ void RigManagerView::OnTextEntryCompletion(const char* str, int valIdx) {
   if (e.kind == 0) {
     m_search = text;
     m_scroll = 0;
+  } else if (!IsRigText(text)) {
+    m_note = std::string("not stored: ") + kRigTextOnly;
   } else if (text != e.was && !(text.empty() && (e.id == 1 || (e.id >= 16384 && e.id < 16390)))) {   // written at once; a name is never empty
     if (e.kind == 1) setTag(e.path, e.id, text);
     else if (e.kind == 3) said(m_engine.StorePreset(text), "preset stored: " + text);

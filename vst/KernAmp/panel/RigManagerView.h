@@ -147,6 +147,7 @@ class RigManagerView : public iplug::igraphics::IControl {
   std::vector<std::string> m_rows;            // rig paths, in display order
   std::string m_search;
   int m_scroll = 0;
+  WheelSteps m_wheel;
   std::string m_selRig;                       // the rig chosen in the list, "" = none: the loaded one
   int m_perf = 0, m_perfPlaying = -1;         // shownPerf()
   iplug::igraphics::IRECT m_perfName;         // where its name is drawn

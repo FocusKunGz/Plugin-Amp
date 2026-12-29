@@ -82,7 +82,11 @@ void Resampler::Reset() {
 
 int Resampler::Process(const double* const* in, int n, std::vector<double>* out) {
   if (!Valid()) return 0;
-  for (int c = 0; c < mCh; ++c) mHist[(size_t)c].insert(mHist[(size_t)c].end(), in[c], in[c] + n);
+  for (int c = 0; c < mCh; ++c) {
+    auto& h = mHist[(size_t)c];
+    if (in[c]) h.insert(h.end(), in[c], in[c] + n);
+    else h.insert(h.end(), (size_t)n, 0.0);
+  }
   const size_t size = mHist.empty() ? 0 : mHist[0].size();
   int produced = 0;
   while (mNext < size) {
@@ -91,7 +95,7 @@ int Resampler::Process(const double* const* in, int n, std::vector<double>* out)
     for (int c = 0; c < mCh; ++c) {
       const double* x = &mHist[(size_t)c][first];
       double acc = 0;
-      for (int k = 0; k < mTaps; ++k) acc += x[k] * coef[k];
+      if (in[c]) for (int k = 0; k < mTaps; ++k) acc += x[k] * coef[k];
       out[c].push_back(acc);
     }
     ++produced;
@@ -112,7 +116,7 @@ bool HostRateBridge::Setup(double hostRate, double dspRate, int maxBlock) {
   mIn = Resampler();
   mOut = Resampler();
   if (std::fabs(hostRate - dspRate) < 1.0) return false;
-  if (!mIn.Setup(hostRate, dspRate, 2) || !mOut.Setup(dspRate, hostRate, 3)) {
+  if (!mIn.Setup(hostRate, dspRate, 2) || !mOut.Setup(dspRate, hostRate, kOuts)) {
     mIn = Resampler();
     mOut = Resampler();
     return false;

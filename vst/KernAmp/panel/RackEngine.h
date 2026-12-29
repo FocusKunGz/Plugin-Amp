@@ -28,6 +28,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -80,6 +81,8 @@ class RackEngine {
   // and warm a fresh engine.
   // session: what Session() gave, taken back before the rig loads; empty = a new device.
   void Configure(const RackSettings& s, const std::string* session = nullptr);
+  void Rebuild(RackSettings s);   // for another model, segment folder or firmware: what plays goes on, with its changes; s.rigPath if nothing does
+  void DropPendingRig();          // a project is opened: not the rig (or list entry) chosen just before
   // What the device keeps when it is switched off, as text: its own settings, the locks (with what is locked), the soft keys
   // of the tuner and of the list windows, and the performance slot in PERFORM mode. `project`: also the rigs that are not stored
   // yet as they are now (what a project has beside its list of changed values).
@@ -172,11 +175,11 @@ class RackEngine {
   // Copies a performance file (.kipf / .kperformance, any name) into the first empty performance position.
   // Returns the position (1..125), 0 on failure (`err` says why).
   int ImportPerformanceFile(const std::string& path, std::string& err);
-  bool CanStore() const { return m_haveRig && !m_rigBytes.empty() && !IsPerfPath(m_settings.rigPath); }
+  bool CanStore() const { return m_haveRig && !m_rigBytes.empty() && !m_prof.before && !IsPerfPath(m_settings.rigPath); }
   // A loaded performance slot is stored back into that slot: STORE in performance mode (2026-11-19). WriteKipr with the
   // panel edits and string edits, then the performance is written (editPerf): one of the device's 125 (PerfBank, the
   // positions Rig Manager syncs) into <rig folder>/Performances, one read from a .kipf / .kperformance file into that file.
-  bool CanStoreSlot() const { return m_haveRig && !m_rigBytes.empty() && IsPerfPath(m_settings.rigPath) && (m_loadedBankId > 0 || !m_loadedPerfFile.empty()); }
+  bool CanStoreSlot() const { return m_haveRig && !m_rigBytes.empty() && !m_prof.before && IsPerfPath(m_settings.rigPath) && (m_loadedBankId > 0 || !m_loadedPerfFile.empty()); }
   bool StoreSlot(std::string* what = nullptr);
   // Rig Manager's "store into a performance slot" (MIDI3 Performance/Target Bank + Target Slot for Store As,
   // then Actions/Execute 11): the loaded rig with its edits into slot `slot` of the performance at library
@@ -366,6 +369,10 @@ class RackEngine {
   // A pedal whose switch latches (one message per press, 127 and 0 in turn): CC 80 (morph) and CC 75-78 (effect buttons)
   // switch on / off with the value; CC 50-54, a slot or rig each, count every message as a press
   void SetLatchPedal(bool on) { m_latchPedal = on; }   // UI thread
+  // MIDI TAP where a long press opens the tuner (KernAmp::HandleTap): MidiTap = one whole tap, no beat scanner while it is held;
+  // DropTap: it was the beginning of a long press -- a tap switches the tempo of the rig on, that is taken back
+  void MidiTap();
+  void DropTap();
   void SetSoftTap(bool on) { m_softTap.store(on, std::memory_order_relaxed); }   // TAP measured by tap() instead of the DSP
   bool FollowsHostTempo() const { return m_followHost.load(std::memory_order_relaxed); }
   bool HostTempoActive() const;                     // following, and the host gives a tempo
@@ -397,12 +404,16 @@ class RackEngine {
   bool ProfilingFromRemote(int nrpn, int value, bool& refused);
   // Audio thread: whether this block routes the Return input and the Send output (PROFILER mode).
   bool ProfilingIo() const { return Mode() == 4; }
+  void SetJackNames(const std::string& send, const std::string& ret);   // what the PROFILER page calls them
   // What the plug-in's outputs carry (Settings...; kept with the device's settings): 0 Main Out, 1 Monitor Out, 2 Direct Out,
   // 3 the headphones. Audio thread: the DSP's output slots for that (KemperCore::setOutputSlots), left * 8 + right; and
   // whether INPUT's Source is the Alternative Input -- the plug-in's other input.
-  int PlugOutput() const { return m_own.at(kPlugOutput); }
-  void SetPlugOutput(int out) { m_own[kPlugOutput] = out; syncJacks(); }
-  int OutputSlots() const { return m_outSlots.load(std::memory_order_relaxed); }
+  // Standalone app, an audio interface with more than two outputs: `pair` 1.. = its outputs 3-4, 5-6...; -1 = nothing (as at first;
+  // the pair 0 too can be set to that).
+  static constexpr int kOutPairs = 8;
+  int PlugOutput(int pair = 0) const { const int v = m_own.at(kPlugOutput + pair); return pair ? v - 1 : v < 4 ? v : -1; }
+  void SetPlugOutput(int out, int pair = 0) { m_own[kPlugOutput + pair] = pair ? out + 1 : out < 0 ? 4 : out; syncJacks(); }
+  int OutputSlots(int pair = 0) const { return m_outSlots[pair].load(std::memory_order_relaxed); }
   bool AlternativeInput() const { return m_altInput.load(std::memory_order_relaxed); }
   // Audio thread, after every renderBlock: the bytes the DSP queued for the ARM, handed to the UI thread
   // (Idle decodes them).
@@ -416,6 +427,12 @@ class RackEngine {
   // warms synchronously), then -- only if it returned an engine -- DrainWrites + render, then EndBlock.
   // budgetSec: the host block's length (nFrames / sample rate), for the Dropouts count; 0 = not measured.
   KemperCore* BeginBlock(bool offline, double budgetSec = 0);
+  // The clock of what is timed in the music (Morph's Rise / Fall, a held effect button or TAP): in an offline bounce it goes at the pace
+  // of the audio. By the wall clock a Morph took as many times longer as the bounce was faster than real time (2026-12-26).
+  std::chrono::steady_clock::time_point now() const {
+    return std::chrono::steady_clock::now() + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::nanoseconds(m_offlineAhead.load(std::memory_order_relaxed)));
+  }
+  bool Morphing() const { return m_morphRamp.on; }   // any thread: a Morph ramp is on its way (Idle moves it)
   void EndBlock();
   void DrainWrites(KemperCore& core);
   // A program change for an external MIDI device, sent when a performance slot is loaded; false: none is waiting. Every block.
@@ -424,6 +441,7 @@ class RackEngine {
   uint32_t EngineGeneration() const { return m_engineGen.load(std::memory_order_acquire); }
   // test hook: every NRPN delivered -- audio thread (ring, host tempo), or the warm-up (re-sends after Release)
   std::function<void(int nrpn, int value)> onSent;
+  std::function<void()> onMorphShown;   // UI thread: which parameters show a Morph value has changed
 
  private:
   void releaseEngine();
@@ -460,6 +478,7 @@ class RackEngine {
   // can be allocated where the old one was)
   std::atomic<uint32_t> m_engineGen{0};             // bumped by releaseEngine
   int m_tempoSent = -1;
+  std::atomic<bool> m_hostTempoIn{false};           // the DSP has the host's tempo: to be taken back once the host has none
   uint32_t m_tempoGen = 0;
   bool m_tempoFollowed = false;                     // UI: as of the last FollowHostTempo
   int hostTempoValue() const;                       // the host tempo in Patch/Tempo units, -1 if none
@@ -483,7 +502,12 @@ class RackEngine {
   int m_previewSeq = 0;
   uint32_t m_liveChanges = 0;
   // The loaded rig as it stands: its file, or what a paste made of it, and the panel's changes on top.
-  struct RigState { std::vector<uint8_t> bytes; std::map<int, int> edits; std::map<int, std::string> strings; bool modified = false; };
+  struct RigState {
+    std::vector<uint8_t> bytes;
+    std::map<int, int> edits;
+    std::map<int, std::string> strings;
+    bool modified = false, profile = false;   // profile: a new one (m_prof.unstored)
+  };
   RigState rigState() const;
   // Rigs that are not loaded from their file / slot but in this state, by rig path: the one replaceRig is changing, and in
   // PERFORM the other slots of the performance that were changed on the panel -- the device keeps them until another performance
@@ -492,6 +516,7 @@ class RackEngine {
   bool m_dropChanges = false;
   static std::string slotPath(int perf, int slot) { return "perf:" + std::to_string(perf) + "/" + std::to_string(slot); }
   struct Part;
+  struct RigStep;
   void replaceRig(RigState s, Module changed = Module::Count, const Part* part = nullptr);   // the loaded rig becomes this, one step of UNDO
   void stepRig(bool undo);                    // UNDO / REDO of such a step
   void loadChanged(RigState s);               // both: the loaded rig loads again, as this
@@ -515,6 +540,7 @@ class RackEngine {
   struct Twice { int id; bool due = false; uint16_t value = 0; size_t at = 0; };   // at: the frame it had gone in by; 0 = not yet
   Twice m_twice[3] = {{1287}, {1545}, {1546}};   // audio thread, but for the ids
   bool m_inFrame = false;                        // audio thread
+  size_t m_startAt = 0;                          // audio thread: the frame PROFILER's Start went out
   // What the engine has been told on top of its rig stream, so a new engine for the same rig can be told
   // again (Release; see warm()). m_dspWrites: UI side, the last value per NRPN queued for the DSP since the
   // rig was loaded (Configure clears it). m_replay: the copy Release hands to the next warm-up; like
@@ -592,6 +618,9 @@ class RackEngine {
   void morphButton(bool press);
   void startMorphRamp(int to);
   bool m_latchPedal = false;
+  std::set<int> m_ccDown;           // CC 30, 48, 49, 81, 82: pressed, no 0 yet
+  bool m_ccNoRelease = false;       // that pedal sends no 0 at all (HandleMidiCC)
+  bool m_ccZeros = false;           // a 0 has come from one of them
   bool m_ccSlotMorphHeld = false;   // a CC 50-54 press that was the morph button: its 0 is the release
   // CC 48 / 49 value 1 in performance mode: one step, then (held) scrolling until the 0 (inferred timing)
   struct PerfScroll { bool on = false; int dir = 0; std::chrono::steady_clock::time_point next; } m_perfScroll;
@@ -601,6 +630,7 @@ class RackEngine {
   std::string m_touchOrig;          // the soft knob being turned: its value text when the turn began (the popup's [..])
   std::atomic<bool> m_softTap{false};
   bool m_tapRelease = false;        // panel TAP: pressed, its release goes out on the next Idle (a press the DSP can see)
+  bool m_tapSwitchedOn = false;     // the last MidiTap switched the rig's tempo on
   bool m_ccTapHeld = false;         // CC 30 value 1 came, its 0 (release) not yet
   bool m_ccPerfHeld = false;        // CC 48/49 value 1 came in performance mode, its 0 stops (no second step)
   int m_midiBank = 1;               // Bank Select LSB (CC 32), 1..5: the 128-slot page the next Program Change addresses
@@ -637,11 +667,12 @@ class RackEngine {
   // the volumes 16256.. MASTER VOLUME moves; all, as the device comes), Performance/Direct Select Enable ("Perf.Load": what
   // CC 48 / 49 do in PERFORM; 0 Pending, 1 Keep Slot, 2 Slot 1), Global/MidiOutPortA, B (+ 4: their MIDI channels): whether the
   // two external devices get the program changes of the performance slots, Store/StoreSetsFavouritFlag ("Auto Favorite") and
-  // Global/InOutLedsBlue. PlugOutput() is not of the device.
+  // Global/InOutLedsBlue. PlugOutput() is not of the device (4 = nothing; its pairs after the first: 0 = nothing, 1 + what it returns).
   static constexpr int kOutLink = 100501, kPerfLoad = 100900, kMidiOut = 102000, kAutoFavorite = 200009, kLedsBlue = 200120, kPlugOutput = 300000;
   std::map<int, int> m_own = {{kOutLink, 1}, {kOutLink + 1, 1}, {kOutLink + 2, 1}, {kOutLink + 3, 1}, {kOutLink + 4, 1}, {kPerfLoad, 0},
-                              {kMidiOut, 0}, {kMidiOut + 1, 0}, {kMidiOut + 4, 0}, {kMidiOut + 5, 0}, {kAutoFavorite, 0}, {kLedsBlue, 0}, {kPlugOutput, 0}};
-  std::atomic<int> m_outSlots{2 * 8 + 3};
+                              {kMidiOut, 0}, {kMidiOut + 1, 0}, {kMidiOut + 4, 0}, {kMidiOut + 5, 0}, {kAutoFavorite, 0}, {kLedsBlue, 0}, {kPlugOutput, 0},
+                              {kPlugOutput + 1, 0}, {kPlugOutput + 2, 0}, {kPlugOutput + 3, 0}, {kPlugOutput + 4, 0}, {kPlugOutput + 5, 0}, {kPlugOutput + 6, 0}, {kPlugOutput + 7, 0}};
+  std::atomic<int> m_outSlots[kOutPairs] = {2 * 8 + 3, -1, -1, -1, -1, -1, -1, -1};
   std::atomic<bool> m_altInput{false};
   void syncJacks();                  // these two, from the settings
   void initGlobals();                // SYSTEM's "Init Globals": all device settings as the device comes
@@ -659,7 +690,9 @@ class RackEngine {
   // DSP like any write. The rig's Morph values are in the model (PanelModel::MorphTargets).
   double m_morphAcc = 0;               // fractional steps of EditMorphTarget
   int m_morphPos = 0;
-  struct MorphRamp { bool on = false; int from = 0, to = 0; double seconds = 0; std::chrono::steady_clock::time_point start; } m_morphRamp;
+  std::atomic<int64_t> m_offlineAhead{0};                  // ns, for now()
+  std::chrono::steady_clock::time_point m_offlineAt{};     // audio thread: the last offline block
+  struct MorphRamp { std::atomic<bool> on{false}; int from = 0, to = 0; double seconds = 0; std::chrono::steady_clock::time_point start; } m_morphRamp;
   void setMorph(int position);
   void sendMorph();
   double morphRampSeconds(bool rise) const;
@@ -673,6 +706,7 @@ class RackEngine {
   std::vector<uint8_t> m_dspMsg;                    // UI: the frame being assembled
   void pollDsp();
   void onDspValue(int id, int v);
+  std::chrono::steady_clock::time_point m_dspBehind;   // UI: a rig is on its way to the DSP; what it reports until it answers (16097), or until then, is about the one before
   std::chrono::steady_clock::time_point m_gainShown;   // UI: after a rig change, when the DSP's reports of the amp model's gain count
   int m_gainLate = -1;                                 // the last report before that
   void onDspBlob(int bank, const std::vector<uint8_t>& data);
@@ -686,6 +720,12 @@ class RackEngine {
     std::map<int, std::vector<uint8_t>> burstBlobs, blobs;
     bool changed = false;
     bool muted = false;                             // ON/OFF: the reference amp is silent (muteReference)
+    std::shared_ptr<RigStep> before;                // the rig at Start, while the measurement runs
+    std::map<int, int> values;                      // what the DSP has set since
+    bool unstored = false;                          // a new profile that is in no file yet
+    bool keepPage = false;                          // noProfile loads the rig again
+    bool made = false;                              // the engine plays a profile that m_stream does not have
+    std::chrono::steady_clock::time_point late;     // PROFILER was left while it refined: until then the refined profile can still come
     int generation = 0;                             // +1 for every complete blob set from the DSP
   } m_prof;
   std::atomic<bool> m_inClip{false};
@@ -693,10 +733,16 @@ class RackEngine {
   std::chrono::steady_clock::time_point m_dspHeardAt, m_lightsAt, m_clipUntil;
   void updateLights();
   std::atomic<float> m_sendPk{0.f}, m_retPk{0.f};   // peaks since the UI last looked (linear, audio -> UI)
+  std::string m_sendJack = "Right output", m_returnJack = "the right input";
   float m_sendDb = -120.f, m_retDb = -120.f;        // UI: shown levels (peak hold with a fall-off)
   std::chrono::steady_clock::time_point m_meterAt;
   void sendNrpn(int n, int v);                      // straight to the DSP, model updated, not an edit
   void profilingButton(int i);
+  void noProfile(ProfPhase then, int status);
+  void newProfile();
+  void stopProfiling();
+  bool ownFile() const { return IsFilePath(m_settings.rigPath) && !m_prof.unstored; }   // the loaded rig is that file's: its names go into it at once
+  bool hasCabinet() const { return m_panel.Value(nrpn("Stack/Cabinet/Type"), 1) != 0; }   // the DSP sets 0 for a Direct Amp profile
   void muteReference(bool on);
   void updateProfilingView();
   std::string browseFolder() const;   // the rig folder (also while a performance slot is loaded)
@@ -722,6 +768,7 @@ class RackEngine {
   void reloadSlot() { SelectRig(m_settings.rigPath); m_forceReload = true; }   // the loaded slot holds another rig now
   PerformanceLibrary m_perfLib;
   int m_perfIndex = 0, m_perfSlot = 0;
+  int m_perfId = 0;              // PerfBank id of the performance at m_perfIndex, 0 = a file's / none chosen yet
   std::string m_browseRig;            // the last rig file loaded (to return to from performance mode)
 
   const RigInfo& rigInfo(const std::string& path) const;
@@ -751,6 +798,7 @@ class RackEngine {
   std::string rigTag(int id) const;                  // a string of the loaded rig as it stands
   std::unique_ptr<Performance> m_perfClip;           // Arrange: COPY
   bool putPerformance(int index, const Performance& from);
+  void replaced(int index);
   const std::vector<uint8_t>* changedRig(int slot) const;   // another rig in that slot of the selected performance, not stored yet
   std::vector<std::string> m_rigs;       // Rigs, Parts from rigs, Snapshots: the files
   std::vector<Preset> m_presets;         // Effects, Parts
@@ -787,7 +835,7 @@ class RackEngine {
   void showStore(Dlg d);
   bool exportRig(std::string& path);    // PERFORM: the loaded rig as it stands, as a new file in the rig folder
   // Dlg::Name: the name is typed into a field over the display (RackHost::TextWanted), a key then does it
-  enum class Naming { RigAs, Rig, PresetAs, Preset } m_naming = Naming::Rig;
+  enum class Naming { RigAs, Rig, PresetAs, Preset, NewRig, NewAmp, NewCab } m_naming = Naming::Rig;   // New...: of a new profile
   std::string m_typed;
   bool m_typing = false;                // the panel is to open that field
   void askName(Naming what, const std::string& name);

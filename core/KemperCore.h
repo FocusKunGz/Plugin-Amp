@@ -294,6 +294,12 @@ public:
     // (the default), 6 / 7 headphones L / R, 4 / 5 nothing. S/PDIF Out is on the other core and not emulated.
     void setOutputSlots(uint32_t l, uint32_t r);
 
+    // All of these slots at once (2026-12-27: Main, Monitor, ... on different outputs of an audio interface), for the next
+    // renderBlock() calls: buf[frame * kJackSlots + slot], as early as outL / outR (setOutputLookahead). Holds at least
+    // `n` frames, caller-owned; nullptr = off.
+    static constexpr uint32_t kJackSlots = 8;
+    void setJackCapture(int32_t* buf);
+
     // DSP -> ARM: the bytes the firmware queued for the ARM since the last call (at most `max`; the rest stay
     // for the next call). The firmware writes them, left-justified, into its SHI transmit ring (X:$3C000,
     // modulo 5000, write pointer X:$23 -- 14.2.x); this reads that ring on its own read pointer, which starts

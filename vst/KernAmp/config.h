@@ -18,7 +18,13 @@
 #define SHARED_RESOURCES_SUBPATH "KernAmp"
 
 // Mono OR stereo in -> stereo out (main out = DSP TX slot2 / slot3; in PROFILER mode right in = Return, right out = Send).
+// The standalone app has up to 16 inputs and outputs (2026-12-27): it opens as many as the audio interface has, and the Settings page
+// says what they are for. In a plug-in more buses would change the layout in existing projects.
+#if defined(APP_API)
+#define PLUG_CHANNEL_IO "16-16"
+#else
 #define PLUG_CHANNEL_IO "1-2 2-2"
+#endif
 
 #define PLUG_LATENCY 0
 #define PLUG_TYPE 0
@@ -37,8 +43,8 @@
 #define PLUG_FPS 60
 #define PLUG_SHARED_RESOURCES 0
 // Host resizing on (2026-11-19): with it off, a VST3 host that resizes the view after the plug-in asked for it
-// (the Size menu: IGraphics::Resize -> plugFrame->resizeView -> view->onSize) got kResultFalse from iPlug2's
-// onSize and put the window back -- the Size menu worked in the app only. KernAmp turns any host size into a
+// (the window size setting: IGraphics::Resize -> plugFrame->resizeView -> view->onSize) got kResultFalse from iPlug2's
+// onSize and put the window back -- it worked in the app only. KernAmp turns any host size into a
 // scale of the fixed 1400 x 440 layout (OnParentWindowResize) and keeps the aspect (ConstrainEditorResize).
 #define PLUG_HOST_RESIZE 1
 #define PLUG_MIN_WIDTH (PLUG_WIDTH * 2 / 5)

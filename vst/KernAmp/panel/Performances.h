@@ -42,7 +42,10 @@ class PerformanceLibrary {
   void load(const std::string& fwDir, const std::string& rigFolder);
   void invalidate() { m_loadedFolder.clear(); m_loadedStamp.clear(); m_loadedFw = "\x01"; }   // a .kipf / .kperformance file changed
   size_t size() const { return m_perfs.size(); }
-  const Performance& at(size_t i) const { return m_perfs[i]; }
+  const Performance& at(size_t i) const {   // an empty one when it is gone: its file was deleted, or another rig folder has fewer
+    static const Performance none;
+    return i < m_perfs.size() ? m_perfs[i] : none;
+  }
   const std::string& error() const { return m_error; }
 
   // wraps a rig event stream (no file header) as a .kipr file

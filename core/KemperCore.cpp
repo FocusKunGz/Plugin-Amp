@@ -83,6 +83,7 @@ struct KemperCore::Impl {
     uint32_t       outSlotL = 2, outSlotR = 3;   // setOutputSlots
     const int32_t* retBuf = nullptr;   // setProfilingIo: Return input -> RX slot 2
     int32_t*       sendBuf = nullptr;  // setProfilingIo: TX slot 0 (Send) capture
+    int32_t*       jackBuf = nullptr;  // setJackCapture
     uint32_t       armReadPos = ~0u;   // readDspToArm: our read pointer into the SHI transmit ring
     size_t         rxPos = 0;
     size_t         txPos = 0;
@@ -117,7 +118,7 @@ struct KemperCore::Impl {
     LookaheadEntry laHist[kLookaheadHist];
     uint64_t laMismatches = 0, laFallbacks = 0;
     bool     laRingCode = false;                     // P:$38/$39 hold the ring-walking TX interrupt (checked per block)
-    bool tapRing(size_t n, int32_t& l, int32_t& r);
+    bool tapRing(size_t n, TWord& at);
 
     // JIT state
     bool    useJit = false;
@@ -231,15 +232,16 @@ void KemperCore::Impl::installEsaiCallbacks()
         currentFrame++;
         int32_t outL = f.size() > outSlotL ? sext24(f[outSlotL][2]) : 0;  // slot2, TX2 (setOutputSlots)
         int32_t outR = f.size() > outSlotR ? sext24(f[outSlotR][2]) : 0;  // slot3, TX2
+        TWord ahead = 0;   // outputLookahead: where the ring has the frame to hand out now, 0 = this one
         if (const size_t la = cfg.outputLookahead) {
             // the frame playing now was handed out `la` frames ago: was it final then?
             auto& h = laHist[(currentFrame - 1) % kLookaheadHist];
             if (h.valid && (h.l != outL || h.r != outR)) laMismatches++;
             h.valid = false;
-            int32_t el, er;
-            if (tapRing(la, el, er)) {
-                laHist[(currentFrame - 1 + la) % kLookaheadHist] = {el, er, true};
-                outL = el; outR = er;
+            if (tapRing(la, ahead)) {
+                outL = sext24(mem.get(MemArea_Y, ahead + 2 * outSlotL));   // slot 2 TX word (setOutputSlots)
+                outR = sext24(mem.get(MemArea_Y, ahead + 2 * outSlotR));   // slot 3 TX word
+                laHist[(currentFrame - 1 + la) % kLookaheadHist] = {outL, outR, true};
             } else {
                 laFallbacks++;
             }
@@ -250,6 +252,9 @@ void KemperCore::Impl::installEsaiCallbacks()
         }
         if (sendBuf && txPos < framesToProduce)
             sendBuf[txPos] = f.size() > 0 ? sext24(f[0][2]) : 0;   // slot0, TX2: Direct Out / Send
+        if (jackBuf && txPos < framesToProduce)
+            for (uint32_t sl = 0; sl < kJackSlots; ++sl)
+                jackBuf[txPos * kJackSlots + sl] = ahead ? sext24(mem.get(MemArea_Y, ahead + 2 * sl)) : sl < f.size() ? sext24(f[sl][2]) : 0;
         txPos++;
         if (slotBuf && slotPos < slotFramesToProduce) {
             for (uint32_t sl = 0; sl < slotCapacityCount; ++sl)
@@ -316,7 +321,7 @@ void KemperCore::Impl::installEsaiCallbacks()
 //   4528 cycles per 44.1 kHz frame, i.e. less time per frame -- an estimate only: the ARM sets the PLL at run
 //   time and instructions are not cycles.
 // Returns false (caller plays the live TX sample) when r7/m7 do not look like that ring, e.g. during boot.
-bool KemperCore::Impl::tapRing(size_t n, int32_t& l, int32_t& r)
+bool KemperCore::Impl::tapRing(size_t n, TWord& at)
 {
     if (!laRingCode) return false;
     const TWord m7 = dsp.regs().m[7].toWord();
@@ -330,9 +335,7 @@ bool KemperCore::Impl::tapRing(size_t n, int32_t& l, int32_t& r)
     const TWord base = r7 & ~(span - 1);
     const TWord off = r7 - base;
     if (off >= size || (off & 15)) return false;
-    const TWord at = base + (off + size - 16 + TWord(16 * (n % (size / 16)))) % size;
-    l = sext24(mem.get(MemArea_Y, at + 2 * outSlotL));   // slot 2 TX word (setOutputSlots)
-    r = sext24(mem.get(MemArea_Y, at + 2 * outSlotR));   // slot 3 TX word
+    at = base + (off + size - 16 + TWord(16 * (n % (size / 16)))) % size;   // TX word of slot s: at + 2 s
     return true;
 }
 
@@ -558,6 +561,8 @@ void KemperCore::renderBlock(const int32_t* in, int32_t* outL, int32_t* outR, si
     d.rxPos = 0;
     d.txPos = 0;
     d.framesToProduce = n;
+    if (outL && outR) for (size_t i = 0; i < n; ++i) outL[i] = outR[i] = 0;   // a program that has died: silence, not the last block again and again
+    if (d.jackBuf) std::fill_n(d.jackBuf, n * kJackSlots, 0);
     // outputLookahead: the tap only trusts r7 while the ESAI transmit vector holds the ring-walking fast interrupt
     // (the two instruction words of `movep y:(r7)+,x:$ffffa2` / `movep x:$ffffa8,y:(r7)+`)
     if (d.cfg.outputLookahead)
@@ -818,6 +823,13 @@ void KemperCore::sendSysEx(const uint8_t* data, size_t len)
 {
     auto& d = *m_impl;
     // Append to the existing queue (may be called while a rig is loading)
+    // What has been fed goes: until 2026-12-27 the queue kept everything ever sent (about 9 KB per rig change), copied by the
+    // audio thread each time it outgrew its memory. rigMsgStart may wrap below 0: only its distance to rigPos counts.
+    if (d.rigPos == d.rigQueue.size() || d.rigPos > 0x10000) {
+        d.rigQueue.erase(d.rigQueue.begin(), d.rigQueue.begin() + (ptrdiff_t)d.rigPos);
+        d.rigMsgStart -= d.rigPos;
+        d.rigPos = 0;
+    }
     d.rigQueue.insert(d.rigQueue.end(), data, data + len);
     if (!d.rigInjecting) {
         d.rigInjecting = true;
@@ -965,6 +977,8 @@ void KemperCore::setOutputSlots(uint32_t l, uint32_t r) {
     m_impl->outSlotR = r;
     for (auto& h : m_impl->laHist) h.valid = false;   // what was handed out early came from the other slots
 }
+
+void KemperCore::setJackCapture(int32_t* buf) { m_impl->jackBuf = buf; }
 
 size_t KemperCore::readDspToArm(uint8_t* out, size_t max) {
     auto& d = *m_impl;

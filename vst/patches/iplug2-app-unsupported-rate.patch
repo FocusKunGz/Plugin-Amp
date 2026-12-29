@@ -1,0 +1,57 @@
+diff --git a/IPlug/APP/IPlugAPP_host.cpp b/IPlug/APP/IPlugAPP_host.cpp
+index 4ad8d1cf6..19fc44806 100644
+--- a/IPlug/APP/IPlugAPP_host.cpp
++++ b/IPlug/APP/IPlugAPP_host.cpp
+@@ -9,6 +9,7 @@
+ */
+ 
+ #include "IPlugAPP_host.h"
++#include <algorithm>
+ 
+ #ifdef OS_WIN
+ #include <sys/stat.h>
+@@ -424,6 +425,15 @@ bool IPlugAPPHost::TryToChangeAudioDriverType()
+   return false;
+ }
+ 
++// KernAmp patch: the sample rates that both devices have, ascending
++std::vector<uint32_t> IPlugAPPHost::CommonSampleRates(uint32_t inID, uint32_t outID) const
++{
++  const auto in = mDAC->getDeviceInfo(inID).sampleRates, out = mDAC->getDeviceInfo(outID).sampleRates;
++  std::vector<uint32_t> rates;
++  std::set_intersection(in.begin(), in.end(), out.begin(), out.end(), std::back_inserter(rates));
++  return rates;
++}
++
+ bool IPlugAPPHost::TryToChangeAudio()
+ {
+   // Skip audio initialization in no-I/O mode or screenshot mode
+@@ -486,6 +496,16 @@ bool IPlugAPPHost::TryToChangeAudio()
+ 
+   if (inputID && outputID)
+   {
++    // KernAmp patch: devices that do not have the chosen rate (44.1 kHz at the first start; many interfaces and headsets are 48 kHz
++    // only) are opened at one that both have instead of not at all, without a word
++    const std::vector<uint32_t> rates = CommonSampleRates(inputID.value(), outputID.value());
++    if (!rates.empty() && std::find(rates.begin(), rates.end(), mState.mAudioSR) == rates.end())
++    {
++      mState.mAudioSR = rates.front();
++      for (uint32_t rate : rates)
++        if (rate <= 48000)
++          mState.mAudioSR = rate;
++    }
+     // KernAmp patch: save the choice as soon as the stream runs (it was only saved when Preferences was closed with OK)
+     const bool ok = InitAudio(inputID.value(), outputID.value(), mState.mAudioSR, mState.mBufferSize);
+     if (ok)
+diff --git a/IPlug/APP/IPlugAPP_host.h b/IPlug/APP/IPlugAPP_host.h
+index 0daf493e1..9af1d4e1e 100644
+--- a/IPlug/APP/IPlugAPP_host.h
++++ b/IPlug/APP/IPlugAPP_host.h
+@@ -222,6 +222,7 @@ public:
+ 
+   bool TryToChangeAudioDriverType();
+   bool TryToChangeAudio();
++  std::vector<uint32_t> CommonSampleRates(uint32_t inID, uint32_t outID) const;   // KernAmp patch
+   bool SelectMIDIDevice(ERoute direction, const char* portName);
+   /** KernAmp patch: opens a chosen MIDI device again that was not there and now is (KernAmp::OnIdle calls it) */
+   void ReconnectMIDI();

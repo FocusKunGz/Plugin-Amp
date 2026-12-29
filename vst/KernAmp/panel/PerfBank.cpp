@@ -49,6 +49,7 @@ bool writeFile(const fs::path& p, const std::vector<uint8_t>& d, std::string& er
     std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
     if (!f) { err = "cannot write " + tmp.u8string(); return false; }
     f.write((const char*)d.data(), (std::streamsize)d.size());
+    f.close();   // a full disk shows here
     if (!f) { err = "cannot write " + tmp.u8string(); fs::remove(tmp, ec); return false; }
   }
   fs::rename(tmp, p, ec);
@@ -203,8 +204,7 @@ std::array<bool, PerfBank::kSlots> PerfBank::SlotsOn(const Perf& p) {
 }
 
 void PerfBank::SetSlotsOn(Perf& p, const std::array<bool, kSlots>& on) {
-  uint8_t* v = MetaValues(p.meta, 16384, kSlots);
-  for (size_t k = 0; v && k < kSlots; ++k) v[5 * k + 4] = on[k];
+  for (size_t k = 0; k < kSlots; ++k) SetMetaValue(p.meta, 16384 + (int)k, on[k]);
 }
 
 uint8_t* PerfBank::MetaValues(std::vector<uint8_t>& b, int want, size_t n) {
@@ -239,7 +239,7 @@ int PerfBank::MetaValue(const std::vector<uint8_t>& meta, int id) {
   const int event = valueEvent(id, n);
   const uint8_t* p = MetaValues(const_cast<std::vector<uint8_t>&>(meta), event, n);   // only read
   int v = 0;
-  for (int k = 0; p && k < 5; ++k) v = v << 7 | p[5 * (id - event) + k];
+  for (int k = 0; p && k < 5; ++k) v = (int)((uint32_t)v << 7 | p[5 * (id - event) + k]);
   return v;
 }
 
@@ -253,7 +253,9 @@ void PerfBank::SetMetaValue(std::vector<uint8_t>& meta, int id, int value) {
     meta.resize(meta.size() + 5 * n, 0);
     meta.push_back(0xF7);
   }
-  uint8_t* p = MetaValues(meta, event, n) + 5 * (id - event);
+  uint8_t* p = MetaValues(meta, event, n);
+  if (!p) return;   // a damaged file: what is behind the damage is not found
+  p += 5 * (id - event);
   for (int k = 4; k >= 0; --k, value >>= 7) p[k] = (uint8_t)(value & 0x7F);
 }
 
@@ -421,9 +423,10 @@ bool PerfBank::ImportFile(const std::string& path, int& id, std::string& err) {
   }
   std::lock_guard<std::mutex> g(g_writeMx);
   int free = 0;
-  for (int k = 1; k <= kCount && !free; ++k) {
-    refreshPerf(k);   // importLoose runs before Load has read the overlay
-    if (Unused(m_perfs[(size_t)k - 1])) free = k;
+  for (int k = 1; k <= kCount && !free; ++k) {   // the first one as listed
+    const int at = m_order.empty() ? k : m_order[(size_t)k - 1];
+    refreshPerf(at);   // importLoose runs before Load has read the overlay (and the order)
+    if (Unused(m_perfs[(size_t)at - 1])) free = at;
   }
   if (!free) { err = "no empty performance position (all 125 are used)"; return false; }
   p.overlay = true;

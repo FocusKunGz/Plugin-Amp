@@ -73,6 +73,7 @@ struct Rig {
   std::mutex m;
   bool dspReports = false;       // hand the DSP's reports to the engine after every block, as the plugin does
   size_t muteFrames = 0;         // the next frames rendered get silence (the looped input still advances)
+  std::vector<int32_t> jacks;    // the last window of the outputs 3-4 of an audio interface, left and right in turn
   bool second = false;           // the plug-in's second input gets the looped input too, muted or not
 
   explicit Rig(RackEngine& eng) : e(eng) {
@@ -85,6 +86,8 @@ struct Rig {
     std::vector<int32_t> in(B), in2(B), l(B), r(B);
     prevWindow.swap(lastWindow);
     lastWindow.clear();
+    jacks.clear();
+    std::vector<int32_t> all(B * KemperCore::kJackSlots);
     while (frames) {
       const size_t n = std::min(B, frames);
       for (size_t k = 0; k < n; ++k) {
@@ -98,12 +101,15 @@ struct Rig {
       core->setOutputLookahead(e.LiveMode() ? RackEngine::kLiveLookahead : 0);   // as the plugin does
       core->setOutputSlots(e.OutputSlots() / 8, e.OutputSlots() % 8);
       core->setProfilingIo(in2.data(), nullptr);
+      const int pair = e.OutputSlots(1);
+      core->setJackCapture(pair < 0 ? nullptr : all.data());
       e.DrainWrites(*core);
       e.SendHostTempo(*core);   // as the plugin does (no-op until a test gives a host tempo)
       core->renderBlock(in.data(), l.data(), r.data(), n);
       if (dspReports) e.AfterRender(*core);
       e.EndBlock();
       for (size_t k = 0; k < n; ++k) lastWindow.push_back(l[k] / 8388608.f);
+      for (size_t k = 0; pair >= 0 && k < 2 * n; ++k) jacks.push_back(all[k / 2 * KemperCore::kJackSlots + (size_t)(k % 2 ? pair % 8 : pair / 8)]);
       frames -= n;
     }
     return true;
@@ -693,6 +699,9 @@ int main(int argc, char** argv) {
       }
       {   // CC 48 held (value 1): one step, then scrolling until the 0 (600 ms, then every 200 ms)
         const int from = e.PerformanceIndex();
+        e.HandleMidiCC(48, 1);     // the first 0 shows that this pedal sends one: before that nothing scrolls (2026-12-27)
+        e.HandleMidiCC(48, 0);
+        e.HandleMidiCC(47, from);
         e.HandleMidiCC(48, 1);
         for (int i = 0; i < 22; ++i) { std::this_thread::sleep_for(std::chrono::milliseconds(50)); e.Idle(0); }
         e.HandleMidiCC(48, 0);
@@ -713,6 +722,18 @@ int main(int argc, char** argv) {
         e.SetLatchPedal(false);
         e.HandleMidiCC(47, from);
         check(got == "1 2 3 ", "CC 48 from a latching pedal: one step per press", got);
+        got.clear();   // a pedal that sends no 0 at all: the second press stops the scrolling the first one began, then one step each
+        std::string steps127;
+        for (int k = 0, last = from + 1; k < 4; ++k) {
+          e.HandleMidiCC(48, 127);
+          const int at = std::atoi(L.popupLabel.c_str() + 12);
+          steps127 += std::to_string(((at - last) % n + n) % n) + " ";
+          for (int i = 0; i < 16; ++i) { std::this_thread::sleep_for(std::chrono::milliseconds(50)); e.Idle(0); }
+          last = std::atoi(L.popupLabel.c_str() + 12);
+          got += std::to_string(((last - at) % n + n) % n) + " ";
+        }
+        e.HandleMidiCC(47, from);
+        check(got.substr(got.find(' ')) == " 0 0 0 " && steps127 == "1 1 1 1 ", "CC 48 from a pedal that sends only 127: a step each, no scrolling from the second press on", steps127 + "/ " + got);
       }
       {   // the tuner and OFF leave the slot loaded and MIDI goes on choosing slots; from BROWSER, PERFORM opens with the slot played last (until 2026-12-25 with slot 1)
         e.SelectPerformance(0, 2);
@@ -764,13 +785,24 @@ int main(int argc, char** argv) {
     check(d.lookahead == RackEngine::kLiveLookahead && d.lookaheadMismatches == 0 && R.rms() > -50,
           "LIVE: output 64 frames early, every early sample final, still audible",
           std::to_string(d.lookahead) + " frames, " + std::to_string(d.lookaheadMismatches) + " mismatches, " + fmtd(R.rms()) + " dBFS");
+    {   // with Constant Latency off the firmware laid its blocks out again every 4 s, a jump in the output; the looped input does not show it
+      const std::vector<int32_t> was = R.input;
+      R.input.resize(44100 * 3 + 17);
+      uint32_t x = 1;
+      for (size_t i = 0; i < R.input.size(); ++i) {   // bursts of noise that die away
+        x = x * 1664525u + 1013904223u;
+        R.input[i] = (int32_t)(0.3 * (int32_t)x / 256.0 * std::exp(-(double)(i % 30011) / 4000.0));
+      }
+      R.pos = 0;
+      R.render(10);
+      const uint64_t jumps = e.GetDspInfo().lookaheadMismatches - d.lookaheadMismatches;
+      check(jumps == 0, "no jump in the output while playing", std::to_string(jumps) + " frames");
+      R.input = was;
+      R.pos = 0;
+    }
     act(R, [&] { e.HandleKnob(RackKnob::Gain, 0.3); });
     const auto list = e.BrowseList();
     const std::string before = e.Settings().rigPath;
-    // Counted across the rig change only (2026-11-20). Until rig changes went into the running engine, the change
-    // re-warmed and the new engine's count started at 0. On 6505 #2 with this input the engine itself hands out
-    // ~70 early frames that are not final every few seconds, with or without edits (latency_probe, WAV input,
-    // 6.8 s: 70 frames at -81 dBFS output, difference -87.6 dBFS -- inaudible); that is not what this checks.
     const uint64_t mm0 = e.GetDspInfo().lookaheadMismatches;
     for (const auto& p : list) if (p != before) { e.SelectRig(p, false); break; }
     e.Idle(0);
@@ -779,6 +811,21 @@ int main(int argc, char** argv) {
     check(e.Settings().rigPath != before && d.lookahead == RackEngine::kLiveLookahead && d.lookaheadMismatches == mm0,
           "LIVE: a rig change after a GAIN edit, no mismatch from the change", e.Settings().rigPath.substr(e.Settings().rigPath.find_last_of('/') + 1) +
           ", " + std::to_string(d.lookahead) + " frames, " + std::to_string(d.lookaheadMismatches - mm0) + " new mismatches (" + std::to_string(mm0) + " before)");
+    {   // a wah (in this other rig, which is left right after): Manual and Pedal Range reach the DSP as they are, but not past the top of its sweep
+      if (e.Model().OpenModule() != Module::X) e.HandleButton(RackButton::X);
+      e.Model().SetType(1);
+      const auto send = [&](int manual, int range) {
+        e.Model().SetValue(7168 + 8, manual);
+        e.Model().SetValue(7168 + 10, range);
+        e.Flush(nullptr);
+        R.render(1);
+        return std::pair<int, int>(R.delivered[7168 + 8], R.delivered[7168 + 10]);
+      };
+      const auto mid = send(6881, 10158), top = send(16383, 16383), low = send(0, 16383);
+      check(mid == std::pair<int, int>(6881, 10158) && top == std::pair<int, int>(kWahTop, 8192) && low == std::pair<int, int>(0, 8192 + kWahTop / 2),
+            "wah: Manual and Pedal Range as in the rig, up to the end of the sweep", std::to_string(top.first) + " / " + std::to_string(low.second));
+      e.HandleButton(RackButton::Exit);
+    }
     e.SelectRig(before, false);
     e.Idle(0);
     e.SetLiveMode(false);
@@ -1560,6 +1607,24 @@ int main(int argc, char** argv) {
         R.render(3);
         e.Idle(100000);
       }
+      {   // a pedal that sends 127 only: until 2026-12-27 the DSP took the last tap for held and began to scan
+        for (int i = 0; i < 4; ++i) {
+          e.HandleMidiCC(30, 127);
+          e.Flush(nullptr);
+          R.renderFrames(11025);
+          e.Idle(100000);
+          R.renderFrames(15435);
+        }
+        const double tapped = e.TempoBpm();
+        R.render(3);
+        e.Idle(100000);
+        check(std::fabs(tapped - 100.0) < 1.0 && e.TempoBpm() == tapped && !e.Model().Value(16086, 0), "CC 30 from a pedal that sends only 127: taps, no beat scanner after them",
+              fmtd(tapped) + " bpm, 3 s later " + fmtd(e.TempoBpm()));
+        e.HandleMidiCC(30, 0);
+        e.Flush(nullptr);
+        R.render(3);
+        e.Idle(100000);
+      }
       // held: the DSP's beat scanner (Global/BeatDetectionActive reported back), off again at the release
       e.HandleMidiCC(30, 1);
       e.Flush(nullptr);
@@ -1608,6 +1673,18 @@ int main(int argc, char** argv) {
         check(t.count(nGain) && on == t.at(nGain) && half == g0 + (((on - g0) * 8192 + 0x2000) >> 14) && off == g0 && gone == g0 && e.Model().Value(nGain) == g0,
               "a Morph value set in the Rig Manager reaches the DSP with the morph on, UNDO takes it away",
               std::to_string(off) + " / " + std::to_string(half) + " / " + std::to_string(on) + ", undone " + std::to_string(gone));
+        e.EditMorphTarget(nGain, g0 > 8192 ? -0.3 : 0.3);
+        e.Model().SetValue(nGain, g0 > 8192 ? g0 - 500 : g0 + 500);
+        e.Flush(nullptr);
+        const int plays = at(16383);
+        e.Model().Undo();   // the knob's own value
+        e.Flush(nullptr);
+        R.render(1);
+        check(plays != g0 && sent(nGain) == plays && e.Model().ShownValue(nGain) == plays && e.Model().Value(nGain) == g0, "UNDO of a knob's own value with the morph on: the Morph value goes on playing",
+              std::to_string(plays) + " / " + std::to_string(sent(nGain)) + ", shown " + std::to_string(e.Model().ShownValue(nGain)) + ", own " + std::to_string(e.Model().Value(nGain)));
+        e.Model().Undo();
+        e.Flush(nullptr);
+        e.SetMorphPosition(0);
       }
       {   // with the rig's tempo on the morph times are note values and follow it (manual 14.2, "Morphing")
         const int nOn = fw.nrpnFor("Patch/TempoEnable"), nT = fw.nrpnFor("Patch/Tempo"), nRise = fw.nrpnFor("Patch/MorphRampRise");
@@ -2451,11 +2528,46 @@ int main(int argc, char** argv) {
               perf(1).bankId == firstId && e.LoadedPerformance() == p + 1 && e.PendingRig().empty(),
               "a performance is duplicated and moved to the top: the loaded one is one position further down", e.Settings().rigPath);
         check(e.InitPerformance(0) && perf(0).unused && e.UnusedPerformance() == 0, "initialized, its position is unused again");
+        {   // changes that are not stored stay with their slot when the order changes, also from the browser; imports take the first free
+            // position of the list, and play if that one is open (until 2026-12-29 none of the three)
+          auto idle = [&] { while (e.Idle(0)) {} };   // a followed slot's new path is reported first
+          e.SelectPerformance(p + 1, 0);
+          idle();
+          e.Model().SetValue(bass, 4321);
+          e.SetMode(2);
+          idle();
+          const bool moved = e.MovePerformance(p + 1, 1);
+          e.SetMode(3);
+          idle();
+          check(moved && e.LoadedPerformance() == 1 && e.LoadedSlot() == 0 && e.Model().Value(bass) == 4321 && e.Model().Edited(),
+                "moved while the browser's rig played: the slot opens with its unsaved change", e.Settings().rigPath + " " + std::to_string(e.Model().Value(bass)));
+          e.MovePerformance(1, p + 1);
+          const std::string file = tmp + "/gig.x";
+          const int free = e.UnusedPerformance();
+          e.MovePerformance(120, free);
+          const int id = perf(free).bankId;
+          e.SelectPerformance(free, 0);
+          idle();
+          std::string why;
+          const bool out = e.ExportPerformance(p + 2, file);
+          const int got = e.ImportPerformanceFile(file, why);
+          const bool again = e.PendingRig() == e.Settings().rigPath;
+          idle();
+          check(out && e.UnusedPerformance() != free && got == id && perf(free).name == perf(p + 2).name && again && trackOf(perf(free).slots[0].rig) == trackOf(perf(p + 2).slots[0].rig) && e.RigName() == e.InfoOf(perf(free).slots[0].rig).name,
+                "a performance imported into the open, empty position: the first free one of the list, and it plays", std::to_string(free + 1) + " id " + std::to_string(got) + " " + e.RigName() + why);
+          e.InitPerformance(free);
+          e.MovePerformance(free, 120);
+          e.SelectPerformance(p + 1, 0);
+          idle();
+          check(e.Performances().at(9999).name.empty() && e.Performances().at(9999).slots[4].rig.empty(), "a performance that is gone reads as an empty one");
+        }
         const std::string exported = e.ExportSlot(p + 1, 2);
         check(!exported.empty() && trackOf(bytes(exported)) == trackOf(perf(p + 1).slots[2].rig) && e.ClearSlot(p + 1, 2) &&
               perf(p + 1).slots[2].rig.empty() && !perf(p + 1).slotOn[2], "a slot's rig copied into the rig folder, the slot emptied", exported);
         check(e.SetRigFileTag(other, 5, "Somebody", err) && !e.Info(other).favourite && e.SetRigFileTag(other, 5, RackEngine::kOwner, err) && e.Info(other).favourite,
               "a favourite is a rig with the owner's name in its favourite tag, not a rig pack author's");
+        check(e.SetRigFileTag(other, 16, "Some Amp", err) && e.SetRigFileTag(other, 32, "Some Cab", err) && e.Info(other).ampTag == "Some Amp" && e.Info(other).cabTag == "Some Cab",
+              "the amplifier and the cabinet of a rig file are renamed", err);
         e.SetNames("Some Body", "");
         const bool star = e.Info(other).favourite, author = e.SetRigFileTag(other, 2, "Some Body", err);
         e.SetRigFilter(3);
@@ -2510,6 +2622,7 @@ int main(int argc, char** argv) {
       auto push = [&] { e.Flush(nullptr); R.render(1); e.Idle(100000); };
       auto stomp = [&](int slot, const char* p) { return fw2.nrpnFor("Effects/StompEffects/Stomp " + std::to_string(slot) + "/" + p); };
       e.SetMode(2);
+      while (e.Idle(0)) {}
       e.Configure(s2);
       R.render(1);
       const std::string rigA = s2.rigPath;
@@ -2778,7 +2891,8 @@ int main(int argc, char** argv) {
         RackSettings sb = s2;
         sb.rigPath = rigB;
         RackEngine d;
-        d.Configure(sb, &text);
+        const std::string old = text + "set 16291 0\n";   // Constant Latency off, in a project from before 2026-12-26: not taken over
+        d.Configure(sb, &old);
         const bool same = d.HaveRig() && amp.count(0x11) && d.Rig().blobs.count(0x11) && d.Rig().blobs.at(0x11) == amp.at(0x11) && d.Rig().blobs.at(0x31) != amp.at(0x31);
         check(d.IsLocked(Module::Amp) && same && d.Model().Value(nGain) == 2222 && d.Session() == text, "switched off and on: the locked amp plays in the next rig, with its profile", std::to_string(text.size()) + " bytes");
         click(RackButton::Lock);
@@ -2814,6 +2928,19 @@ int main(int argc, char** argv) {
               fmtd(waits.second) + " dB, then " + fmtd(down.second) + " dB");
         check(stored && unit.size() >= 2 && unit[0] == 1 && unit[1] == 1 && other == 0 && again && up.second > -6 && R.residual() < -15,
               "...stored with the rig, off in the next one, on again with this one", fmtd(up.second) + " dB when it is switched off, then " + fmtd(R.residual()) + " dB from the plain sound");
+        RackSettings mk1 = s2;   // no fixed effects there: the button must not take RIG > Transpose away (until 2026-12-27 the DSP kept it off)
+        mk1.model = "MK1";
+        e.Configure(mk1);
+        R.render(1);
+        { std::lock_guard<std::mutex> g(R.m); R.delivered.clear(); }
+        press();
+        press();
+        push();
+        R.render(2);
+        const auto still = act(R, [&] { e.Model().SetValue(nPitch, e.Model().Value(nPitch) == 52 ? 64 : 52); });
+        check(still.second > -6 && R.delivered.count(nPitch) && !R.delivered.count(nOn), "an MK 1: Transpose plays, whatever an effect button did to the MK 2's", fmtd(still.second) + " dB");
+        e.Configure(s2);
+        R.render(1);
       }
       auto tag = [&](int id) { const auto& t = e.Rig().strings; return t.count(id) ? t.at(id) : std::string("-"); };
       auto unit = [&](Module m) { std::vector<int> v; for (int n : e.Model().ModuleUnit(m)) v.push_back(e.Model().Value(n)); return v; };
@@ -2864,6 +2991,59 @@ int main(int argc, char** argv) {
         click(RackButton::Exit);
         push();   // the UNDO of the output preset too, before the next rig
       }
+      {   // a preset of our own holds what it was stored with (init.kipr's version made a chorus' Stereo an old rig's), and may keep its name when it is renamed
+        load(rigA);
+        const int nStereo = stomp(1, "StereoSpread");
+        hold(RackButton::StompA, 600);
+        e.Model().SetType(65);
+        e.Model().SetValue(nStereo, 5000);
+        const bool stored = e.StorePreset("Own Chorus");
+        const size_t n = e.Presets().size();
+        e.Model().SetValue(nStereo, 9000);
+        for (RackButton b : {RackButton::Store, RackButton::Soft1, RackButton::Soft3, RackButton::Soft1}) click(b);   // Rename, the name as it is
+        const auto list = e.Presets();
+        const auto own = std::find_if(list.begin(), list.end(), [](const RackEngine::Preset& x) { return x.name.compare(0, 10, "Own Chorus") == 0; });
+        const bool in = own != list.end() && e.LoadPreset(*own);
+        check(stored && in && list.size() == n && own->name == "Own Chorus" && own->file.find("Own Chorus.") != std::string::npos && e.Model().Value(nStereo) == 5000,
+              "a chorus preset of our own: its Stereo comes back, renamed to its own name it stays one file", own == list.end() ? "-" : own->file + " " + std::to_string(e.Model().Value(nStereo)));
+        load(rigB);
+        load(rigA);
+      }
+      {   // CC 16 switches on again what it switched off -- in that rig, not what that was in another one
+        std::string got, want;
+        e.HandleMidiCC(16, 127);
+        load(rigB);
+        for (int k = 1; k <= 8; ++k) e.Model().SetValue(stomp(k, "[EnableParam]"), 0);
+        e.HandleMidiCC(16, 127);
+        for (int k = 1; k <= 8; ++k) {
+          want += e.Model().Value(stomp(k, "Type"), 0) ? '1' : '0';
+          got += e.Model().Value(stomp(k, "[EnableParam]")) ? '1' : '0';
+        }
+        check(got == want, "CC 16 in a rig where every module is off: all on, whatever it switched off in the rig before", got + " " + want);
+        load(rigA);
+      }
+      {   // another model: the engine is made again, what plays goes on with its changes (until 2026-12-29 they were gone, and so was a performance's slot)
+        const int nDef = fw2.nrpnFor("Stack/Amp/Definition");
+        e.Model().SetValue(nDef, 1111);
+        e.SetRigString(2, "Me");
+        RackSettings mk1 = s2;
+        mk1.model = "MK1";
+        e.Rebuild(mk1);
+        const bool rig = e.Settings().rigPath == rigA && e.Settings().model == "MK1" && e.Model().Value(nDef) == 1111 && e.Model().Edited();
+        e.SelectPerformance(0, 1);
+        e.Idle(0);
+        const std::string slot = e.Settings().rigPath;
+        e.Model().SetValue(nDef, 2222);
+        e.Rebuild(s2);
+        R.render(1);
+        check(rig && e.Settings().rigPath == slot && e.Mode() == 3 && e.Model().Value(nDef) == 2222 && e.Model().Edited(), "MK 1 / MK 2: the rig and the slot go on playing with their unsaved changes",
+              e.Settings().rigPath + " " + std::to_string(e.Model().Value(nDef)));
+        e.SelectPerformance(1, 0);
+        e.SetMode(2);
+        e.Idle(0);
+        load(rigB);
+        load(rigA);
+      }
       {   // the user scales belong to the rig; the harmony effects open them, EXIT goes back there
         load(rigA);
         const int nVoice = stomp(5, "Voice1Interval"), nStep = 15104;
@@ -2910,17 +3090,20 @@ int main(int argc, char** argv) {
         load(rigA);
         const int slot = own.find("DLY") == std::string::npos ? 7 : 8;   // not what the next rig has there anyway
         const RackButton key = slot == 7 ? RackButton::Delay : RackButton::Reverb;
-        e.AssignEffectButton(1, stomp(slot, "[EnableParam]"), false);
-        const std::string mine = e.EffectButtonLed(1).what;
-        click(RackButton::Lock);
-        click(key);
-        load(rigB);
-        const std::string next = e.EffectButtonLed(1).what;
-        click(RackButton::Lock);
-        click(key);
-        load(rigB);
-        check(mine != own && next == mine, "a locked module takes its effect button along into the next rig", own + ": " + next);
-        load(rigA);
+        auto lock = [&] { click(RackButton::Lock); click(key); click(RackButton::Lock); };   // or unlock
+        for (const bool before : {true, false}) {   // assigned, then locked; and locked, then assigned (until 2026-12-27 not locked)
+          if (!before) lock();
+          e.AssignEffectButton(1, stomp(slot, "[EnableParam]"), false);
+          push();
+          const std::string mine = e.EffectButtonLed(1).what;
+          if (before) lock();
+          load(rigB);
+          const std::string next = e.EffectButtonLed(1).what;
+          lock();
+          load(rigB);
+          check(mine != own && next == mine, before ? "a locked module takes its effect button along into the next rig" : "...also when the button was assigned to it after it was locked", own + ": " + next);
+          load(rigA);
+        }
       }
       {   // the first change of a cabinet's cut after a rig was loaded counts at once (until 2026-12-24 only the second one did)
         const int nCut = fw2.nrpnFor("Stack/Cabinet/CabHighCut");
@@ -3023,10 +3206,25 @@ int main(int argc, char** argv) {
         R.render(1);
         const double main = R.rms();
         const int slots = e.OutputSlots();
+        const int vol = e.Model().Value(16258);   // Monitor's own volume: otherwise only how the effects move would tell the two apart
+        e.Model().SetGlobal(16258, vol / 2);
+        push();
+        const bool off = e.OutputSlots(1) == -1;   // the interface's outputs 3-4: nothing until they are given a jack
         e.SetPlugOutput(1);
+        e.SetPlugOutput(1, 1);
         R.render(1);
         const double monitor = R.rms();
+        bool same = off && R.jacks.size() == 2 * R.lastWindow.size();
+        for (size_t k = 0; same && k < R.lastWindow.size(); ++k) same = R.jacks[2 * k] == R.jacks[2 * k + 1] && R.jacks[2 * k] / 8388608.f == R.lastWindow[k];
         e.SetPlugOutput(0);
+        R.render(1);
+        double jack = 0;
+        for (int32_t v : R.jacks) jack += (double)v * v;
+        jack = Rig::db(jack / std::max<size_t>(1, R.jacks.size()) / 8388608.0 / 8388608.0);
+        check(same && R.rms() > main - 3 && std::fabs(jack - monitor) < 3, "outputs 3-4 of an audio interface: Monitor Out there, Main Out on 1-2", fmtd(R.rms()) + " / " + fmtd(jack) + " dBFS");
+        e.SetPlugOutput(-1, 1);
+        e.Model().SetGlobal(16258, vol);
+        push();
         R.second = true;
         R.render(1);
         R.muteFrames = 44100 * 4;
@@ -3041,7 +3239,7 @@ int main(int argc, char** argv) {
         R.muteFrames = 0;
         R.second = false;
         push();
-        check(slots == 2 * 8 + 3 && std::fabs(monitor - main) > 1 && monitor > main - 40, "the plug-in's output: Main Out, or Monitor Out with its own volume", fmtd(main) + " / " + fmtd(monitor) + " dBFS");
+        check(slots == 2 * 8 + 3 && monitor < main - 3 && monitor > main - 40, "the plug-in's output: Main Out, or Monitor Out with its own volume", fmtd(main) + " / " + fmtd(monitor) + " dBFS");
         check(silent < main - 20 && reamp > main - 6, "INPUT Source = Return: the second input plays the rig, otherwise it is not heard", fmtd(silent) + " / " + fmtd(reamp) + " dBFS");
       }
       if (e.Model().Liquid()) {   // a Liquid Profile: GAIN shows the amp model's gain and turns the Generic Gain; Restore EQ
@@ -3083,9 +3281,31 @@ int main(int argc, char** argv) {
         click(RackButton::Soft2);
         push();
         check(muted == 0 && sent(nMute) == 1, "PROFILER: ON/OFF mutes the reference amp until the next key", std::to_string(muted) + " " + std::to_string(sent(nMute)));
+        // Start and Abort at once (a double click): in one audio block they could crash the DSP program (2026-12-26)
+        click(RackButton::Soft3);
+        click(RackButton::Soft3);
+        e.Idle(0);
+        R.renderFrames(256);
+        const int first = sent(16067);
+        R.renderFrames(1024);
+        check(first == 1 && sent(16067) == 0, "PROFILER: an Abort right behind its Start waits a moment", std::to_string(first) + " " + std::to_string(sent(16067)));
         e.SetMode(2);
         push();
       }
+    }
+    {   // files that are gone, names a rig file cannot hold, a message that is not true any more
+      e.SetMode(2);
+      e.Idle(0);
+      const std::string was = e.Settings().rigPath, name = e.RigName();
+      e.SelectRig(was + ".gone.kipr");
+      const bool loads = e.Idle(0);
+      check(!loads && e.Settings().rigPath == was && e.HaveRig(), "a rig that is gone does not take the place of the one that plays");
+      check(!e.RenameRig("\xE0\xB9\x80\xE0\xB8\xAA") && e.RigName() == name, "a name the rig file cannot hold is refused, not stored as ????", e.RigName());
+      const bool out = e.ExportRig(was, tmp + "/exported.kipr");
+      check(out && e.Error().empty() && !e.ExportRig(was, tmp + "/no such folder/x.kipr") && !e.Error().empty(), "Export: an error only when there is one", e.Error());
+      std::vector<uint8_t> meta = {0x00, 0xF0, 0x7F, 0x00};   // cut off in its first event
+      PerfBank::SetMetaValue(meta, 16417, 7680);
+      check(PerfBank::MetaValue(meta, 16417) == 0, "a damaged performance is left alone");
     }
     e.SetMode(2);
     e.Idle(0);

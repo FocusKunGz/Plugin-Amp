@@ -258,9 +258,9 @@ def build_rig_payload(params, blobs, unit_sizes, unit_params, fixed_fx=False):
     # 19-26. stomps 1-8
     for nrpn in [6400, 6528, 6656, 6784, 7168, 7424, 7680, 7808]:
         vals = _pad(nrpn, params.get(nrpn, []))
-        if len(vals) > 8 and 1 <= vals[0] <= 8:   # wah Manual x 3/10: see IsSqueezedWahType in Kipr.h
-            vals = list(vals); vals[8] = (vals[8] * 3 + 5) // 10
-            if len(vals) > 10: vals[10] = (vals[10] * 10000 + 8191) // 16383   # Pedal Range: see WahRangeToDsp
+        if len(vals) > 10 and 1 <= vals[0] <= 3:   # not past the end of the wah's sweep: see IsCappedWahType in Kipr.h
+            vals = list(vals); vals[8] = min(vals[8], 15000)
+            vals[10] = min(vals[10], 8192 + (15000 - vals[8]) // 2)
         msgs.append(kwire.enc_multi(nrpn, vals))
 
     if fixed_fx:
@@ -308,7 +308,7 @@ def _build_post_rig_settings(slim=False, tempo=7680):
                                              8192, 16383, 9, 12, 9, 7, 2, 0, 0]))
         msgs.append(kwire.enc_multi(16287, [8192]))
         msgs.append(kwire.enc_multi(16288, [0, 0, 0]))
-        msgs.append(kwire.enc_multi(16291, [0]))
+        msgs.append(kwire.enc_multi(16291, [1]))
         msgs.append(kwire.enc_multi(16292, [4915, 1]))
         msgs.append(kwire.enc_multi(16300, [0, 8192]))
         msgs.append(kwire.enc_multi(16306, [0, 4915]))
@@ -316,7 +316,7 @@ def _build_post_rig_settings(slim=False, tempo=7680):
         msgs.append(kwire.enc_multi(16133, [4096, 12]))
         msgs.append(kwire.enc_multi(16077, [4096]))
     else:
-        # Full globals -- exact replica of captured boot stream
+        # Full globals -- replica of captured boot stream, except 16291 (Constant Latency): always on, see RackEngine::queueDsp
         msgs.append(kwire.enc_multi(16320, [0, 0, 0, 0, 3, 0, 0, 1]))
         msgs.append(kwire.enc_multi(16256, [8192, 8192, 8192, 8192, 16383, 8192, 0, 8192]))
         msgs.append(kwire.enc_multi(16264, [0]))
@@ -324,7 +324,7 @@ def _build_post_rig_settings(slim=False, tempo=7680):
                                              8192, 16383, 9, 12, 9, 7, 2, 0, 0]))
         msgs.append(kwire.enc_multi(16287, [8192]))
         msgs.append(kwire.enc_multi(16288, [0, 0, 0]))
-        msgs.append(kwire.enc_multi(16291, [0]))
+        msgs.append(kwire.enc_multi(16291, [1]))
         msgs.append(kwire.enc_multi(16292, [4915, 1]))
         msgs.append(kwire.enc_multi(16294, [0, 0, 0, 8192, 0]))
         msgs.append(kwire.enc_multi(16300, [0, 8192]))

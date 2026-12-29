@@ -50,21 +50,45 @@ echo "== iPlug2 patches (vst/patches/iplug2-*.patch) =="
 #   settings.ini. Now the choice stays and the device is opened when it is (back) there, and Preferences lists what is connected now.
 #   iplug2-app-twin-devices.patch (2026-12-25): a saved audio device is looked up by name; of two devices with one name (a headset: one
 #   with the inputs, one with the outputs) the first one was taken for both, and the app had no sound from the second start on.
+#   iplug2-app-unsupported-rate.patch (2026-12-27): the standalone app starts at 44.1 kHz; a device that only has 48 kHz could not be opened
+#   and there was no sound (and no message) until another rate was chosen in Preferences. Now such a device is opened at its own rate, one
+#   that the input device has too.
 #   iplug2-app-device-name.patch (2026-12-17): the real reason the standalone app never remembered the audio interface on macOS: CoreAudio
 #   names are "Manufacturer: Device" and GetAudioDeviceName returned " Device" (leading blank); settings.ini is written with the blank but SWELL's
 #   GetPrivateProfileString trims it on read, so the saved name never matched a device again. The name is now returned without the blank.
 #   iplug2-app-select-channels.patch (2026-12-17): Preferences stored the chosen input / output channel pair (in1 / out1) but InitAudio always
 #   opened the stream at firstChannel 0, so an interface with more than 2 inputs / outputs could only use 1-2. Now the stream starts at the chosen
 #   channel. Also saves settings.ini as soon as the stream is running, not only when Preferences is closed with OK.
+#   iplug2-app-wide-output.patch (2026-12-27, inputs 2026-12-28): the standalone app opened two inputs and two outputs of an audio interface.
+#   Now all it has from the chosen pair on (at most the plug-in's 16; a device that refuses that gets the pair alone), and
+#   KernAmpAppInputs / KernAmpAppOutputs tell the plug-in how many.
+#   iplug2-audio-hotplug.patch (2026-12-28): the standalone app looked for audio devices once, at the start: an interface plugged in later was
+#   not in Preferences, and the chosen one, unplugged and plugged in again, stayed silent until a restart. Now Preferences lists what is
+#   connected, and the chosen devices are opened as soon as they are (back) there. Another device is never taken by itself. Also: a device
+#   that goes away while its stream is closed no longer hangs the app.
+#   iplug2-audio-settings-page.patch (2026-12-28, after the one above): on the Mac the devices are on the plug-in's own Settings page
+#   (KernAmp/AppPrefs.cpp reads and changes them in the app's host); Preferences... (Cmd+,) opens that page, and a missing device is
+#   named in the window instead of in a message box.
+#   iplug2-rtaudio-two-devices.patch (2026-12-28), RtAudio on the Mac: a channel pair in the second or a later stream of a device (outputs
+#   3-4 of an aggregate device made of the Mac's speakers and an interface) was written with the channel count of the first stream: the
+#   sound was torn, like a bitcrusher. With the input and the output on two devices, each calls in a thread of its own and the one input
+#   block was overwritten while it was read; now a few of them wait in line. Device names are UTF-8 (the Mac's in Thai; "X's AirPods"),
+#   and an aggregate device that was changed is looked at again.
+#   iplug2-au-bypass.patch (2026-12-26): the Audio Unit's bypass switch deactivated the plug-in: the emulated DSP was torn down and bypass off meant
+#   1.5 s of silence. Also a preset name of more than 63 bytes in the state a host hands back was written past its buffer.
 #   iplug2-midi-out.patch (2026-12-24): the standalone app and the Audio Unit sent every MIDI message with three bytes; a Program
 #   Change has two, and the third was read as another Program Change (running status), to program 1. And in a VST3 host that takes
 #   no MIDI from the plug-in, the messages were kept forever.
 #   iplug2-nanovg-mtl-mipmap-nowait.patch (2026-11-20): NanoVG's Metal backend waited for the GPU after generating the
 #   mipmaps of every new texture (~2.3 ms on the UI thread); the panel re-creates its LCD texture on most frames while a
 #   long rig name scrolls. One command queue runs its buffers in order, so later draws see the mipmaps anyway.
+#   iplug2-ttc-fonts.patch (2026-12-28): a system font in a .ttc file (Thonburi, for Thai names on the Mac) could not be loaded: the tables
+#   of a face were looked up from the face, not from the start of the file.
 #   iplug2-vst3-program-change.patch (2026-12-13): iPlug2's VST3 wrapper has no Program Change in its IMidiMapping, so
 #   REAPER (which delivers PCs to a VST3 only that way) never reached ProcessMidiMsg. Adds a "Program Change" parameter
 #   (controller 130, program / 127), maps every MIDI channel to it, and reads kLegacyMIDICCOutEvent as MIDI too.
+#   2026-12-26: every point of a controller, in the order played (it took the last one per block), and value / 127 rounded (from a host that
+#   computes it in single precision half of the values arrived one too low, 1 as 0).
 #   iplug2-webview-site.patch (2026-12-22): iPlug2's macOS web view is made for a plug-in's own HTML UI; for a web site (Rig Exchange)
 #   it cancelled every key outside <input type=text> (no typing into a password field), gave Cmd+C / V / X / A to the host's menu
 #   (the standalone app has no Edit menu), took a download only by its MIME type, and lost the path of one of two downloads at a

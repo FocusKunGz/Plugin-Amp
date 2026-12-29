@@ -289,6 +289,7 @@ class PanelModel {
   const std::string& SoftAction(int i) const { return m_action[(size_t)i]; }
   struct KeyLook { bool on = false; uint8_t icon = 0; std::string label, text; };   // label: instead of the page's; text: in the place of the knob under it
   std::function<KeyLook(const std::string&)> keyLook;
+  const std::map<int, std::string>* stringEdits = nullptr;   // RackEngine's: the names that are not in the rig's file yet
   bool CanToggleOnOff() const { return OnOffNrpn(m_open) >= 0; }   // the open module has an on/off switch
   bool OpenModuleOn() const { return ModuleOn(m_open); }
   bool ModuleOn(Module m) const { const int n = OnOffNrpn(m); return n >= 0 && Value(n, 0) != 0; }

@@ -359,11 +359,12 @@ cmake --build vst/KernAmp/build --config Release --target KernAmp-vst3
   的 Profiling 状态机）：进入模式发 ProfilerArmed、Start / Abort（StopStart）、Refine / Finish（PostProfiling）、Distorted / Clean、
   监听 Kemper / 参考音箱；收 DSP 回报的状态码（文案取固件 Profiling.xml 的 profilinglist）、Return Level、新 profile 的音箱参数
   （记为音色修改）和 4 个 524 字节 blob（0x11/0x21/0x31/0x41，和音色文件里的格式相同）。STORE 把 blob 写进 .kipr（`WriteKipr` 的
-  `blobs` 参数，只替换文件里已有的 blob 事件）。软旋钮 1 = Return Level。
+  `blobs` 参数，只替换文件里已有的 blob 事件）。软旋钮 1 = Return Level。（**2026-12-28 起：测量时 DSP 设的值全部算新 profile 的，STORE 总是存成新音色并问三个名字，
+  中止 / 失败后回到原来的音色，见文末**）
   - 引擎接口：`KemperCore::setProfilingIo(ret, send)`：Return → RX slot2，TX slot0（Direct Out / Send）→ send；
     `readDspToArm()`：读固件的 SHI 发送环（DSP→ARM），`RackEngine::AfterRender` 在音频线程搬进 SPSC 环，`Idle` 里解帧。
   - 插件 I/O 保持立体声：PROFILER 模式下**右输入 = Return，右输出 = Send**（Send 不乘输出增益），左输出 = 主输出（监听）。2026-12-24 起右输入平时也是 Return / Alternative Input，见文末。
-    没有加额外总线，免得改变已有工程的总线布局。
+    （独立 App 2026-12-28 起可以选哪个输入 / 输出，见文末。）没有加额外总线，免得改变已有工程的总线布局。
   - 验证：`profile_e2e <segDir> <unpack> <rig.kipr>`：Send 经"假音箱"（直通 / 5 kHz 一阶低通）回到 Return，各做一次 Profiling
     （约 43 s 音频，arm64 约 8.5 s），状态码 7、4 个 blob、存成新音色再加载，两个 profile 的频响差：5 kHz −2.6 dB、10 kHz −5.9 dB
     （理论 −3.0 / −7.0），2.5 kHz 以下 ±0.5 dB。**没有接过真实音箱**：真机 Send / Return 的模拟电平、HAL 增益请求（16324 等，
@@ -467,7 +468,7 @@ Finish 全部走通（插件内部 Send→Return 回路）。RM 编辑器里改�
   每个 NRPN 的最后值（`m_dspWrites`，不含 16067 / 16068 这类命令），`Release` 把它交给 `warm()`，在 rig 流加载完、18000 帧稳定期之后、
   ready 之前重发；环里和 `m_unsent` 里还没送出的写入同时清掉（最新值已在重发列表里，留着会在重发之后送达，环满时还是旧值）。
   必须在稳定期之后：紧接 rig 流发送时，Soft Egg 的 Spring Reverb 关掉后和经环关掉的引擎一直差 −34 dB。
-  `Configure`（设置变化、重新预热）仍从文件开始，清空记录（2026-12-24 起设备自己的设置 `isSetting` 留着）；换音色走 `ChangeRig`（见下一条），只清掉旧音色的参数（< 16000），保留全局设置。
+  `Configure`（设置变化、重新预热）仍从文件开始，清空记录（2026-12-24 起设备自己的设置 `isSetting` 留着；2026-12-29 起换机型 / 段文件 / 固件走 `Rebuild`，没存的改动和演出槽也留着，见文末）；换音色走 `ChangeRig`（见下一条），只清掉旧音色的参数（< 16000），保留全局设置。
   `rack_e2e` 的 re-warm 部分（`--rewarm-only` 单独跑）验证。
   真实宿主里的导出没有测过；宿主若在导出时用旧的 state 调 `setState`，`UnserializeState` 会按旧 state 重建，这条路径没有改。
 - **效果器颜色表只有 183 项**（类型 0–182）：Ionosphere Reverb（183）、Spring Reverb（193）没有颜色，LED 永远不亮（`rgb > 1`
@@ -478,7 +479,7 @@ Finish 全部走通（插件内部 Send→Return 回路）。RM 编辑器里改�
 - **PROFILER 页的 Send / Return 电平表**：音频线程 `MeterProfilingIo` 记峰值，页面显示 dBFS；Return 没信号时直接提示接线。
   测试开关 `KERNAMP_PROFLOOP=1`：插件内部把上一块的 Send 回送成 Return（宿主采样率路径，含重采样）。2026-11-19 在 48 kHz 的 App 里
   这样跑完一次 Classic Profiling（码 7）。所有者实际使用时卡在 Return −16.0 dB（DSP 收不到 Return），是接线 / 路由问题。
-- **界面缩放**：配置 `uiScale`（"auto" = 1.3 倍并按屏幕缩小，或固定比例），底栏 "Size..." 菜单 50%–200%，立即生效，所有实例共用。
+- **界面缩放**：配置 `uiScale`（"auto" = 1.3 倍并按屏幕缩小，或固定比例），底栏 "Size..." 菜单（2026-12-27 起在 Settings > Display）50%–200%，立即生效，所有实例共用。
   界面测试命令 `scale <比例>` 只改窗口不写配置。注意：界面测试里换音色会把当前音色写回用户的 `config.json`，测完要恢复。
 - **换音色不重建引擎**（2026-11-20，所有者要求"切音色不卡顿"）：以前每次换音色都销毁引擎、重新预热（本机约 1.5 s 静音）。真机不会断：
   手册 "Rig Change Crossfade Time" 写明 PROFILER 在 Browse 和 Performance 模式下都在新旧音色间交叉淡化，DLY / REV 尾音延续（spillover）。
@@ -513,7 +514,7 @@ Finish 全部走通（插件内部 Send→Return 回路）。RM 编辑器里改�
   重新渲染一遍（块调度错相约 3 块后复位，`research/ringlead_probe`：正常每 64 帧写 128 个字、落在播放前 120–184 帧；事件时一次写满 0–191 帧，
   再补两块错相的），普通输出在那一刻也有一次波形跳变，Live 模式只是晚 64 帧碰到同一个跳变。解释器 = JIT，关掉 spin skip、改 instrPerFrame
   都不变；6505 #2 + 每秒循环的吉他干声（rack_e2e 的输入）严格每 176512 帧（4.003 s）一次，同一段录音连续播放 30 s 一次也没有：由输入触发，
-  推测是测试输入每秒一次的硬接缝落在块网格的特定相位上。固件为什么重新调度没查），状态栏显示 LIVE。总延迟 = 宿主输入缓冲 + 2.9 ms + 宿主输出缓冲（+ 声卡）；dsp_bench 在 32 / 64 帧缓冲下
+  推测是测试输入每秒一次的硬接缝落在块网格的特定相位上。固件为什么重新调度没查。**2026-12-26 查明并修好：是 Constant Latency 关着，见文末**），状态栏显示 LIVE。总延迟 = 宿主输入缓冲 + 2.9 ms + 宿主输出缓冲（+ 声卡）；dsp_bench 在 32 / 64 帧缓冲下
   20 s 没有超时块。工程状态升到版本 4（多了这个参数；旧版本只读 10 个参数，后面是 VST3 的旁路标志；**现在是版本 5，见文末 2026-12-24 一节**）。没在真实宿主里听过。
 - **面板灯光与配色**（2026-11-19，所有者要求）：LCD 下面 4 个软旋钮改成和 GAIN 一样的 11 颗绿色 LED 环（随数值点亮，去掉了刻度线）。
   面板上所有绿色统一到一个色相（`RackPanel.cpp` 的 `kGreenHue` = 156°，`green(饱和度, 亮度)`）：以前印刷区 154–162°、DELAY / REVERB 区和
@@ -589,7 +590,7 @@ Finish 全部走通（插件内部 Send→Return 回路）。RM 编辑器里改�
 - **独立 App 在单声道输入上不出声**（2026-11-20，所有者的 MacBook Pro 一直停在 "loading engine..."）：iPlug2 的 App 宿主总是按插件的 2 路输入去开
   输入设备，RtAudio 遇到通道不够的设备（MacBook 内置麦克风、单输入声卡）直接拒绝开流，只打一条 debug 信息；没有音频块，引擎永远不预热。
   `vst/patches/iplug2-app-input-channels.patch`（`bootstrap.sh` 在固定版本检出后自动打，已打过就跳过）：输入通道 = min(插件, 设备)，设备没有的
-  输入给静音。插件自己的状态栏在 3 s 内没有音频块时显示 "waiting for audio"（App：提示检查 Preferences > Audio），不再一直 "loading engine..."。
+  输入给静音。插件自己的状态栏在 3 s 内没有音频块时显示 "waiting for audio"（App：提示检查 Settings > Audio），不再一直 "loading engine..."。
   验证：本机没有单声道输入，用临时版本把输入限制成 1 路：开流成功、引擎就绪、有声音（临时改动已撤回）；真机 MacBook 还没试。
 - macOS：`cmake -S vst/KernAmp -B <b> -G Xcode` 可构建 APP 和 VST3（arm64，2026-11-18）。bootstrap 需要能访问 GitHub。
   iPlug2 的 post-build 会把 VST3 复制到 `~/Library/Audio/Plug-Ins/VST3/`。Windows 上新面板未构建过。
@@ -959,7 +960,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   9 永远够不到（要重开插件）。现在 `PanelModel::PressSoftButton` 按值列表（`listText` + 参数 min / max）循环并回绕。验证：`FirmwareUi` 小 harness 读出
   `MainOutputSourceList` 0..10；**没有在真机 / 宿主里按键试过**。
 - **REAPER 里 Program Change 无效**：iPlug2 的 VST3 封装的 IMidiMapping 没有 Program Change；REAPER 对 VST3 实际是改插件的 program 参数（`kIsProgramChange`，
-  只有 `NPresets() > 0` 才有）。第一版补丁只加了控制器 130 的映射，所有者反馈仍无效。现在：`kNumPresets = 128`（"Program 1..128"，只为给宿主一个程序列表，
+  只有 `NPresets() > 0` 才有）。第一版补丁只加了控制器 130 的映射，所有者反馈仍无效。现在：`kNumPresets = 128`（"Program 1..128"，只为给宿主一个程序列表（2026-12-26 起 AU 没有），
   不是真预设），补丁给 `IPlugAPIBase` 加了虚函数 `OnHostProgramChange(idx)`，`IPlugVST3_ControllerBase` 收到 program 参数时先调它，`KernAmp` 重写成存进
   `mPendingProgram`（不走 `RestorePreset`，否则会把工程状态 / 宿主参数重置）。补丁（`vst/patches/iplug2-vst3-program-change.patch`，bootstrap 自动打）同时保留
   控制器 130 映射（所有通道）和 `kLegacyMIDICCOutEvent` 输入。补丁对固定版本 `git apply --check` 通过；**没有编译整个插件，没在 REAPER 里试**。
@@ -1004,6 +1005,8 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 
 ## 2026-12-13 Settings... 菜单：MIDI 通道过滤、吉他输入选择、standalone 的音频 / MIDI 设备入口（所有者要求：让程序能调 MIDI 和 audio 设置）
 
+（**2026-12-27 起 Settings... 是一个分栏的页面；2026-12-28 起 macOS 上声卡和 MIDI 设备也在那一页选，不再有 Preferences 窗口，见文末**）
+
 - **背景**：standalone app 本来就有 iPlug2 的 Preferences 对话框（`resources/main.rc` 的 `IDD_DIALOG_PREF`：驱动、输入 / 输出设备、buffer、采样率、
   输入 / 输出声道、MIDI 输入 / 输出设备和通道；Windows 在 File > Preferences，macOS 在 KernAmp > Preferences…，⌘,）。VST3 / AU 的音频设备由宿主管，插件里没法选。
   插件本身以前收所有 MIDI 通道（omni），没有通道过滤，也不能选哪一路输入是吉他。
@@ -1011,9 +1014,9 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   - 底栏新增 **Settings...** 按钮（`kCtrlSettingsBtn`，在 Size... 后面），弹出一个扁平菜单（子菜单在各平台报告选择的方式不一样，所以没用）：
     MIDI channel（Omni / 1..16）、Guitar input（Input 1 (L) / Input 2 (R)）、仅 standalone（`APP_API`）：**Audio / MIDI devices...**，
     调用 `KernAmpOpenAppPreferences()`（新文件 `AppPrefs.cpp`，只在 `APP_API` 下有内容）：往主窗口 `PostMessage(gHWND, WM_COMMAND, 40006 /*ID_PREFERENCES*/)`，即打开 iPlug2 自带的 Preferences（用 Post，因为它是模态框而这里在弹出菜单的回调里）。第一版把这段直接写在 `KernAmp.cpp` 里，macOS CI 报 `unknown type name 'HWND'` / `WM_COMMAND` 未声明（KernAmp.cpp 看不到 SWELL 类型），所以挪到单独的文件，那里才 include `IPlugSWELL.h`（Windows 是 `<windows.h>`）。
-  - `KernAmpConfig`：新增 `midiChannel`（"0".."16"，0 = omni）和 `inputChannel`（"1" / "2"），读写 config.json，所有实例共用；非法值保持默认。
+  - `KernAmpConfig`：新增 `midiChannel`（"0".."16"，0 = omni）和 `inputChannel`（"1" / "2"；2026-12-28 起到 "16"，另有 `returnInput` / `sendOutput`，见文末），读写 config.json，所有实例共用；非法值保持默认。
   - `KernAmp::ProcessMidiMsg`：`mMidiChan != 0` 时丢掉其它通道的消息（Program Change、CC 都过滤）。`mMidiChan` / `mInputSel` 是 `std::atomic<int>`，音频线程只读。
-  - `KernAmp::ProcessBlock`：`mInputSel == 1` 且至少 2 路输入时，用本地指针对把 inputs[0] / inputs[1] 对调（吉他 = 输入 2，输入 1 变成 PROFILER 模式的 Return）。不改宿主的数组。
+  - `KernAmp::ProcessBlock`：`mInputSel == 1` 且至少 2 路输入时，用本地指针对把 inputs[0] / inputs[1] 对调（吉他 = 输入 2，输入 1 变成 PROFILER 模式的 Return）。不改宿主的数组。（2026-12-28 起由 `KernAmp::UsedJacks` 决定，见文末。）
 - **怎么检查的**：`KernAmpConfig.cpp` 单独编译并做了写入 → 读出往返（含引号转义）；iPlug2 固定版本（5c2df9d）里核对了 `IPopupMenu::Item` 的 `kTitle` / `kChecked`、`AddSeparator`、
   `IMidiMsg::Channel()`、`ID_PREFERENCES` 的处理（`IPlugAPP_dialog.cpp`）和 gHWND 是全局符号（`IPlugAPP_main.cpp`）。
 - **没有检查的（如实）**：**KernAmp.cpp / KernAmp.h 的改动没有编译**（本机没有 iPlug2 / VST3 SDK / macOS / Windows 工具链），没有在 DAW 或 standalone 里点过。需要所有者先本地编译：
@@ -1044,7 +1047,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - **记住音频接口**（补丁 `vst/patches/iplug2-app-keep-device.patch`，应用顺序：`app-input-channels` → `app-keep-device` → `app-vector-chunks`，三个都在临时仓库里对固定版本按顺序 `git apply --check` 通过）：
   iPlug2 本来就把设备名写在 `settings.ini`（`~/Library/Application Support/KernAmp/` 或 `%LOCALAPPDATA%\KernAmp\`），但启动时找不到已保存的设备（接口还没插、没就绪）就换成系统默认设备，
   **并且用默认设备名覆盖 `settings.ini`** —— 声音走内置扬声器，选择也丢了。现在：启动前 `settings.ini` 里已经有 `outdev` 时（`mSavedDevices`），找不到的输入 / 输出设备不再换成默认，也不写回；
-  音频保持关闭并弹出说明（接上后重启，或在 Preferences 里选）。第一次运行（没有 `settings.ini`）仍用默认设备。
+  音频保持关闭并弹出说明（~~接上后重启~~ 2026-12-28 起接上就自动开始，macOS 上也不再弹窗，见文末；或在 Settings > Audio 里选）。第一次运行（没有 `settings.ini`）仍用默认设备。
 - **没有检查的**：没编译、没在 macOS / Windows 上运行；接口拔掉后的弹窗文案、状态栏提示（"waiting for audio ... check Preferences"）没看过。已经被旧版本覆盖成内置扬声器的用户要在 Preferences 里重新选一次并点 OK。
 
 ## 2026-12-13（补充）PERFORM 模式 Program Change 的"就近"改为插件和 standalone 都一样（所有者要求）
@@ -1176,7 +1179,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   回到调音器之前的页面。（下面这句已被文末“自己找 bug”一节取代：回到上次的槽。）再就是 PERFORM 入口原先走 250 ms debounce（`StepPerformance(0)` → `selectPerf(..., true)`），现在 `RackEngine::SetMode` 里把 `m_pendingAt` 往前拨 1 小时，立即加载
   （harness：修前 636 ms 音频后才应用，修后 3 ms）。验证：harness（EQ 页 + 软旋钮转 3 秒后 SetMode）修前 `home=0`，修后 `home=1`。**没有**在 UI 里点过。
   没改的：rig 流本身进 DSP 要 ~0.4–0.7 s（见下面的掉块），这是 DSP 加载时间，不是 UI 延迟。
-- **input glitch（48 kHz / 128）——没有找到根因**。查了什么：
+- **input glitch（48 kHz / 128）——没有找到根因**（**2026-12-26 找到：Constant Latency，每 4 s 一次，见文末**）。查了什么：
   1. `HostRateBridge`（147/160 重采样 + FIFO）单测：48k / 96k / 88.2k，块 32–512：`Underruns() == 0`，正弦输出的最大样点间步长等于理想值（没有不连续）。
   2. 整条链（重采样桥 + 真实固件 DSP，14.2.2，一个出厂 rig，拨弦信号）在 64 / 128 / 480 帧的宿主块下输出 **逐位一致**；44.1k 下 512 / 64 / 128 / 117·118 交替也逐位一致。
      所以采样路径、块大小切分、`KemperCore::renderBlock` 在稳态下没有问题（`renderBlock` 只有预热阶段会多跑几百帧：输入补 0、输出丢弃，实时和换 rig 时都没出现，量过）。
@@ -1208,6 +1211,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - **standalone 的音频设备**（补丁 `vst/patches/iplug2-app-select-channels.patch`，应用顺序 input-channels → keep-device → select-channels → vector-chunks，四个在固定版本上依次 `git apply` 通过）：
   (1) Preferences 里选的输入 / 输出声道（`in1` / `out1`）以前只存进 `settings.ini`，`InitAudio` 一直 `firstChannel = 0`，所以多于 2 路的接口只能用 1–2。现在流从选中的声道开始
   （输入 = min(插件输入, 设备输入 − first)；输出为了放下插件的全部输出，起点会前移）。Preferences 的 L 选项选的是一对（R 固定 = L + 1，iPlug2 的 TEMP 写法），所以选 3 = 声道 3 / 4。
+  （**(1) 已被 2026-12-28 取代**：总是从第一个通道开始全部打开，用哪几个在 Settings 里选，见文末。）
   (2) 流成功启动后立即 `UpdateINI()`（原来只在 Preferences 用 OK 关闭时才写）。所有者说“重开不记得接口”：我没能确定原因，这是我找到的唯一一处保存时机的缺口，**没有复现**。
   (3) “拔掉旧接口才弹警告”：那是上次加的 keep-device 补丁的设计（保存的设备不在就不换成默认，保持静音并提示）。没改。
   **没有编译、没有在 macOS / Windows 上运行。**
@@ -1217,9 +1221,11 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   可选的处理：把 Wah 的 Manual 旋钮夹到约 15800（偏离固件），或等真机对照。
 - 测试工具（都在 scratchpad，不在仓库）：改过的 `render.cpp`（打印 slot 2 / 3 的 RMS）、`kipr2stream.build_stream` 打补丁改 Stomp D 的参数。
 - **Wah Manual（补充，2026-12-17）**：所有者认为是模拟器错误，不要夹值。曾做过夹到 15800 的提交，已撤销、没推送。频谱（白噪声，同一 rig，slot 2，平均 FFT 能量 dB，频段 100–500 / 0.5–1.5k / 1.5–3k / 3–6k / 6–12k / 12–20k Hz）：Manual 8192 = 9 / 13 / 2 / −7 / −53 / −81，峰在约 0.8 kHz；15000 = −8 / −13 / −8 / −2 / −26 / −61，峰约 3.5 kHz；15800 = −13 / −30 / −24 / −25 / −57 / −74；16383 = −36 / −47 / −43 / −38 / −69 / −84（平坦、整体很低）。峰值先随 Manual 上移到约 3.5 kHz，再没有继续上移而是整体塌掉，像系数计算数值溢出，不像滤波器只是移到了更高频率；所以倾向于模拟器算术错误，但**还没定位到出错的指令**（需要追踪 wah 系数设计子程序，对比 Manual 15000 与 16383 的系数内存）。
-- **Wah Manual 最大值（2026-12-17，取代上一条"没有改任何东西"）**：用 `-int` + 内存写钩子 / 每条指令回调追到了原因：DSP 把 Manual 值（X:$7F4）经 P:$48DF 节点查 Y:$400A3 起的 9 项音高表（`ed 09 15 21 2d 39 45 51 6d`，每项 `…0F86`，首尾两格步长 0x1C、中间 0x0C；表在固件段文件里，不是模拟器生成的）线性插值，结果交给 P:$20F4 的系数设计器。Manual 16383 → 表最后一项 0x6D0F84，设计器输出 Y:$3B ≈ −0.99、Y:$3C ≈ −0.49（共振在 Nyquist 附近），15000 → 0x5A2386、Y:$3B ≈ −0.03；整个输入→输出链除这几个值外状态完全相同（静音输入下三次运行只有 X:$7F4 / $9CB 不同）。**没有找到模拟器算术错误的证据**：表和设计器的输入都按固件写的算，也没有真机对照，所以不能断定真机在 Manual 10 也是静音的。所有者认为是模拟器问题并要求"无论如何声音不要消失"，所以加了一个**只作用于发给 DSP 的值**的上限：Wah Wah（类型 1）的 Manual（单元偏移 8）发给 DSP 前取 `min(v, kWahManualMax = 14000)`（`Kipr.h`）；模型 / UI / 音色文件 / STORE 保留原值。位置：`Kipr.cpp` 的 `limitWahManual`（rig 流）、`tools/kipr2stream.py`（`WAH_MANUAL_MAX`，两边保持一致）、`RackEngine::queueDsp`（面板 / 自动化的实时写入；Wah 的类型取模型里同一槽的当前类型）。14000 是按白噪声测的：Manual 8192 / 14000 / 15000 / 15800 / ≥15900 = −24.5 / −28.7 / −37.8 / −54.1 / −72.7 dBFS（slot 2，BM - Mars YM 100 dist，14.2.2 MK2 流）；用上限后 14000 与 16383 都是 −28.7。**没验证**（**已被 2026-12-17 "wah 的 Manual 旋钮 3/10" 一节取代：14000 的上限去掉了，改成乘 3/10**）：只对类型 1 做了；其它哇音类型（2–10、12、116）是否同样静音没测，没限制；Morph / 踏板写 DSP 的路径没限制；真机行为未知；`RackEngine.cpp` 只做了 `-fsyntax-only`，没有构建整个插件、没有跑 `rack_e2e`；Python 与 C++ 两个流生成器没有再 `cmp`（只在 Python 一侧用渲染验证）。顺带：旋钮范围在固件里就是 0..16383（`Pitch` 参数定义），和半音参数那种"声明范围小于旋钮范围"的问题不同。
+- **（这一条和后面两节的缩放都已被文末 2026-12-26 “弹琴时声音跳一下”一节取代）Wah Manual 最大值（2026-12-17，取代上一条"没有改任何东西"）**：用 `-int` + 内存写钩子 / 每条指令回调追到了原因：DSP 把 Manual 值（X:$7F4）经 P:$48DF 节点查 Y:$400A3 起的 9 项音高表（`ed 09 15 21 2d 39 45 51 6d`，每项 `…0F86`，首尾两格步长 0x1C、中间 0x0C；表在固件段文件里，不是模拟器生成的）线性插值，结果交给 P:$20F4 的系数设计器。Manual 16383 → 表最后一项 0x6D0F84，设计器输出 Y:$3B ≈ −0.99、Y:$3C ≈ −0.49（共振在 Nyquist 附近），15000 → 0x5A2386、Y:$3B ≈ −0.03；整个输入→输出链除这几个值外状态完全相同（静音输入下三次运行只有 X:$7F4 / $9CB 不同）。**没有找到模拟器算术错误的证据**：表和设计器的输入都按固件写的算，也没有真机对照，所以不能断定真机在 Manual 10 也是静音的。所有者认为是模拟器问题并要求"无论如何声音不要消失"，所以加了一个**只作用于发给 DSP 的值**的上限：Wah Wah（类型 1）的 Manual（单元偏移 8）发给 DSP 前取 `min(v, kWahManualMax = 14000)`（`Kipr.h`）；模型 / UI / 音色文件 / STORE 保留原值。位置：`Kipr.cpp` 的 `limitWahManual`（rig 流）、`tools/kipr2stream.py`（`WAH_MANUAL_MAX`，两边保持一致）、`RackEngine::queueDsp`（面板 / 自动化的实时写入；Wah 的类型取模型里同一槽的当前类型）。14000 是按白噪声测的：Manual 8192 / 14000 / 15000 / 15800 / ≥15900 = −24.5 / −28.7 / −37.8 / −54.1 / −72.7 dBFS（slot 2，BM - Mars YM 100 dist，14.2.2 MK2 流）；用上限后 14000 与 16383 都是 −28.7。**没验证**（**已被 2026-12-17 "wah 的 Manual 旋钮 3/10" 一节取代：14000 的上限去掉了，改成乘 3/10**）：只对类型 1 做了；其它哇音类型（2–10、12、116）是否同样静音没测，没限制；Morph / 踏板写 DSP 的路径没限制；真机行为未知；`RackEngine.cpp` 只做了 `-fsyntax-only`，没有构建整个插件、没有跑 `rack_e2e`；Python 与 C++ 两个流生成器没有再 `cmp`（只在 Python 一侧用渲染验证）。顺带：旋钮范围在固件里就是 0..16383（`Pitch` 参数定义），和半音参数那种"声明范围小于旋钮范围"的问题不同。
 
 ## 2026-12-17 wah 的 Manual 旋钮只用 0..3 / 独立 App 记不住音频接口的真正原因（所有者报告）
+
+（**wah 的部分已被取代**：2026-12-26 起不再乘 3/10，见文末。）
 
 - **wah Manual**（取代上面"Wah Manual 最大值"一条里的 14000 上限）：所有者说旋钮 0..10 里转到 3 才"刚好"，再往上像踩出了踏板范围，要把 3 当成 10。
   现在 wah 类型 1–8 的 Manual（单元偏移 8）发给 DSP 的值 = `(v*3+5)/10`（旋钮 16383 → 4915，即原来的 3.0）：`Kipr.h` 的 `IsSqueezedWahType` / `WahManualToDsp`，
@@ -1240,6 +1246,8 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 
 ## 2026-12-17 wah 的 Pedal Range 拉到最大也会静音（所有者：Wah Wah 踏板范围调到最大声音消失）
 
+（**已被取代**：2026-12-26 起按 Manual + 2 ×（Range − 8192）≤ 15000 限制，见文末。）
+
 - 原因：和 Manual 同一个死区。Pedal 模式（`PedalMode` = 2）下，踏板踩到底时 DSP 用的位置 ≈ Manual + Pedal Range，总和超过约 15500（DSP 单位）声音就没了。
   白噪声经 Wah Wah（14.2.2，BM - Mars YM 100 dist，Stomp D，slot 2 RMS dBFS，踏板在底）：Manual 0 时 Range 15000 / 15800 / 16383 = −21 / −30 / −53；
   DSP Manual 4915（旋钮最大）时 Range 14000 就是 −53。**更正**：上一节表里 "Manual 4915 / 14000" 之类的早期测量其实是旋钮值 4915 经缩放后的 1475，不是 4915。
@@ -1252,7 +1260,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 
 ## 2026-12-17 Rig Manager 改成真机样子，打开时窗口变高（所有者：像截图里的 Kemper Rig Manager；不用跟 rack 一样大，打开就放大，关掉回到 rack）
 
-- **窗口**（`KernAmp::SetRigMgrLayout`，`kRigMgrDesignH = 780`）：打开 Rig Manager 时设计高度 440 → 780（宽度仍 1400，缩放保持；放不进屏幕时按 `GetScaleForScreen` 缩小——**macOS 上它恒为 1，见文末“Rig Manager 里的 Rig Exchange”最后一条**），底栏 11 个控件（按 tag 列表）整体下移 `dy`，
+- **窗口**（`KernAmp::SetRigMgrLayout`，`kRigMgrDesignH = 780`）：打开 Rig Manager 时设计高度 440 → 780（宽度仍 1400，缩放保持；放不进屏幕时按 `GetScaleForScreen` 缩小——**macOS 上它恒为 1，2026-12-27 起用自己的 `ScreenFit.mm`，见文末**），底栏 11 个控件（按 tag 列表）整体下移 `dy`，
   Rig Manager 的矩形改成 1400 × (780 − 48)，RackPanel `Hide(true)`；关闭（× / Esc / 再按底栏 "Rig Manager" / 打开 DSP Info）则全部还原，缩放回到打开前的值（`mScaleBeforeRigMgr`；中途用 Size 菜单选过大小则用 `UiScale()`）。
   `mDesignH` 取代了 `ConstrainEditorResize` / `OnParentWindowResize` / Size 菜单 / `scale` 测试命令里的 `PLUG_HEIGHT`；`mMakeGraphicsFunc` 每次新建编辑器窗口都复位成 rack 尺寸。`config.h` 的 `PLUG_MAX_HEIGHT` 改为 780 × 2。
 - **外观**（`panel/RigManagerView.{h,cpp}` 重写，对着所有者给的 Rig Manager 截图）：标题栏（"Rigs (Local Library)" / "Performances (Local Library)"，右上 ×）；左边源列表（All Rigs > Local Library > 固件的筛选项（原来的筛选 chips），
@@ -1439,7 +1447,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - **没改、锁存式踏板同样会碰到的**（**2026-12-25 起都改了，见文末“自己找 bug”一节**）（小 harness 实测，两种设置都一样）：TAP（CC 30，独立 App 的软件 TAP）隔一次才算，按 240 bpm 踩量出 119.9；演出模式的 CC 48 / 49 踩一次就一直滚动到下一踩（2 s 走了 8 个演出）。Looper（CC 81 / 82）的 0 会被当作长按后的松开（只读代码得出，没测）。所有者没提到这几个，已告知。
   **补充（同日，所有者说自己的踏板 TAP 每次都发 CC 30 = 127，没有 0）**：这种发法 TAP 是正常的，没改。实测：独立 App（软件 TAP）240 → 239.6 bpm；插件走 DSP 的 TAP（没有宿主速度时）120 → 119.9、100 → 99.9、80 → 80.0、60 → 60.3，
   和 127 / 0 成对发的结果相同；之后换音色，速度是新音色自己的，也不算修改。一个没修的例外（只在插件、不跟随宿主速度时）：DSP 收到过一次松开之后（例如先点过面板的 TAP 键），踏板只踩一下就停，DSP 认为一直按住，Beat Scanner 开着直到下一踩。
-  CC 48 / 49 若也是每次 127、没有 0，演出模式里会一直滚动，再踩也不停（实测 3 s 走 13 个，再踩一次后继续走）。还没改，已问所有者；想法：Latching 时每条消息走一步、不滚动。
+  CC 48 / 49 若也是每次 127、没有 0，演出模式里会一直滚动，再踩也不停（实测 3 s 走 13 个，再踩一次后继续走）。**已在文末 2026-12-27 一节修好**（没见过 0 就不滚动）。
 - **检查**：`rack_e2e` 加了两条（没分配的 I：127 / 0 / 127 / 0 → A 开 / 关 / 开 / 关，底栏单击仍只翻转一次；分配的 II：DLY Toggle + DLY Freeze Thru + REV Toggle（相反状态），第一条消息是 0）：改前的引擎上这两条失败（`0011 0`、`100 011 001 110 100`），改后通过；
   其余逐条结果相同（243 通过 / 7 失败，失败的 7 项和改前一样）。`EffectButtonsView.cpp` 用真实 iPlug2 头文件 `-fsyntax-only` 通过。
 - **没验证**：`KernAmp.cpp`（只改了菜单标题的字符串）没编译；没在 App / 宿主里点过，没接真实踏板。
@@ -1466,7 +1474,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - **没验证**：登录后从网站真正下载一个音色（要账号）；在 DAW 里（VST3 / AU）打开这个页面、在里面打字（有的宿主会截走按键，例如空格）；macOS 26 以外的系统；Windows 上的“打开浏览器”（没编译）。
 - **给以后的代理：怎么看到真实界面**。GitHub 的 Mac runner 可以运行 `KernAmp.app/Contents/MacOS/KernAmp --no-io`（不要声卡）+ `KERNAMP_UITEST` 脚本，`screencapture -x` 和 CGEvent 都有权限。Actions 的 artifact 在这里下载不了（blob 域名不通），但 job 日志可以
   （`gh api repos/<owner>/<repo>/actions/jobs/<id>/logs`）：临时加一步把截图 `sips` 缩小后 `base64` 打进日志，本地解出来看，合并前删掉。
-- **看截图时发现、没改**：独立 App 里打开 Rig Manager，屏幕放不下时窗口右边有一条空白（浅色模式是白的，深色模式几乎看不出）。原因：macOS 上 iPlug2 的 `GetScaleForScreen` 是恒返回 1 的桩（`IGraphics_include_in_plug_hdr.h`），窗口按原宽度要，系统把高度压到屏幕内，
+- **看截图时发现、当时没改（已在文末 2026-12-27 一节修好）**：独立 App 里打开 Rig Manager，屏幕放不下时窗口右边有一条空白（浅色模式是白的，深色模式几乎看不出）。原因：macOS 上 iPlug2 的 `GetScaleForScreen` 是恒返回 1 的桩（`IGraphics_include_in_plug_hdr.h`），窗口按原宽度要，系统把高度压到屏幕内，
   `OnParentWindowResize` 再按高度缩小界面，宽度就多出来一截。
 
 ## 2026-12-22 效果键 I–IIII 可以指定成 A–D 以外的 / CC 80 在 Latching 时按值 / 对照 Main Manual 14.2（所有者的两个问题，随后给了手册 PDF）
@@ -1662,7 +1670,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   音色流的结尾以前固定发 `512 = 7680`，所以独立 App 里所有音色都按 120 bpm：现在发音色自己的速度（C++ 和 Python 一起改；766 个音色 × MK1 / MK2 / slim 两边逐字节相同，速度是 120 的 586 个不变）。
 - **Rate 存成 128 倍**：`ProfMIDI.xml` 里 `ModulationRate` 有 `shift="7"`。以前新选的调制效果 Rate 写成 64（最慢），应该是 8192；现在 `ParamFormat::shift` 处理默认值、步进和显示，同步时显示音符（“1/4”），不同步时显示 Hz。
 - **少的旋钮和开关**（从 profiler.bin 读）：Tremolo / Flanger / Phaser 的 To Tempo、Flanger / Phaser Oneway 的 Rate（6473）、Studio EQ 的 Steep Low / High、Acoustic Simulator 的 Mix / Volume 等，在 `addStompViews()`。
-- **哇音的 Manual / Range 缩放**：MOD / DLY / REV 槽里的哇音和换类型之后也做了。
+- **哇音的 Manual / Range 缩放**：MOD / DLY / REV 槽里的哇音和换类型之后也做了（2026-12-26 起不再缩放，只限制上端，见文末）。
 
 **检查**：
 - `rack_e2e`：加了 19 条，298 通过 / 7 失败，失败的 7 项和改前一样（合成输入，和 Linux 的文件时间）；故意弄坏 18 处代码，新的检查都能发现。
@@ -1742,7 +1750,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   Rig Manager：AMP / CABINET 的菜单多了 "Amp + Cabinet"，IN / OUT 的右键 = 它们的预设。
 - **User Scales**（`Module::Scales`，15104 / 15116 各 12 个值，属于音色）：Harmonic Pitch / Dual Harmonic 页里有一个声部用 User Scale 时出现软键 Edit Scale 1 / 2，EXIT 回到效果页。DSP 里听得到（12 个音逐个量过，实时改 = 存好再加载）。
 - **输入和输出**（TX / RX slot 用 14.2.2 量的）：输出 slot 0 = Direct Out（Monitor 立体声时是它的右声道）、1 = Monitor、2 / 3 = Main、6 / 7 = 耳机；输入 slot 2 = Return、3 = Alternative Input。
-  - Settings... 新增 "Plug-in output"（Main / Monitor / Direct / Headphones，`RackEngine::SetPlugOutput` → `KemperCore::setOutputSlots`，存在设备设置里）：OUTPUT 页里各输出的源、EQ、音量因此都听得到。
+  - Settings... 新增 "Plug-in output"（Main / Monitor / Direct / Headphones，`RackEngine::SetPlugOutput` → `KemperCore::setOutputSlots`，存在设备设置里）：OUTPUT 页里各输出的源、EQ、音量因此都听得到。（独立 App 里声卡有两个以上输出时，2026-12-27 起每一对各选一个，见文末。）
   - 插件的第二个输入（右）平时就是 Return 和 Alternative Input：INPUT 的 Source（16300）、第 2 页的 Reamp Sens（16301，只在 Source = Return / S/PDIF 时有）、效果回路（121–123）、Sidechain 压缩器（51）、OUTPUT 的 Aux 音量都用得上。
     默认设置下第二个输入上有多大的噪声输出都逐位不变；所有者和出厂的 759 个音色没有一个用回路或 Sidechain。S/PDIF 在另一个核上，没有模拟。
 - **修好的声音错误：加载音色后第一次改 Clarity（从 0）、Low Cut、High Cut 没有效果**，要改第二次才有：DSP 收到第一个值时只把那一级接进来，不用这个值。重开工程、离线导出、UNDO 时尤其明显（只写一次）。
@@ -1809,7 +1817,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   3. QUICK 设成 Midi Settings 时打开的是 Cabinet Tweaks（2026-12-24 在 SYSTEM 前面加了一页，页码没跟着改）：现在是 Pedal Links。
 - **检查**（Linux，真实 14.2.2 固件）：`rack_e2e` 加了 2 条，分三部分同时跑：失败的只有和以前一样的 7 项（合成输入 6 项，Linux 的文件时间 1 项）；旧代码上第 2 条打开的是 "slot 5"，第 3 条是 Cabinet Tweaks。`RackEngine.cpp`、`LcdRaster.cpp` 用 clang + libc++ `-fsyntax-only` 通过；1 和 2 在真实的界面（没有屏幕）里看过。
 - **怎么拍手册的图**：上一节那种“真实的界面，没有屏幕”，画之前 `SetScreenScale(2)`（窗口比例也是 2，得到 5600 像素宽），再用 PIL 裁剪、标号码；Rig Manager 状态栏里的本机路径要盖掉。
-- 看到、没改的：Rig Manager 效果链里蓝色系效果（Rotary Speaker、Vibrato、Chorus）的名字在深色背景上几乎看不清。
+- 看到、当时没改的（已在文末 2026-12-27 一节修好）：Rig Manager 效果链里蓝色系效果（Rotary Speaker、Vibrato、Chorus）的名字在深色背景上几乎看不清。
 - **没验证**：没有在 Mac 上构建过这三处（推送时跳过了 CI，合并 PR 时会构建）；DAW、真实踏板、真实音箱；手册里 Logic 的步骤是这类插件的一般做法，没试过。
 
 ## 2026-12-25 GAIN 旋钮在加载 rig 时不再跳（所有者：“พอมันเปลี่ยนไป slot อื่นตรง perform ตรง gain ชอบเด้งไป 5 ละหมุนกลับค่าเดิม แต่เสียงไม่เปลี่ยน”）
@@ -1847,7 +1855,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - 随机测试：改完后插件 + App 约 31000 步，没有不一致。发现时约每 1000–30000 步一处，靠它才看得到。
 - 759 个音色：不改值时 `WriteKipr` 逐字节还原，2277 个流 C++ = Python。App 在 44.1 / 48 / 96 kHz 都读 A4。UNDO / REDO 随机 450 轮、面板和 Rig Manager 的旧测试、整个插件（工程、旧工程、独立 App、三次随机操作）通过；ThreadSanitizer 只剩测试程序自己的两处（TSan 下预热要好几秒，运行在预热中途结束时“still running”会失败，换个时长就过）。
 - 更新前后的声音量了 4 个出厂槽：电平相同（那几个槽变的值本来就几乎听不到）。iPlug2 的 10 个补丁在固定版本的干净副本上按顺序都能打上。面板代码用 clang + libc++ `-fsyntax-only` 通过。
-- 看到、没改的：宿主速度只出现一个音频块（< 20 ms）又消失时，DSP 停在那个速度。
+- 看到、当时没改的（已在文末 2026-12-27 一节修好）：宿主速度只出现一个音频块（< 20 ms）又消失时，DSP 停在那个速度。
 
 **没验证**：没有在 Mac 上构建和点过（推送时跳过 CI，合并 PR 时会构建）；MIDI 设备的补丁只检查了能打上、没有编译；没有真机对照（旧音色的转换只对照了反汇编）；真实踏板、DAW。
 
@@ -1860,11 +1868,264 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   - 模拟器里没有运行的一步：给短单元补默认值（0xA083C748，要整个参数树），用的是我们从同一份资源读出的默认值。“remapped type” 的表只用于限制了效果类型的机型（`AllStompTypes` 关），没做。
   - 做法（工具不入库）：`uc_hook` 换掉打印、补默认值和输出三个函数，其余是固件的机器码；1255 个 2 s。以后要核对 ARM 程序里别的计算，可以用同样的办法。
 - **独立 App：后来才插上、或拔了再插的 MIDI 设备自动打开**（以前要开一次 Preferences）：`iplug2-app-keep-midi.patch` 的 `IPlugAPPHost::ReconnectMIDI`，`KernAmp::OnIdle` 调用，约每秒看一次设备数量，变了才找选着的那个；打不开时不会崩溃，等下一次变化。只看数量：同一秒里拔一个、插另一个看不到。
-  音频接口没有这样做（仍要重启或在 Preferences 里选）。
+  ~~音频接口没有这样做（仍要重启或在 Preferences 里选）。~~ 2026-12-28 起音频接口也这样，见文末。
 - **独立 App：第二次启动没有声音，如果输入和输出是两个同名的设备**（耳机、蓝牙耳机常见；CI 的 Mac 上就是这样）：`settings.ini` 只存名字，按名字找时两边都拿到第一个，打开失败，也没有提示。新补丁 `iplug2-app-twin-devices.patch`：要有那个方向的通道才算。
-  看到、没改的：第一次启动用 44.1 kHz，只支持 48 kHz 的设备打不开（状态栏提示 "waiting for audio"，要在 Preferences 里选采样率）。
+  看到、当时没改的（已在文末 2026-12-27 一节修好）：第一次启动用 44.1 kHz，只支持 48 kHz 的设备打不开（状态栏提示 "waiting for audio"，要在 Preferences 里选采样率）。
 - **检查**：
   - 补丁里的函数接假的 RtMidi 编译运行，13 种情况（启动时在 / 不在、后插、拔插、换位置、别的设备来去、off、虚拟端口、打不开）都对；11 个补丁在固定版本上按顺序都能打上。
   - 新的 `tests/uitest/midi_test.py`（macOS 构建每次跑，只是信息）：真的 App + 一个虚拟的 CoreMIDI 踏板。后插上的 1.6 s 听到，拔了再插 2.8 s（run 51845855237 旁边只跑这个测试的临时 workflow，用 run 51844319065 构建的 App；已删）。它的第三项（重开 App）没过，因此找到了上面同名设备那个错；修好后全部通过（run 51846062518，`7d7083e`；引擎单元测试、`exchange_test`、auval 也都通过）。
   - `rack_e2e` 336 通过，失败的只有和以前一样的 7 项；随机测试插件 + App 约 18000 步没有不一致。
 - **没验证**：真机对照听感、真实踏板。
+
+## 2026-12-26 再找一轮 bug（所有者：“หาbugละแก้อีกรอบ เอาแบบละเอียดๆ”）
+
+办法：上一轮的随机测试之外，换几个没查过的地方：真实的 VST3 封装（在 Linux 上编译 iPlug2 的封装 + VST3 SDK，自己当宿主）、离线导出时的 MIDI、8–384 kHz 和各种块大小、文件不见 / 磁盘满 / 泰文名字、损坏的文件（变异测试 + ASan / UBSan）、
+真实界面上随机乱点（音频线程和真实固件同时跑）。下面除了注明“只读代码”的，都是先看到错再改的。
+
+- **VST3：MIDI 通道和 CC 的值不对**（`iplug2-vst3-program-change.patch` 扩充，`CMakeLists.txt` 的 `VST3_NUM_MIDI_IN_CHANS / VST3_NUM_CC_CHANS = 16`）：VST3 没有 CC 事件，宿主把 CC 当参数送来，按通道分开；iPlug2 只为通道 1 做了参数，其他通道都变成通道 1，
+  所以 Settings... > MIDI channel 选 2–16 时 VST3 什么都收不到。值也取整错：宿主用单精度算时一半的值小 1（1 变成 0）；同一块里同一个 CC 只取最后一个点（踏板的 127 和 0 只剩 0）。现在 16 个通道各有参数、四舍五入、所有点按先后送。18432 种组合：以前错 17280，现在 0。
+  代价：宿主看到的（不能自动化的）参数 144 → 2109 个（JUCE 插件也是这样）；自己的参数号没变。
+- **AU**（只读代码，新补丁 `iplug2-au-bypass.patch`、`AU_NO_PRESETS`）：宿主按 bypass 会把 DSP 拆掉，关掉 bypass 要静音约 1.5 s；预设名超过 63 字节写出缓冲区；预设菜单里的 128 个 "Program n" 没有作用，去掉了。
+- **离线导出时 MIDI 和 Morph 晚到**：它们由界面线程每 20 ms 处理，导出比实时快几倍就晚几倍（Rise 2 s 变成 2.9 s；PC 晚 20–30 ms）。现在导出时音频线程等界面线程（`KernAmp::WaitForIdle`，只在有 MIDI 或 Morph 渐变时；等不到 300 ms 就不再等：有的宿主在界面线程上导出），
+  Morph 渐变和效果键的“按住 1 s”用跟着音频走的时钟（`RackEngine::now()`）。实时播放不变。
+- **和 Program Change 同时发的 CC 丢了**：“换这个音色，并打开 Morph”放在同一点时，CC 先给了旧音色。现在 `KernAmp::HandleMidi`：先 CC 32，再换音色并立刻加载，再按顺序做其他 CC。
+- **PROFILER 里很快地按两下 Start 会让 DSP 死掉**（从此没有声音，直到重新加载）：Start 和 Abort（16067 = 1 / 0）在同一个音频块里紧挨着到达时，固件的程序会跳到不存在的地址（解释器和 JIT 都一样；同一段录音 10 个时刻里 4 个；隔 256 帧以上 70 次一次也没有）。真机会不会这样不知道。
+  现在 `DrainWrites` 让 Abort 至少等 512 帧（12 ms）。找法：把 `KemperCore` 收到的全部东西录下来重放，再二分去掉消息，最后只剩这两条。
+- **文件**：
+  - 音色文件不见了（移走、改名、外接硬盘没插）：以前不出声地换成别的或什么都没有。现在在播放的继续播放并提示；重开工程找不到音色时状态栏写 "the project's rig is not there: <路径>"。
+  - 磁盘满：以前可能留下写了一半的音色 / 演出 / config.json。现在写完检查，再改名；Replace 写失败时把原件从 Trash 放回去。
+  - 重新导入 kaos.bin 会把用户改过的出厂音色盖掉：现在已有的文件留着（删掉的和空的会补回来）。
+  - **名字只能用英文**（音色文件里是 7 位字符）：以前泰文名字存成 "????"。现在拒绝并说明。文件名和文件夹名可以是泰文。
+  - 损坏的演出文件会崩溃（`PerfBank::SetMetaValue`），损坏的 `factory.db` 会越界读（`MiniSqlite`）；更新包里带 ".." 的组件名不再当作路径。
+- **状态栏里不对的错误**：导出成功、加星成功之后仍写着 "cannot write ..." / "not possible for this rig"，直到下次换音色。
+- 宿主给的块比它声明的大时会越界（只读代码；`ProcessBlock` 的 1:1 路径现在先加大缓冲）。
+
+**检查**（Linux，真实 14.2.2 固件）：
+- `rack_e2e` 加了 5 条：341 通过，失败的只有和以前一样的 7 项。`profile_e2e` 通过。`rm_net_test` 仍是 Linux 文件时间的那 4 项。
+- 随机测试：插件约 16000 步、App 约 5500 步，没有不一致。真实界面乱点：ASan 6 个种子、普通构建约 10 个，每个约 1000–1700 步；只找到上面 PROFILER 那个。
+- 变异测试（ASan / UBSan）：音色约 6 万个、演出 2.4 万个、CBOR 17 万个、更新包 130 个、损坏的工程 755 个，没有崩溃。
+- 8–384 kHz、块 1–1024：220 Hz 仍是 220.0 Hz，没有 NaN 和欠载。MIDI / Morph 的时刻在实时和离线下都量过（ThreadSanitizer 没有报告）。同一个更新包导入两次。Rig Manager 的 772 项和面板的旧测试通过（我自己脚本里 10 条过时的预期在旧代码上也一样失败）。
+- 12 个 iPlug2 补丁在固定版本的干净副本上按顺序都能打上。
+- 看到、没改的：稳定正弦在 "2 - Crunch" 里电平会慢慢漂 3.5 dB（所有采样率一样，推测是音色里很慢的调制）。
+
+- macOS 构建通过（run 51948972140，`bb08708`，全部代码）：引擎单元测试（arm64 和 Rosetta）、`rm_net_test`、`exchange_test`、`midi_test` 和 auval 也都通过。
+
+**没验证**：在 DAW 里（VST3 的通道、AU 的 bypass、各宿主的导出）；真实踏板；真机对照。
+
+## 2026-12-26 弹琴时声音跳一下（每 4 s 左右）/ 哇音按音色里存的值（所有者：“ค้นหาละแก้บัคอีกที เช่นตอนที่บอกมีบัค digital อั แก้ยัง”）
+
+以前的报告里没有出现过 “digital” 这个词；最接近的是所有者 2026-12-17 说的“弹琴时 glitch”，当时没找到原因。这次找到了。
+
+- **原因**：固件的 Constant Latency（16291 `Global/ProfilerLatencyControlDisable`）是关的（启动流里是 0）。关着时，固件每 2758 个块（4.0025 s）按自己量到的 DSP 负载试着降低延迟；在模拟的 DSP 上，第一步量到的就是过载（$7FFFFF），马上退回，
+  并把已经排好的块重新放一遍：输出跳一下。X:$7E4（延迟偏移）每次都回到 0，所以延迟从来没有真的变低。20 个音色都有（弹吉他样的输入，240 s 里 41 次），多数在音符快消失的地方，差值和那里的信号一样大（−65…−80 dBFS），偶尔在响的地方（一次 −43，信号 −37 dBFS）。
+  改 PCTL 让时钟变慢不能消除它。这也解释了 2026-11-20 的 Live 模式“不一致帧”。
+- **改动**：16291 总是 1：两个流生成器的启动流，和 `RackEngine::queueDsp`；`isSetting` 不再包括它（工程和 `session.txt` 里存着的 0 不读，也不再存）；OUTPUT 的 Aux 页和 SYSTEM 的 Audio Setup 页去掉了这个开关（打开它只会让声音再跳）。延迟不变（193 帧）。
+- **哇音按音色里存的值**（所有者选的；取代 2026-12-17 的 Manual × 3/10 和 Range × 10/16）：那个缩放把中心也移走了（Range 的中心 8192 变成 5000 = 反方向），所以音色里自带的哇音（所有者的音色里 41 个 Wah Wah，多数是 4.2 / 6.2）踩踏板时停在 60–96 Hz，声音发闷；
+  不缩放是 461 → 1867 Hz。新选的 Wah Low Pass 也因此几乎没有声音（−118 dBFS，现在 −58）。
+  现在只限制上端（`Kipr.h` 的 `IsCappedWahType`，只有类型 1–3：Wah Wah / Low Pass / High Pass，其他几种量过，到头也有声音）：位置 = Manual + 2 ×（Range − 8192）（踏板到底），发给 DSP 的不超过 15000（约 10 kHz；15500 以下都有声音，16383 低 19 dB）。
+  Manual 变了时 Range 的上限跟着重发。旋钮、文件、STORE 仍是原值。**后果**：以前按旧刻度拧好的哇音（例如拧到 10）现在会更亮，要重新调。
+- **检查**（Linux，真实 14.2.2 固件）：
+  - 跳动：24 个音色各弹 10 s：0 次。`rack_e2e` 加了 “no jump in the output while playing”（一阵阵衰减的噪声 10 s；原来循环的 1 s 输入看不出来）、哇音的发送值，会话那条多了一行旧的 `set 16291 0`；把改动拿掉时三条都失败。
+    全部：343 通过，失败的只有和以前一样的 7 项。`profile_e2e` 通过。
+  - 哇音：踏板跟 / 中 / 底：Manual 4.2 / Range 6.2 = 461 / 984 / 1762 Hz；Manual 和 Range 都拧到头仍有声音（−42 dB）；三种类型各 40 组随机的 Manual / Range / 踏板，没有一组静音。
+  - JIT 和解释器：93 种效果（包括全部哇音、延迟、混响）和 12 个音色**逐位相同**。所有者的 403 个音色弹同一段：没有削波，没有哑的（唯一很小的一个 “OH 412 RECT 160” 文件里只有箱体，没有 amp）。
+  - 2277 个流 C++ = Python；759 个音色不改值时逐字节还原；随机测试插件 + App 约 27000 步没有不一致；整个插件（没有窗口）的工程 / 旧工程 / 独立 App / 两次随机操作通过；clang + libc++ `-fsyntax-only` 通过。
+  - 上一节“看到、没改的”那个 3.5 dB 的漂移：把 "2 - Crunch" 的效果关掉就没有了（−43.1 dBFS 一直不变），是音色里效果的慢调制，不是错。
+- **没验证**：没在 DAW / 真机上听过；真实踏板；真机对照（手册说 Constant Latency 关着时真机的延迟会变，真机上有没有这种跳动不知道）。
+- **`rack_e2e` 一直失败的 7 项，查清了原因（都不是插件的错；以前写的“推测是合成输入”是错的，换两种输入失败的还是这几项）**。用的音色是 DR - Pea V 6505 #2：
+  - steady state、ON/OFF of B、ON/OFF of REV、EFFECTS bypasses：这个音色的 Easy Reverb 自己在动，所以两秒的输出不会相同（−35 dB；关掉混响 −83 dB），小的改变淹没在里面（用 RB - Sold SLO100 Rock 时这四项都通过）。直接量：B 开 / 关差 −20 dB，音符后的尾音 REVERB 关掉低 44 dB，EFFECTS 关掉低 36 dB。
+  - it plays like the engine warmed：换到的音色（Sold S+L+O crunch）自己也在动（两秒之间 −21.7 dB），达不到 −30；从别的音色换过去时通过。没有关掉它的效果再量过。
+  - Bass min：测试音低频少，总电平几乎不变；60 / 100 Hz 从中间拧到最小低 9 / 8 dB。
+  - the loaded slot reloads：Linux 的文件时间（见 2026-12-22 和 23 的记录）。
+  测试没有改。
+- macOS 构建通过（run 51998682584，`bf7b5da`，全部代码；前四次都没有等到 Mac，第五次才跑）：引擎单元测试（arm64 和 Rosetta）、`rm_net_test`、`exchange_test`、`midi_test` 和 auval 也都通过。
+
+## 2026-12-27 再找 bug，找到没有新的为止（所有者：“หาบัคจนกว่าจะไม่มีบัคแล้ว”）
+
+办法：把面板、引擎封装、插件主文件、`net/` 会话和 `update/` 的代码从头读一遍；随机测试换新种子（插件 + App，共约 13 万步，最后三轮没有新的错误）；三个实例一起跑、反复开关、加载音色时看内存；RM Link 的会话接变异过的消息（ASan / UBSan，200 万条，没有崩溃）；真实界面截图。
+
+**修好的**：
+- **Morph 回到 0 的同时，宿主自动化 / 旋钮改同一个参数（GAIN、VOLUME 等 8 个镜像参数），DSP 留在旧值**，停用再激活后也是。原因：旧值走环，新值走宿主参数，旧的后到。现在 `onSent` 记下环里送出的镜像参数（`mRingSent`），`SyncChangedParams` 照它比较；`mMorphed` 在 Morph 值上路之前就更新（`NoteMorphed`）。
+- **先锁定模块、后把效果键指给它，那个键没有跟着锁**：以前只在按 LOCK 时看。结果是存工程再打开后，键的分配变了、`E` 不见了。现在 ModMatrix 的值一变就重算（`Flush`）。
+- **只发 127、从不发 0 的踏板**（所有者的就是）：CC 48 / 49 在演出模式里会一直滚动。现在没见过 0 就不滚动（`m_ccZeros`）；同一个 CC 连着两次非 0 = 这种踏板，TAP（30）、Looper（81 / 82）、48 / 49 每条算一次完整的按下（`m_ccNoRelease`），不用选 Latching。
+  代价：会发 0 的踏板，开机后第一次按住 48 / 49 也不滚动（发过一次 0 之后才滚）。
+- **宿主速度只出现一瞬间，DSP 停在那个速度**：现在看的是“真的发给过 DSP 没有”（`m_hostTempoIn`）。
+- **Morph 改变哇音的 Manual 时，Range 的上限没有跟着变**：`sendMorph` 重发 Range。
+- **覆盖自己的预设时写失败（磁盘满），旧的留在 Trash 里**：放回去。
+- **内存**：`sendSysEx` 的队列一直留着发过的全部字节（每次换音色约 9 KB，还会在音频线程上整个复制）。现在发完就清。DSP 程序万一死掉时输出静音，不再重复最后一块。
+- **窗口大小（macOS）**：iPlug2 的 `GetScaleForScreen` 在 macOS 上恒为 1，所以 "Auto" 在每台 Mac 上都是 1820 点宽，Rig Manager 太高时右边有空白条。现在用自己的 `ScreenFit.mm`（主屏幕减菜单栏 / Dock，再减 60 点标题栏）。
+- 开着 Rig Manager 关掉编辑器窗口再打开：机架的 Amp 页不再是 Rig Manager 的排法（`SetAmpWithEq(false)`）。
+- **独立 App：只支持 48 kHz 的声卡 / 耳机第一次启动没有声音**：新补丁 `iplug2-app-unsupported-rate.patch`，用设备自己的采样率打开。
+- 看得清：Rig Manager 效果链里蓝色和红色效果的名字调亮；列表的 Date 不再截断。
+
+**看到、没改的**：在已经打过补丁的 iPlug2 上再跑一次 `bootstrap.sh` 会失败（有两个补丁认不出已经打过）；CI 每次都是新的，不受影响，本机删掉 `vst/iPlug2` 再跑。
+
+**检查**（Linux，真实 14.2.2 固件）：
+- `rack_e2e` 加了 3 条、改了 2 条（48 按住滚动之前先发一次 0；Monitor 的输出检查以前靠效果自己的起伏才通过，现在改它自己的音量 16258；16257 是耳机）：346 通过，失败的只有和以前一样的 7 项。`profile_e2e` 通过。
+- `KemperCore` 改动前后 5 个音色各 8 s 的输出逐字节相同。396 个音色挨个换没有静音块；连续放 4 分钟，电平和内存不变。ThreadSanitizer 只剩测试程序自己的两处。
+- Rig Manager 772 项通过；面板的旧测试里失败的 10 条是过时的预期，和上一轮相同。真实界面随机点击 5 个种子没有问题。12 个旧补丁加新的一个在固定版本上按顺序都能打上。
+- CI 的 `exchange_test` 多了一条：Rig Manager 的窗口放得进屏幕、没有空白条。
+
+- macOS 构建通过（run 52106979584，`4db096a`，全部代码）：引擎单元测试（arm64 和 Rosetta）、`rm_net_test`、`exchange_test`（窗口 896 × 649，屏幕可用 1024 × 677）、`midi_test` 和 auval 也都通过。
+
+**没验证**：DAW、真实踏板、只有 48 kHz 的声卡（那个补丁只确认了能编译）。
+
+## 2026-12-27 独立 App：声卡的每一对输出各选一个（所有者：“อยากให้ setting มีแยก output เหมือน monitor out ไปออกoutput 3-4 … audio interface มากกว่า 2 out”）
+
+- **以前**：App 总是只打开声卡的两个输出，Settings... 只能选这一对放哪个输出。
+- **现在**：App 打开声卡从 Preferences 选的那一对开始（**2026-12-28 起总是从第一个开始**）的全部输出（最多 16 个；声卡拒绝时退回两个），Settings... 的 "Audio interface outputs"（下一节起是 Settings > Outputs 页）每一对一个子菜单：Off / Main Out / Monitor Out / Direct Out / Send / Headphones（~~第一对没有 Off~~ 2026-12-28 起也有；其余默认 Off）。
+  只有两个输出（或 3 个）时菜单和以前一样。同一个输出可以放到几对上；各自的音量 / EQ / 源在 OUTPUT 页。存在设备设置里（`kPlugOutput + 对`，`session.txt`）。
+- **插件（VST3 / AU）没有做**：多输出要加总线，会改变已有工程的布局；AU 效果在 Logic 里也没有多输出。`PLUG_CHANNEL_IO` 只在 `APP_API` 下是 "2-16"（2026-12-28 起 "16-16"：输入也全部打开，见文末）。
+- 做法：`KemperCore::setJackCapture`（全部 8 个 TX slot，和 outL / outR 一样受 Live 模式提前）；`HostRateBridge` 现在 11 路（L、R、Send、8 个 slot；没用的给空指针，不做卷积）；`KernAmp::ProcessBlock` 的 `fillJacks`；补丁 `iplug2-app-wide-output.patch`（名字排在 `vector-chunks` 之后）。
+  Direct Out 在 PROFILER 模式就是 Send，用 DSP 自己的电平（不加 8.69 + 5 dB）。没有整数比的采样率（旧的线性插值）只有第一对有声音。界面测试的 dump 多一行 `outputs <n> from <first>`。
+- **随机测试找到并修好的两个旧错（Morph 开着时按 UNDO）**：(1) 退回旋钮自己的值时，DSP 收到的是那个值，面板却显示 Morph 值：`Flush` 现在重发 Morph 值；(2) 移动 / 粘贴哇音再 UNDO，Pedal Range 停在旧的 Morph 值：去掉的 Morph 值改为在其他写入之后才发。
+- **检查**（Linux，真实 14.2.2 固件）：
+  - 整个 App（没有窗口）：四对各放一个输出，每一对和“只选那个输出时的第一对”**逐位相同**，44.1 / 48 kHz、Live 开 / 关都一样；第一对不受影响；Monitor 音量拧到 0 只有 3-4 没声音；OFF 全部静音；PROFILER；重开后还在。
+  - 补丁里的函数接假的 RtAudio（ASan）：1–32 个输出、四种起始通道、三种缓冲、拒绝多通道的声卡，216 种都对。13 个旧补丁加新的一个按顺序都能打上。菜单在真实的界面（没有屏幕）里点过。
+  - 主输出和改前逐字节相同（3 个音色）。`resampler_test` 24 项通过（加了更多输出）。`rack_e2e` 加了 2 条，失败的只有和以前一样的 7 项。随机测试改后插件 + App 约 70000 步没有不一致。
+  - CI 新增 `tests/uitest/outputs_test.py`（只是信息）：虚拟的 16 路声卡（BlackHole），App 打开 16 个；~~选 3-4 时从第 3 个开始打开 14 个~~（2026-12-28 起检查的是旧的选择换算过来）。
+- macOS 构建通过（run 52118281485，`99b7d90`，全部代码）：引擎单元测试（arm64 和 Rosetta）、`resampler_test`、`rm_net_test`、`exchange_test`、`midi_test`、`outputs_test`（16 路虚拟声卡，两项）和 auval 也都通过。
+- **没验证**：真实的多输出声卡（有的声卡第 3 个以后的输出要在它自己的混音软件里放开）。
+
+## 2026-12-27 Settings 是一个分栏的页面（所有者发来 Claude 的设置窗口截图：“ทำแยกแบบนี้ได้ไหมนิ”、“พวกหน้าsetting”）
+
+- **以前**：底栏的 Settings... 是一个约 30 项的长菜单，窗口大小是另一个菜单 Size...。
+- **现在**（`panel/SettingsView`，盖在面板上，和 DSP Info 一样）：左边四栏，右边一行一个设置，所有选项并排、点一下就换：
+  Audio（App：打开 Preferences（**2026-12-28 起 macOS 上直接在这里选设备，MIDI 也是，见文末**）；吉他输入；2026-12-28 起 App 还有 Return input / Send output）、Outputs（每一对输出；只有两个输出或在宿主里 = 一行 "Plug-in output"）、MIDI（App：打开 Preferences；通道；踏板类型）、Display（窗口大小）。× / Esc / 再按 Settings 关闭。
+  Size... 按钮去掉了（移到 Display），底栏的状态行多了位置。设置本身、存的地方（config.json / 工程）和以前一样。
+- **加一个设置**：只改 `KernAmp::SettingRows`（一行 = 名字、说明、选项、现在是哪个、选了做什么）；`SettingsView` 不知道内容。最多放得下 8 行（没有说明的）。选择在松开鼠标时才算：Preferences 是模态框，按下时打开会丢掉松开事件。
+  ~~声卡和 MIDI 设备仍在 iPlug2 自己的 Preferences 对话框里选，没有搬进来。~~（2026-12-28 起只有 Windows 这样。）界面测试命令 `settings`（开 / 关）。
+- **检查**（Linux，真实的界面、没有屏幕，真实 14.2.2 固件，App 和插件各一遍）：每个选项点一遍（config.json、引擎、显示都跟着）；2 / 3 / 5 / 8 / 16 个输出；没有重叠和出界；三种窗口大小；和 Rig Manager / DSP Info 互相关闭；看过截图。
+- macOS 构建通过（run 52122393674，`34f8f43`，全部代码）：引擎单元测试、`exchange_test`、`midi_test`、`outputs_test` 和 auval 也都通过（它们不点这一页）。
+- **没验证**：在 Mac 上点过（尤其是从这一页打开 Preferences）；DAW 里从 Display 改窗口大小。
+
+## 2026-12-27 MK1 的 Transpose 会一直失效（所有者：“mk 1 transpose ใช้ไม่ได้ ขา input”）
+
+- **原因**：MK1 没有固定效果，只有 RIG 第 1 页的 Transpose 旋钮（总是有效）。但音色里的效果键可以指着 MK 2 的 Fixed Transpose（所有者的音色里多数是 IIII）：在 MK1 下按一次开、再按一次关，641 = 0 就发给了 DSP；
+  MK1 的音色流不带 640–684，所以之后每个音色的 Transpose 都不出声，旋钮照样转，直到引擎重建。
+- **改动**：`RackEngine::queueDsp` 在 MK1 时不发 640–684（`HasFixedFx()` 假）。在 MK1 下按这样的效果键没有作用（灯仍会变）。MK2 不变：Transpose 在 IN 后面的 FX 格 / RIG 的 Transpose 页，要把 On/Off 打开才出声。
+- **检查**（Linux，真实 14.2.2 固件，220.5 Hz 正弦）：改前按两次 IIII 后 −5 变成 0，换音色仍是 0；改后一直是 −5；MK2 和改前相同，先 MK2 再切到 MK1 也对。面板旋钮、Rig Manager 旋钮、A–D 里的 Transpose 效果在 MK1 / MK2 下都量过，本来就对。
+  `rack_e2e` 加了 1 条；失败的只有和以前一样的 7 项。
+- **没验证**：所有者遇到的是不是就是这一个（没说怎么操作的）；真机 MK1 上这样的效果键怎样没有查到。
+
+## 2026-12-28 后插上的声卡不用重启 App / 选择 Send 和 Return / Profiling 存下来的音色没有箱体、名字改不了（所有者的三句：“พอเสียบ audio interface ใหม่ละมันหาไม่เจอ ต้องรีแอปใหม่”、“capture ใน preference น่าจะแยกได้ว่าจะให้ไป input output ไหน”、“ละตอนนี้คือมันเป็นแค่ amp ไม่ได้ capture cab มาด้วย ละเปลี่ยนชื่อ ampไม่ได้”）
+
+**1. 独立 App 的声卡**（新补丁 `iplug2-audio-hotplug.patch`；`KernAmp::OnIdle` 每次调用 `KernAmpReconnectAudio`）
+- **原因**：iPlug2 只在启动时找一次声卡，所以后插上的不在 Preferences 里；选着的那个拔掉时 RtAudio 关掉流，之后没有谁再打开它。
+- **现在**：Settings 页打开着时（下一节；Windows 上是 Preferences）列表会更新；选着的声卡（回）来了就自动打开（约 1 s 看一次，每次设备变化最多试 3 次）。选着但没接上的留在列表里、保持选中。**从不自动换成别的声卡**（2026-12-13 的决定）。
+  状态栏写 "no audio -- <名字> is not connected ..."。正在放声音、那一页也没开时什么都不查；ASIO 不查（找设备会加载所有驱动）；有菜单打开时不查。
+  重新插上的设备在 RtAudio 里是新的 ID。顺带：拔掉的瞬间关流时不再卡死（原来无限等 `mAudioDone`）；没接上的设备有 0 个通道时，`inputChannels - 1` 不再下溢。
+  启动时没接上：接上就开始放（macOS 上不再先弹说明框，见下一节）。
+
+**2. 吉他 / Return / Send 用声卡的哪个通道**（Settings > Audio，只有独立 App）
+- App 现在也打开声卡的全部输入（`PLUG_CHANNEL_IO "16-16"`；声卡拒绝时依次退回 2 个输入、2 个输出、两者都 2 个）。config.json：`inputChannel` / `returnInput` / `sendOutput`（"1"–"16"，默认 1 / 2 / 2；从打开的第一个通道数起，2026-12-28 起就是声卡自己的编号，见下一节）。
+  `KernAmp::UsedJacks()` 是唯一决定用哪个的地方：声卡没有那么多通道时退回默认，不改文件；吉他和 Return 选成同一个时互换。INPUT 的 Source = Alternative Input 时两者对调。
+- PROFILER 模式里选中的输出只放 Send（DSP 自己的电平），其他输出照常；所以把 Send 选到 3 以后，输出 1–2 仍是立体声监听。PROFILER 页上的说明文字用声卡的编号（`RackEngine::SetJackNames`）。
+- 插件（VST3 / AU）不变：吉他之外的输入 = Return，右输出 = Send。没有整数比的采样率（旧的线性插值）只有第一对和 Send 有声音。
+
+**3. Profiling 的结果**
+- **原因**：Start 时 DSP 把箱头 / EQ / 箱体的参数（1280–1551）设成初始值，按测到的信号决定箱体开关（1538）和类型（1536），并且都报告出来；插件只把结果码之后的那几个算作修改。所以 STORE 写的是新的 4 个 blob + **原来那个音色**的 EQ、Definition、箱体设置和箱体开关：
+  最多和听到的差 15 dB；从箱体关着的音色开始时，存下来就只有箱头。现在测量期间 DSP 设的值全部留着（`m_prof.values`），profile 完整时一起成为修改（一步 UNDO）。
+- 测量用的是音频信号，所以真的没有箱体的信号（DI、负载箱、直接用线接回来）DSP 自己判断成 Direct Amp（1536 = 0、1538 = 0）：页面上写 "No cabinet in this signal: a profile of the amplifier only."。
+- **这一轮还发现并修好的**（都用真实 DSP 量过）：
+  - 存的和听到的差 3.3 dB：DSP 报告了 CleanGain（1285）却没有用它，所以 profile 完成后再发一次。
+  - Direct Amp 的 profile 完成后约 2.5 s 内离开 PROFILER（没有 Refine 过），DSP 从此没有声音：以前离开时总是发 16068 = 0，现在只在 Refine 时发。
+  - Abort、失败、测量中途换模式 / 停用插件：DSP 停在初始位置（和音色最多差 22 dB），面板也显示那些值：现在重新加载 Start 时的音色（连同没存的改动，`noProfile`）。测量中途换音色（MIDI、浏览）：先中止再换（`stopProfiling`）。
+  - 测量时别的键和旋钮不动作（只有 Abort / Monitor 等软键、Return Level、MASTER VOLUME），Morph 先回到 0；新 profile 去掉旧箱头的 Morph 值。
+  - Refine 到一半离开 PROFILER：DSP 仍把 Refine 的结果算完并在 0.33 s 后送来，以前被忽略（听到的和存的不同），现在 2 s 内收下（`m_prof.late`）。
+  - 停用再激活（离线导出）：没存的 profile 丢了；**存过之后**下一个引擎也仍是原来的音色。现在 `Release` 用新的 blob 重建 `m_stream`（`m_prof.made`）。工程也带着没存的 profile；测量中途存的工程 = Start 时的音色。
+  - 换音色后 DSP 先报告的是上一个音色的值：到它回答 16097 = 0（约 0.3 s）或 2 s 为止不收（`m_dspBehind`）。
+- **STORE**：新 profile 总是存成新音色，不覆盖它从哪个音色做出来的（`m_prof.unstored`；和设备一样），依次问三个名字：Rig Name、Amplifier Name、Cabinet Name（没有箱体时只问两个），默认 New Profile / New Amp / New Cabinet；作者 = 机主名，日期 = 现在，其余箱头 / 箱体标签清空。
+  Rig Manager 的 Save / Duplicate 也存成新的（用默认名字，之后可以改）。存之前改名字、加星不写进原来的音色文件（`ownFile()`）。
+- **箱头 / 箱体的名字**：Rig Manager 右栏双击 Amp 的 Name 或 Cabinet（写进音色文件，原件进 Trash）；面板上本来就能改：AMP > Amp Tags、CABINET > Cabinet Tags。没存的名字现在也显示在屏幕上（`PanelModel::stringEdits`）。
+- 以前存的 profile 带着旧音色的 EQ 和箱体开关：文件里没有正确的值，只能手动把 CABINET 打开、调 EQ，或者重新做一次。
+
+**检查**（Linux，真实 14.2.2 固件）：
+- `profile_e2e` 加了一种参考箱头：失真 + 喇叭，从箱体关着、Bass 拧到最大、Gain 带 Morph 值的音色开始：Abort 恢复面板和声音，存成新音色，有箱体和自己的 Bass，重新加载 / 停用再激活后和测完听到的差 < 0.5 dB，名字是自己的。3 个起始音色都通过。
+  另外的小 harness（10 种假箱头：带 / 不带箱体、干净 / 失真、不同电平、直通）：存的 = 听到的；Refine、UNDO、演出槽、锁、浏览模式里 STORE、改名、收藏都试过。
+- `rack_e2e` 加了 1 条，350 通过，失败的只有和以前一样的 7 项。主输出和改前逐字节相同（4 个音色，App 44.1 / 48 kHz、插件 44.1 / 96 kHz，第二个输入有噪声）。
+- 随机测试：加了一个假 DSP 会做 profile 的版本（开始、中止、失败、Refine、离开、存、存工程、停用再激活、换音色、踏板混在一起）。上面 Morph、`late`、`made`、`m_dspWrites` 这几条就是它找到的；改后插件 + App 约 48000 步没有不一致。
+- 声卡：补丁里的函数接假的 RtAudio 编译运行（拔、插、换 ID、没接上时启动、Preferences 开着、打不开、第一次启动、同名设备），55 项 + 约 64000 步随机操作都对；当时的 15 个补丁在固定版本的干净副本上按顺序都能打上。
+  三个通道在整个 App（没有窗口）里逐个采样核对：2–16 个输入 / 输出、44.1 / 48 kHz；设置页在真实的界面（没有屏幕）里点过。
+- CI 新增 `tests/uitest/hotplug_test.py`（只是信息）：Mac 上用 BlackHole 做一个假声卡，拔、插、没接上时启动再插上。
+- **没验证**：真实的声卡、真实的箱头和麦克风、DAW；Windows（同一个补丁，没编译）。
+
+## 2026-12-28 声卡和 MIDI 设备都在 Settings 页里选 / 聚合设备的 3–4 输出像 bitcrusher（所有者：“audio device มันไม่ยอมให้ไป output อื่นที่ preferences”、“ทำให้ทุกอย่างอยู่ใน setting audio ได้ไหม … midi ก็ให้มันเลือกได้ใน setting midi เลย”、“พอ3-4ให้มันเป็นแค่ monitor มัน bitcrusher เลย ทั้งที่ 1-2 ปกติ”）
+
+**1. 设备都在 Settings 页**（macOS 的独立 App；Windows 仍用 iPlug2 的 Preferences 窗口）
+- Settings > Audio：Input device、Output device、Sample rate（只列两个设备都有的）、Buffer size，下面是 Guitar / Return / Send。Settings > MIDI：MIDI input、MIDI output。点了立即生效并写进 `settings.ini`。
+  菜单 Preferences…（⌘,）打开这一页（`KernAmp::OnHostRequestingPreferences`）；macOS 上不再有那个窗口，设备没接上也不再弹说明框（状态栏和这一页会写）。
+- 做法：`AppPrefs.{h,cpp}`（`KernAmpDevices / KernAmpChooseDevice` 读写 App 宿主的状态）、`SettingRow::menu`（下拉菜单）、补丁 `iplug2-audio-settings-page.patch`。这一页开着时约每秒重新找一次设备；选着但没接上的写 "<名字>  (not connected)"。
+  点的那一刻设备刚好不见了：静音，而不是继续用旧的（`CloseAudio`）。
+- **声卡的通道总是从第 1 个起全部打开**。以前在 Preferences 里选了别的起始通道（`in1 / out1`）的，启动时换算一次（`KernAmpFirstChannels`）：3–4 → Settings > Outputs 里 1–2 = Off、3–4 = Main Out，吉他 / Return / Send 的编号跟着加。
+- **Settings > Outputs 的第一对也可以 Off**（有 4 个以上输出时；存成 `set 300000 4`）。只有两个输出时没有 Off，存着的 Off 当作 Main Out。
+- 泰文字用系统字体（Thonburi / Leelawadee UI，`UiFont`）：Roboto 没有。iPlug2 读不了 `.ttc` 字体文件（表的位置要从文件开头算，它从那一个字体算），所以 Mac 上泰文先是空白：补丁 `iplug2-ttc-fonts.patch`。
+
+**2. 3–4 像 bitcrusher**（RtAudio 的 CoreAudio 部分，补丁 `iplug2-rtaudio-two-devices.patch`）
+- **原因**：聚合设备（Mac 扬声器 2 路 + 声卡）有几条 stream。RtAudio 用设备**第一条** stream 的通道数（2）去写 3–4 所在的那条（例如 4 路），采样的位置全错。1–2 在第一条里，所以正常。输入也一样。（起初回复所有者说可能是时钟，不对。）
+- **还修了**：输入和输出是两个设备时，两个线程共用一个输入块和一个转换缓冲，正在读的块被下一块盖掉；现在排队（最多 3 块），两个时钟的差积累到一块时才重复 / 漏一块。所以输出设备和输入设备不同时，那一行有说明。
+  设备名按 UTF-8 读（以前是系统编码，泰文等名字存了以后对不上，选了也用不了：“不让换到别的输出”的一个原因，推断）；聚合设备改了组成会重新读通道数；两个设备都没有存着的采样率时，用共同的、不超过 48 kHz 的最高一个。
+- 给以后的代理：在 Linux 上可以用假的 CoreAudio（几十行）编译运行真实的 `RtAudio.cpp`，两个 bug 都是这样重现的。
+
+**3. MIDI TAP 按住 = 调音器**（同日，所有者：“เหยียบ midi cc tap tempo ค้างละเข้า tuner ละพอเหยียบอีกรอบเข้า perform ไม่ก็ browse … 1.5-3 วิ … ปรับใน setting ได้ … เปิดปิดฟังชันนี้ได้”）
+- Settings > MIDI > **Hold TAP for the tuner**：Off（默认）/ 1.5 / 2 / 2.5 / 3 s（config.json `tapTuner`，所有实例共用）。CC 30 按住那么久 → TUNER；再按一次 → 回到 PERFORM（同一个槽）或 BROWSER，那一下不算 TAP。用旋钮 / CC 31 打开的调音器，按一下 TAP 也关。
+  只从 BROWSER / PERFORM 进。打开这个功能时 CC 30 按住不再是 Beat Scanner（面板的 TAP 键不变）。代码：`KernAmp::HandleTap / TapHeld`。
+- **踏板松开时要发 0**。所有者的踏板现在每次只发 127，这样分不出按住，所以永远不会进（TAP 照常）。只有收到过 CC 30 的 0 才在按住时打开；这个踏板的第一次长按因此到松开时才进。Pedal switches = Latching 时这个功能不起作用。
+- **所有者的踏板用不了它**（只发 127，也不能同时发两个命令），决定保留、默认关（“ปล่อยค้างไว้นั้นแหละ”）；同时踩两个键或连踩两下进调音器不要做，也不要再提。
+- 一次 TAP 会打开音色的 Tempo（所有者的多数音色是关的）；长按时收回（`RackEngine::MidiTap / DropTap`），音色不算修改。
+
+**检查**（Linux）：
+- RtAudio 接假的 CoreAudio：输出 728 种、输入 1456 种 stream 排法，改前错 224 / 448，改后 0；两个设备（时钟差 30 ppm）改前 120 s 几千次跳动，改后 0–3 次；ASan / UBSan / TSan 干净。
+- Settings 页在真实的界面（没有屏幕）里逐个选项点过（App 和插件），看过截图；接假的声卡随机点约 41000 步。整个 App（没有窗口）：第一对 Off 时 3–4 和原来 1–2 逐位相同，换算只做一次。主输出和改前逐字节相同（App / 插件，44.1 / 96 kHz）。18 个补丁按顺序都能打上。
+- TAP：整个插件 / App（没有窗口，假的 DSP）36 项：各种发法的踏板、每种时间、PERFORM 的槽、换音色、重开。
+- `rack_e2e` 350 通过，失败的只有和以前一样的 7 项。随机测试约 41000 步：只报了一种，Refine 时移动效果会发一帧，用真实 DSP 试过，对 profile 没有影响。
+- **Mac**（GitHub 的 runner，run 52378111519，`b7685a0`，全部代码；之后只去掉了临时的 CI 步骤、改了文档）：构建、引擎单元测试（arm64 和 Rosetta）、`exchange_test`、`midi_test`、`outputs_test`、`hotplug_test`（全部 14 项）和 auval 都通过。
+  - 用 BlackHole 2ch + 16ch 做的真实 CoreAudio 聚合设备：输出 3–4 改前是 bitcrusher 那种声音（其余成分比信号还大），改后干净（−170 dB）；输入 3–4 一样。输入和输出是两个设备：128 帧时 15 s 里 867 / 1419 次跳动 → 49 / 67 次（直接放也有 10 / 27 次：虚拟机常晚 2–4 块），512 帧时 389 / 660 → 4 / 1 次（和直接放一样）。
+    Multi-Output Device（“1–2 同时从两边出来”的那种）只有 2 个输出，每个子设备都放同样的 1–2。
+  - 用真实的鼠标和键盘在设置页的菜单里换设备、Esc 关闭、⌘, 打开；泰文名字的设备能选、能看到名字。
+  - `hotplug_test` 问 macOS 哪个设备在跑：没有固件时 `audio.frames` 永远是 0，第一版因此全部报失败。App 用命令行启动时不是前台程序，发按键之前要先 `activate`。
+- **没验证**：真实的声卡 / 聚合设备 / 踏板；Windows。
+
+## 2026-12-29 再找一轮 bug：预设、PERFORM、PROFILER 每个功能都试（所有者：“ลองหาบัคหน่อย เอาแบบละเอียดที่สุด ลองใช้ทุก function ทั้ง preset perform profiler”）
+
+办法：`RackEngine` / `PanelModel` / `PerfBank` / `RigManagerView` / `KernAmp.cpp` 从头读一遍；PERFORM 和预设各写一个独立的小模型，随机操作后逐项比较；PROFILER 用真实 DSP 走完所有流程；整个插件的随机测试加了“重建引擎”和“音色文件夹 / 演出文件中途增减”。
+下面都是先看到错再改的（15 只读代码）。
+
+**PROFILER**
+1. **UNDO、REDO 之后 STORE 会盖掉原来的音色**：新 profile 的标记（`m_prof.unstored`）退回去再前进就没了。现在跟着 `RigState::profile` 走，工程里多一行 `new`。
+2. 其他都对：Send → Return 延迟 0 / 12 / 50 ms 质量一样；整个插件在 48 / 96 kHz（Live 开）、App 在 44.1 / 48 kHz（Send 3、Return 4）做的 profile，存的 = 听到的（≤ 0.5 dB）。
+
+**预设**
+3. **自己存的预设加载后值变了**：文件是用 `F/init.kipr`（版本 10）做的，加载时又按旧版本转换一次（合唱的 Stereo 变回 12288，类型 100 的 Volume 变 8192）。现在先更新再存；以前存的按版本 16 读（`LoadPreset`）。
+4. 改名成同一个名字（或只改大小写）变成 "X 2"；预设名的建议用没存的 amp / cab 名字；两个同名的出厂箱体，打勾的可能是另一个。
+
+**PERFORM**
+5. **没存的改动跟错演出**：在 BROWSER 里（或在 Rig Manager 里）改演出顺序后，改动留在旧位置。现在跟着演出走（`PerformancesChanged`、`m_perfId`）。
+6. 导入到正打开着的空演出：仍放 init 音色；导入取的是编号最小的空位置，不是列表里的第一个（`replaced`、`PerfBank::ImportFile`）。状态栏写的也是编号，现在是列表位置。
+7. 空槽的 Use Rig Name 把名字清空；没有开关数据的演出文件，槽开关存不下。
+
+**踏板 / MIDI**
+8. 只发 127 的踏板，CC 48 / 49 在 PERFORM 里第二踩没有反应（第一踩之后）。
+9. CC 16 记着的是上一个音色的模块。
+
+**界面**
+10. **换 MK1 / MK2、Segments...、重新导入 kaos.bin 会丢掉没存的改动，PERFORM 里还会跳回浏览器的音色**：现在 `RackEngine::Rebuild`（`KernAmp::RequestRewarm()`）；只有 Rig... 仍从文件开始（`RequestRewarm(false)`）。
+11. 底栏 I–IIII 快速连按两下，第二下没有反应（`mDblAsSingleClick`）。
+12. **触控板**：每个滚动事件算一格，BROWSE / TYPE 一滑就飞走，手指放上去也算退一格；Rig Manager 的列表慢慢滑又不动。现在 `WheelSteps`：停 0.2 s 后的第一下立即一格，之后按距离累计。
+13. LCD 上的作者 / 注释等不能清空。
+
+**文件**
+14. **可能崩溃**：音色文件夹里的 .kperformance 被删掉（或换了文件夹）、列表变短时，读到已经没有的演出（ASan 找到，两处）。`PerformanceLibrary::at` 越界时给一个空的。
+15. `MIDI Assignments.txt` 磁盘满时不报错。
+16. 按 RIG 键 / 拧 BROWSE 后 0.25 s 内打开工程，刚选的音色会盖掉工程的（`DropPendingRig`）。
+
+**检查**（Linux，真实 14.2.2 固件）：
+- `rack_e2e` 加了 6 条、改了 1 条，`profile_e2e` 的 STORE 之前加了 UNDO + REDO：全部通过，失败的只有和以前一样的 7 项。`rm_net_test` 仍是 Linux 文件时间的那 4 项。
+- 和独立模型比较：PERFORM 4740 步、预设 11250 步，没有不一致。随机测试（插件 + App）约 67000 步没有新的错误（换机型后 CC 34 开着的 Infinity 会关掉：演奏操作不算音色的改动，没改）。
+- ASan：音色文件夹 / 演出文件中途增减，修好后 9500 步没有报告。真实的界面（没有屏幕）随机乱点 9 次（App 和插件，约 9700 步；一次崩溃是测试自己的假菜单选了灰色的项，真菜单选不了）；双击、触控板、清空注释单独试过。Rig Manager 的旧测试 395 项通过。
+- 面板代码用 clang + libc++ `-fsyntax-only` 没有新的错误。
+- **Mac**（run 52506441862，`e2e6609`，全部代码；第二次才等到 Mac）：构建、引擎单元测试（arm64 和 Rosetta）、`resampler_test`、`rm_net_test`、`exchange_test`、`midi_test`、`outputs_test`、`hotplug_test` 和 auval 都通过。
+- 看到、没改的：清空槽 2–5 中唯一开着的那个之后，关着但有音色的槽又算开着（2026-12-24 为旧文件定的规则）；复制 / 导出槽用的是存着的版本，不带没存的改动。
+- 写测试时注意：演出改位置后 `Idle` 先报告新路径（返回 true），下一次才加载等着的音色，所以测试里要 `while (e.Idle(0)) {}`。
+
+**没验证**：真实的触控板（只按 iPlug2 送来的事件模拟）、DAW、真实踏板、真实箱头、真机对照。

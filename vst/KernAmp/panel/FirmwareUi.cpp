@@ -337,7 +337,7 @@ void FirmwareUi::addPanelViews() {
     {"Output AddOns", {{0, "Master/Link SpdifOutput", "SPDIF Link"}, {1, "Global/SpdifClockSource", "=SPDIF Clock Src"}, {2, "Global/PureCabinetEnable", "Pure Cabinet"},
                        {3, "Global/SpaceRouting", "Space >Headph."}, {4, "Global/Spdif Volume", "SPDIF Vol."},
                        {5, "Global/SpdifClockFrequency", "SPDIF Clock"}, {6, "Global/PureCabinet", "Pure Cabinet"}, {7, "Global/Space", "Space"}}},
-    {"Aux In", {{0, "Global/AuxMonoSwitch", "Aux >Mono"}, {3, "Global/ProfilerLatencyControlDisable", "Constant Latency"},
+    {"Aux In", {{0, "Global/AuxMonoSwitch", "Aux >Mono"},   // no Constant Latency: RackEngine::queueDsp
                 {4, "Global/AuxToMainVolume", "Aux >Main"}, {5, "Global/AuxToMonitorVolume", "Aux >Monitor"},
                 {6, "Global/AuxToHeadphoneVolume", "Aux >Headph."}}},
     {"Kemper Kone", {{0, "System/TwinConeEnable", "Kemper Kone"}, {1, "Global/MonitorStereoEnable", "Monitor Stereo"},
@@ -352,7 +352,7 @@ void FirmwareUi::addPanelViews() {
                         {4, "System/QuickKeyFunction", "Quick Funct."}, {7, "Performance/Direct Select Enable", "Perf.Load"}}},
     // the DSP's looper (2026-11-21; MIDI CC 81 / 82, NRPN 125/88..94): its level and where it sits (Input = before the
     // rig, played through it; Output = after it, the default)
-    {"Audio Setup", {{0, "Global/ProfilerLatencyControlDisable", "Constant Latency"}, {2, "Global/LooperLocation", "=Looper Location"},
+    {"Audio Setup", {{2, "Global/LooperLocation", "=Looper Location"},
                      {4, "Global/RigChangeCrossfadeTime", "Rig X-Fade"}, {5, "Global/LoopLevelAdjustment", "FX Loop Level"},
                      {6, "Global/LooperVolume", "Looper Volume"}}},
     {"Cabinet Tweaks", {{3, "Global/PureCabinetEnable", "Pure Cabinet"}, {4, "Global/PureCabinet", "Pure Cabinet"}}},

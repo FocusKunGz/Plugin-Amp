@@ -294,7 +294,8 @@ void PanelModel::ForgetEdit(int nrpn) {
 }
 
 void PanelModel::Receive(int nrpn, int v, bool edit) {
-  if (nrpn < 0 || (Value(nrpn, -1) == v && (!edit || m_edited.count(nrpn)))) return;
+  const auto was = m_edited.find(nrpn);
+  if (nrpn < 0 || (Value(nrpn, -1) == v && (!edit || (was != m_edited.end() && was->second == v)))) return;
   m_values[nrpn] = v;
   if (edit) { m_edited[nrpn] = v; ++m_changes; }
   Rebuild();
@@ -772,7 +773,8 @@ void PanelModel::Rebuild() {
 
   auto str = [&](const char* path) -> std::string {
     if (!m_rig) return {};
-    for (const auto& kv : m_rig->strings) if (m_fw->stringParam(kv.first) == path) return kv.second;
+    for (const auto& kv : m_rig->strings)
+      if (m_fw->stringParam(kv.first) == path) return stringEdits && stringEdits->count(kv.first) ? stringEdits->at(kv.first) : kv.second;
     return {};
   };
 

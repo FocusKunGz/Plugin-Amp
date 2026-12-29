@@ -34,13 +34,15 @@ struct Config {
     // SYSTEM > pedal links (a device setting, all instances): 4 digits, WahPedal>Volume, WahPedal>Pitch, MorphPedal>Wah,
     // MorphPedal>Pitch (1 = on); empty = the firmware's defaults (0011). RackEngine::SetPedalLinks
     std::string pedalLinks;
-    // Settings... menu (2026-12-13), all instances. midiChannel: "0" = omni (all channels, the device's default), "1".."16" = only
-    // that channel. inputChannel: "1" / "2" = which plug-in input is the guitar (the other one stays the Return).
+    // Settings page (2026-12-13), all instances. midiChannel: "0" = omni (all channels, the device's default), "1".."16" = only
+    // that channel. inputChannel: which input is the guitar, "1" / "2"; returnInput, sendOutput: the Return and, in PROFILER mode, the
+    // Send. Up to "16", of the audio interface: the standalone app (in a plug-in the other input is the Return, output 2 the Send).
     std::string midiChannel = "0";
-    std::string inputChannel = "1";
+    std::string inputChannel = "1", returnInput = "2", sendOutput = "2";
     // "1" = the MIDI pedal's switches latch (127 on one press, 0 on the next): the value is on / off for morph and the
     // effect buttons I-IIII, each message is a press for the slots (RackEngine::SetLatchPedal)
     std::string latchPedal = "0";
+    std::string tapTuner = "0";      // MIDI TAP (CC 30) held for so many seconds opens the tuner; "0" = off (KernAmp::HandleTap)
     std::string owner, deviceName;   // SYSTEM > Edit Owner, all instances (RackEngine::SetNames)
 };
 

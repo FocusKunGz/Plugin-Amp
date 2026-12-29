@@ -16,6 +16,7 @@
 
 #include "KernAmpConfig.h"
 
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
@@ -174,10 +175,14 @@ bool LoadConfig(Config& cfg)
     if (found) cfg.pedalLinks = v;
     v = FindStringField(json, "midiChannel", found);
     if (found) { const int n = std::atoi(v.c_str()); if (n >= 0 && n <= 16) cfg.midiChannel = std::to_string(n); }
-    v = FindStringField(json, "inputChannel", found);
-    if (found && (v == "1" || v == "2")) cfg.inputChannel = v;
+    for (auto c : {std::make_pair("inputChannel", &cfg.inputChannel), std::make_pair("returnInput", &cfg.returnInput), std::make_pair("sendOutput", &cfg.sendOutput)}) {
+        v = FindStringField(json, c.first, found);
+        if (const int n = std::atoi(v.c_str()); found && n >= 1 && n <= 16) *c.second = std::to_string(n);
+    }
     v = FindStringField(json, "latchPedal", found);
     if (found && (v == "0" || v == "1")) cfg.latchPedal = v;
+    v = FindStringField(json, "tapTuner", found);
+    if (found) cfg.tapTuner = v;
     v = FindStringField(json, "owner", found);
     if (found) cfg.owner = v;
     v = FindStringField(json, "deviceName", found);
@@ -192,7 +197,8 @@ bool SaveConfig(const Config& cfg)
     if (sep != std::string::npos)
         MakeDirsRecursive(path.substr(0, sep));
 
-    std::ofstream f(path, std::ios::binary | std::ios::trunc);
+    const std::string tmp = path + ".part";   // then renamed: a full disk or another instance reading now must not cost the settings
+    std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
     if (!f) return false;
 
     f << "{\n"
@@ -204,11 +210,19 @@ bool SaveConfig(const Config& cfg)
       << "  \"pedalLinks\": \"" << JsonEscape(cfg.pedalLinks) << "\",\n"
       << "  \"midiChannel\": \"" << JsonEscape(cfg.midiChannel) << "\",\n"
       << "  \"inputChannel\": \"" << JsonEscape(cfg.inputChannel) << "\",\n"
+      << "  \"returnInput\": \"" << JsonEscape(cfg.returnInput) << "\",\n"
+      << "  \"sendOutput\": \"" << JsonEscape(cfg.sendOutput) << "\",\n"
       << "  \"latchPedal\": \"" << JsonEscape(cfg.latchPedal) << "\",\n"
+      << "  \"tapTuner\": \"" << JsonEscape(cfg.tapTuner) << "\",\n"
       << "  \"owner\": \"" << JsonEscape(cfg.owner) << "\",\n"
       << "  \"deviceName\": \"" << JsonEscape(cfg.deviceName) << "\"\n"
       << "}\n";
-    return f.good();
+    f.close();
+    if (!f) { std::remove(tmp.c_str()); return false; }
+#ifdef _WIN32
+    std::remove(path.c_str());   // its rename does not replace
+#endif
+    return std::rename(tmp.c_str(), path.c_str()) == 0;
 }
 
 } // namespace kernamp

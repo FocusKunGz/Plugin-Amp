@@ -4,7 +4,7 @@
 // Host sample rate <-> the emulated DSP's fixed 44.1 kHz (2026-11-20, owner's request "a proper 48 kHz resampler").
 //
 // The firmware runs at 44.1 kHz like the device, so a 48 kHz (or 88.2 / 96 kHz ...) host needs a conversion on the way
-// in (guitar, PROFILER Return) and on the way out (L, R, PROFILER Send). Before, that was a linear interpolation per
+// in (guitar, PROFILER Return) and on the way out (L, R, PROFILER Send, and the device's other outputs where they are used). Before, that was a linear interpolation per
 // host block: no anti-alias filter, and every block resampled on its own (edge samples clamped, a varying number of DSP
 // frames per block), which aliases and adds a small discontinuity at every block boundary.
 //
@@ -33,7 +33,7 @@ class Resampler {
   bool Valid() const { return mTaps > 0; }
 
   // Feeds n frames (in[c][0..n-1], c < channels) and appends the outputs that became computable to out[c]. Returns how
-  // many were appended (the same for every channel).
+  // many were appended (the same for every channel). in[c] = nullptr: silence, for nearly no work.
   int Process(const double* const* in, int n, std::vector<double>* out);
 
   double DelayInputSamples() const { return mDelayIn; }   // group delay of the filter, in input samples
@@ -64,11 +64,12 @@ class HostRateBridge {
   uint64_t Underruns() const { return mUnderruns; }   // should stay 0: blocks the FIFO could not fill
 
   /* One host block. in0 = main input, in1 = second input (PROFILER Return, may be null = silence), host rate.
-     render(dspIn0, dspIn1, k, dspOut0, dspOut1, dspOut2) runs the DSP for k frames at the DSP rate (k may be 0);
-     out0..out2 (L, R, Send) get nFrames at the host rate, each may be null. A template rather than std::function: this
-     runs on the audio thread. */
+     render(dspIn0, dspIn1, k, dspOut) runs the DSP for k frames at the DSP rate (k may be 0) and fills dspOut[0..kOuts-1];
+     out[0..kOuts-1] (L, R, Send, the 8 slots of KemperCore::setJackCapture) get nFrames at the host rate. One that is null
+     is not converted, and is null in dspOut too. A template rather than std::function: this runs on the audio thread. */
+  static constexpr int kOuts = 3 + 8;
   template <typename Render>
-  void Process(const double* in0, const double* in1, int nFrames, double* out0, double* out1, double* out2, Render&& render) {
+  void Process(const double* in0, const double* in1, int nFrames, double* const* out, Render&& render) {
     if (in1 == nullptr) {
       if ((int)mZeros.size() < nFrames) mZeros.assign((size_t)nFrames, 0.0);
       in1 = mZeros.data();
@@ -77,18 +78,20 @@ class HostRateBridge {
     mDspIn[0].clear();
     mDspIn[1].clear();
     const int k = mIn.Process(in, nFrames, mDspIn);
-    for (auto& v : mDspOut) v.resize((size_t)k);
-    render(mDspIn[0].data(), mDspIn[1].data(), k, mDspOut[0].data(), mDspOut[1].data(), mDspOut[2].data());
-    const double* dout[3] = {mDspOut[0].data(), mDspOut[1].data(), mDspOut[2].data()};
+    double* dout[kOuts];
+    for (int c = 0; c < kOuts; ++c) {
+      mDspOut[c].resize((size_t)k + 1);   // + 1: never a null pointer for k = 0
+      dout[c] = out[c] ? mDspOut[c].data() : nullptr;
+    }
+    render(mDspIn[0].data(), mDspIn[1].data(), k, dout);
     mOut.Process(dout, k, mFifo);
-    double* outs[3] = {out0, out1, out2};
     const size_t have = mFifo[0].size() - mFifoRead;
     const size_t take = have < (size_t)nFrames ? have : (size_t)nFrames;
     if (take < (size_t)nFrames) ++mUnderruns;
-    for (int c = 0; c < 3; ++c) {
-      if (!outs[c]) continue;
-      for (size_t s = 0; s < take; ++s) outs[c][s] = mFifo[c][mFifoRead + s];
-      for (size_t s = take; s < (size_t)nFrames; ++s) outs[c][s] = 0.0;
+    for (int c = 0; c < kOuts; ++c) {
+      if (!out[c]) continue;
+      for (size_t s = 0; s < take; ++s) out[c][s] = mFifo[c][mFifoRead + s];
+      for (size_t s = take; s < (size_t)nFrames; ++s) out[c][s] = 0.0;
     }
     mFifoRead += take;
     if (mFifoRead > 4096) Compact();
@@ -98,7 +101,7 @@ class HostRateBridge {
   void Compact();
 
   Resampler mIn, mOut;
-  std::vector<double> mDspIn[2], mDspOut[3], mFifo[3], mZeros;
+  std::vector<double> mDspIn[2], mDspOut[kOuts], mFifo[kOuts], mZeros;
   size_t mFifoRead = 0;
   int mHeadStart = 0, mLatency = 0;
   uint64_t mUnderruns = 0;

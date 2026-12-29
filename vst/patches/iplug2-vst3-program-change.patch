@@ -1,5 +1,5 @@
 diff --git a/IPlug/IPlugAPIBase.h b/IPlug/IPlugAPIBase.h
-index 5f43a7bc1..a2e60623f 100644
+index 5f43a7b..a2e6062 100644
 --- a/IPlug/IPlugAPIBase.h
 +++ b/IPlug/IPlugAPIBase.h
 @@ -109,6 +109,10 @@ public:
@@ -13,8 +13,21 @@ index 5f43a7bc1..a2e60623f 100644
      
  #pragma mark - Methods you can call - some of which have custom implementations in the API classes, some implemented in IPlugAPIBase.cpp
    /** SetParameterValue is called from the UI in the middle of a parameter change gesture (possibly via delegate) in order to update a parameter's value.
+diff --git a/IPlug/IPlugMidi.h b/IPlug/IPlugMidi.h
+index d45eec5..8d68d7d 100644
+--- a/IPlug/IPlugMidi.h
++++ b/IPlug/IPlugMidi.h
+@@ -188,7 +188,7 @@ struct IMidiMsg
+     Clear();
+     mStatus = channel | (kControlChange << 4);
+     mData1 = idx;
+-    mData2 = (int) (value * 127.0);
++    mData2 = (int) (value * 127.0 + 0.5);   // KernAmp patch: a host that has value / 127 in single precision gave one less
+     mOffset = offset;
+   }
+ 
 diff --git a/IPlug/VST3/IPlugVST3.cpp b/IPlug/VST3/IPlugVST3.cpp
-index 0c354a983..949ccda16 100644
+index 0c354a9..949ccda 100644
 --- a/IPlug/VST3/IPlugVST3.cpp
 +++ b/IPlug/VST3/IPlugVST3.cpp
 @@ -173,9 +173,13 @@ tresult PLUGIN_API IPlugVST3::setComponentState(IBStream* pState)
@@ -34,7 +47,7 @@ index 0c354a983..949ccda16 100644
    }
  
 diff --git a/IPlug/VST3/IPlugVST3_Controller.cpp b/IPlug/VST3/IPlugVST3_Controller.cpp
-index 414721994..542335693 100644
+index 4147219..5423356 100644
 --- a/IPlug/VST3/IPlugVST3_Controller.cpp
 +++ b/IPlug/VST3/IPlugVST3_Controller.cpp
 @@ -100,9 +100,13 @@ tresult PLUGIN_API IPlugVST3Controller::setParamNormalized(ParamID tag, ParamVal
@@ -54,7 +67,7 @@ index 414721994..542335693 100644
    }
  
 diff --git a/IPlug/VST3/IPlugVST3_ControllerBase.h b/IPlug/VST3/IPlugVST3_ControllerBase.h
-index 18403b90d..dfbb33088 100644
+index 18403b9..dfbb330 100644
 --- a/IPlug/VST3/IPlugVST3_ControllerBase.h
 +++ b/IPlug/VST3/IPlugVST3_ControllerBase.h
 @@ -150,6 +150,9 @@ public:
@@ -79,7 +92,7 @@ index 18403b90d..dfbb33088 100644
          }
          default:
 diff --git a/IPlug/VST3/IPlugVST3_ProcessorBase.cpp b/IPlug/VST3/IPlugVST3_ProcessorBase.cpp
-index b02539a87..a97ee4aae 100644
+index 534a6a2..e950c50 100644
 --- a/IPlug/VST3/IPlugVST3_ProcessorBase.cpp
 +++ b/IPlug/VST3/IPlugVST3_ProcessorBase.cpp
 @@ -101,6 +101,23 @@ void IPlugVST3ProcessorBase::ProcessMidiIn(IEventList* pEventList, IPlugQueue<IM
@@ -106,9 +119,26 @@ index b02539a87..a97ee4aae 100644
            case Event::kDataEvent:
            {
              ISysEx syx = ISysEx(event.sampleOffset, event.data.bytes, event.data.size);
-@@ -321,12 +338,14 @@ void IPlugVST3ProcessorBase::ProcessParameterChanges(ProcessData& data, IPlugQue
+@@ -280,6 +297,10 @@ void IPlugVST3ProcessorBase::ProcessParameterChanges(ProcessData& data, IPlugQue
+   if (paramChanges)
+   {
+     int32 numParamsChanged = paramChanges->getParameterCount();
++    // KernAmp patch: the MIDI messages among them, in the order they were played. A host has one queue per controller, and taking the last
++    // point of each lost a button pressed and released within a block and mixed up the four messages of an NRPN
++    IMidiMsg midi[256];
++    int numMidi = 0;
+     
+     for (int32 i = 0; i < numParamsChanged; i++)
+     {
+@@ -321,22 +342,33 @@ void IPlugVST3ProcessorBase::ProcessParameterChanges(ProcessData& data, IPlugQue
+ #endif
+               }
                else if (idx >= kMIDICCParamStartIdx)
++              for (int32 p = 0; p < numPoints; ++p)
                {
++                if (paramQueue->getPoint(p, offsetSamples, value) != kResultTrue)
++                  continue;
++
                  int index = idx - kMIDICCParamStartIdx;
 -                int channel = index / kCountCtrlNumber;
 -                int ctrlr = index % kCountCtrlNumber;
@@ -124,3 +154,30 @@ index b02539a87..a97ee4aae 100644
                    msg.MakeChannelATMsg((int) (value * 127.), offsetSamples, channel);
                  else if (ctrlr == kPitchBend)
                    msg.MakePitchWheelMsg((value * 2.)-1., channel, offsetSamples);
+                 else
+                   msg.MakeControlChangeMsg((IMidiMsg::EControlChangeMsg) ctrlr, value, channel, offsetSamples);
+ 
+-                fromProcessor.Push(msg);
+-                ProcessMidiMsg(msg);
++                if (numMidi < 256)
++                {
++                  int at = numMidi++;
++                  for (; at > 0 && midi[at - 1].mOffset > msg.mOffset; --at)
++                    midi[at] = midi[at - 1];
++                  midi[at] = msg;
++                }
+               }
+             }
+               break;
+@@ -344,6 +376,11 @@ void IPlugVST3ProcessorBase::ProcessParameterChanges(ProcessData& data, IPlugQue
+         }
+       }
+     }
++    for (int m = 0; m < numMidi; ++m)
++    {
++      fromProcessor.Push(midi[m]);
++      ProcessMidiMsg(midi[m]);
++    }
+   }
+ }
+ 

@@ -1,0 +1,24 @@
+diff --git a/IPlug/AUv2/IPlugAU.cpp b/IPlug/AUv2/IPlugAU.cpp
+index cb4ea1b48..42e2061ac 100644
+--- a/IPlug/AUv2/IPlugAU.cpp
++++ b/IPlug/AUv2/IPlugAU.cpp
+@@ -104,7 +104,7 @@ inline bool IPlugAU::GetStrFromDict(CFDictionaryRef pDict, const char* key, char
+   if (pValue)
+   {
+     CStrLocal cStr(pValue);
+-    strcpy(value, cStr.Get());
++    snprintf(value, 64, "%s", cStr.Get());   // KernAmp patch: the caller's presetName[64]; a host's name can be longer
+     return true;
+   }
+   value[0] = '\0';
+@@ -1231,9 +1231,7 @@ OSStatus IPlugAU::SetProperty(AudioUnitPropertyID propID, AudioUnitScope scope,
+     {
+       const bool bypassed = *((UInt32*) pData) != 0;
+       SetBypassed(bypassed);
+-      
+-      // TODO: should the following be called here?
+-      OnActivate(!bypassed);
++      // KernAmp patch: no OnActivate(!bypassed) here. It tore the emulated DSP down, and bypass off meant 1.5 s of silence
+       OnReset();
+       return noErr;
+     }
