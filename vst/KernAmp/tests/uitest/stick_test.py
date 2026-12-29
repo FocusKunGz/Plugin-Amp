@@ -61,24 +61,29 @@ def write(path, data):
 
 tmp = tempfile.mkdtemp(prefix="stick test ")   # with a space, as in "Application Support"
 rigs, config = tmp + "/rigs", tmp + "/home/Library/Application Support/KernAmp"
+
+
+def plugged():   # not only there: `hdiutil create` mounts the new image for a while, before ours is
+    last = content(config + "/Rig Manager/want")
+    return last != b"" and content(config + "/Rig Manager/done").strip() == last and os.path.isdir(VOLUME + "/Shared")
+
+
 os.makedirs(rigs)
 os.makedirs(config)
 for n in range(3):
     write(f"{rigs}/Rig {n}.kipr", rig(n))
 write(config + "/config.json", json.dumps({"rigStream": rigs + "/Rig 0.kipr"}).encode())
-write(tmp + "/script.txt", b"wait 1000\nrmlink\nwait 25000\nrmlink\nwait 8000\nrmlink\nwait 60000\n")
+write(tmp + "/script.txt", b"wait 1000\nrmlink\nwait 50000\nrmlink\nwait 5000\nrmlink\nwait 60000\n")
 write(tmp + "/disk.swift", DISK.encode())
 subprocess.run(["swiftc", tmp + "/disk.swift", "-o", tmp + "/disk"], check=True)
 watch = subprocess.Popen([tmp + "/disk", "watch"], stdout=open(tmp + "/events.txt", "w"))
 app = subprocess.Popen([sys.argv[1] + "/Contents/MacOS/KernAmp", "--no-io"], env=dict(os.environ, HOME=tmp + "/home", KERNAMP_UITEST=tmp + "/script.txt"))
 try:
-    took = until(lambda: os.path.isdir(VOLUME + "/Shared"), 20)
-    check(took, f"RM Link on: the volume is there after {took:.1f} s")
-    until(lambda: b"appeared true" in content(tmp + "/events.txt"), 5)
-    check(b"appeared true" in content(tmp + "/events.txt"), "Rig Manager looks at a moment when it is there: " + content(tmp + "/events.txt").decode().replace("\n", ", "))
-    subprocess.run("hdiutil detach $(hdiutil attach -nomount ram://2048)", shell=True, capture_output=True)
-    until(lambda: b"disappeared" in content(tmp + "/events.txt"), 5)
-    print("events after another disk came and went:", content(tmp + "/events.txt").decode().split("\n"))
+    took = until(plugged, 40)
+    check(took, f"RM Link on: the volume is there after {took:.1f} s (the first time the image is made)")
+    until(lambda: b"disappeared true" in content(tmp + "/events.txt"), 5)
+    events = content(tmp + "/events.txt").decode().split("\n")
+    check("appeared true" in events or "disappeared true" in events, "Rig Manager looks at a moment when it is there: " + ", ".join(events[-12:]))
     disk = subprocess.run([tmp + "/disk", VOLUME], capture_output=True, text=True)
     protocol, removable, byte, name, _ = (disk.stdout.strip() or "- | - | 0 | - | -").split(" | ")
     check(protocol == "USB" or byte != "0", "Rig Manager takes it for a removable one: " + disk.stdout.strip() + disk.stderr[-300:])
@@ -90,8 +95,11 @@ try:
     took = until(lambda: content(rigs + "/Rig 1 2.kipr") == rig(8) and content(rigs + "/Dragged.kipr") == rig(9), 10)
     check(took, f"what is dragged onto it is in the rig folder after {took:.1f} s: " + ", ".join(sorted(os.listdir(rigs))))
     check(all(content(f"{rigs}/Rig {n}.kipr") == rig(n) for n in range(3)), "the rigs that were there are as they were")
-    check(until(lambda: not os.path.exists(VOLUME), 30), "RM Link off: ejected")
-    check(until(lambda: os.path.isdir(VOLUME + "/Shared"), 30), "on again: back")
+    check(until(lambda: not os.path.exists(VOLUME), 60), "RM Link off: ejected")
+    was = content(config + "/Rig Manager/want")
+    until(lambda: content(config + "/Rig Manager/want") != was, 30)
+    took = until(plugged, 30)
+    check(took, f"on again: back after {took:.1f} s")
     check(until(lambda: len(os.listdir(VOLUME + "/Shared")) == 5, 5), "with the new rigs: " + ", ".join(sorted(os.listdir(VOLUME + "/Shared"))))
     subprocess.run(["osascript", "-e", f'tell application "System Events" to set frontmost of (first process whose unix id is {app.pid}) to true',
                     "-e", 'tell application "System Events" to keystroke "q" using command down'], capture_output=True)

@@ -80,6 +80,10 @@ Good to know
 - Rig Manager: to put a rig into a performance, drag it from the list onto one of the five slots at the right,
   or right-click it and choose Store in Performance. The button of that name at the bottom stores the rig that
   is playing, with the changes you made to it.
+- RM Link (bottom bar, off when KernAmp starts) is for Kemper's own Rig Manager. On the same Mac it shows your rig
+  folder as a USB stick: Removable Media, KernAmp Rigs. Drag rigs and performances from and to it; what you put
+  there is added to your rig folder, and your own files are never changed. Rigs you store later show up when you
+  turn RM Link off and on. Rig Manager on an iPad or phone finds KernAmp over the Wi-Fi network instead.
 - The front panel works like the device's: click a module's key to switch it on or off, hold it for half a
   second to open its page. BROWSE and TYPE open lists: rigs, or the effects with the presets that came with the
   firmware. LOCK, then a module's key, keeps that module the same in every rig; INPUT is locked from the start

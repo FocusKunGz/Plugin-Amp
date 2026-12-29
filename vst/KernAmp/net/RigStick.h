@@ -19,17 +19,18 @@ namespace kernamp {
 class RigStick {
  public:
   explicit RigStick(std::string dir) : m_dir(std::move(dir)) {}   // a folder of ours, for the image and the copies
-  void Plug(const std::string& library);   // fills Shared from the rig folder and mounts the image (in the background, about 2 s)
+  void Plug(const std::string& library);   // fills Shared from the rig folder and mounts the image (in the background; the first time makes it, which takes longer)
   void Unplug();                           // ejects it, if this one plugged it in
-  bool Mounted() const;
-  bool Mounting() const { return !Mounted() && std::chrono::steady_clock::now() - m_plugged < std::chrono::seconds(20); }
+  bool Mounted() const;                    // and Rig Manager has been told
+  bool Mounting() const { return !done() && std::chrono::steady_clock::now() - m_plugged < std::chrono::seconds(60); }
   // The files put into Shared since the last call and not written to for 2 s, copied to a folder of their own ("" = none). The caller
   // imports them and deletes that folder.
   std::string TakeNew();
   static const char* const kName;   // the volume's name
 
  private:
-  std::string m_dir;
+  bool done() const;      // the last script is through
+  std::string m_dir, m_script;
   bool m_in = false;
   std::chrono::steady_clock::time_point m_plugged{};
 };
