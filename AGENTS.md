@@ -2150,3 +2150,11 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   - 整个插件（没有窗口，VST3 和 App，假的 DSP）：正在用 14.2.2 时导入：换到 14.2.4，同一个音色，没存的改动还在；换成旧的读取代码（= 读不了的 OS）时继续用 14.2.2。
   - C++ 和 Python 的解包结果相同；`rm_net_test` 仍是 Linux 文件时间的那 4 项；clang + libc++ `-fsyntax-only` 没有新的错误。
 - **没验证**：Mac 上点 "Import kaos.bin..."；14.2.4 的真机；Rig Manager 新版本和 RM Link（14.2.4 的固件里有 "refusing plain protocol3 over the network" 这样的字样，真机的网络连接可能改成了加密的，没有研究）。
+
+## 2026-12-29 聚合设备：弹一会儿后声音变碎（所有者的录屏：“แบบนี้เกิดจากไร”、“ใช้ aggrate device”；没有改代码）
+
+- **原因是聚合设备的时钟设置，不是 KernAmp**：Clock Source = MacBook Pro Speakers，而 US-4x4HR（吉他从这里进来）没有勾 Drift Correction。两块硬件的时钟差 23 ppm，macOS 读 US-4x4HR 的输入时越来越超前，过了余量之后，每个缓冲的最后几个样本是还没写好的旧数据。
+- **依据**（录屏的声音，zip -33，48 kHz，缓冲 192）：25 s 之前没有；从约 26 s 起**每 192 个样本**都有一处不连续，而且坏的那一段每秒宽 1.11 个样本（直线，误差 0.6 个样本，到 49 s 约 26 个）。停止弹奏后的混响 / 延迟尾音没有不连续，所以坏在输入，不在输出，也不在 DSP。
+- **办法**（音频 MIDI 设置）：Clock Source 选 US-4x4HR，Drift Correction 只勾 MacBook Pro Speakers。通道的顺序不变。或者输入和输出都直接选 US-4x4HR，不用聚合设备。改大缓冲或重新选设备只会让它晚一点再出现。
+- 以后遇到类似的录音，做法：线性预测残差的绝对值按 192（或缓冲大小）折叠，画成“相位 × 时间”的图：直线 = 固定的缓冲边界，斜线 = 两个时钟的漂移；再看停止弹奏后的尾音里有没有。
+- **没验证**：所有者改了设置之后的结果。
