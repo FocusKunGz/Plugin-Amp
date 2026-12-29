@@ -63,7 +63,7 @@ class RmSession {
 
   // GUIDs of the GateKeeper exchange
   static const char* kConnectivityGuid;   // {774CDB9E-...}: the protocol RM selects (Net::Connector)
-  static const char* kProfilerGuid;       // {77DB6B28-...}: RM's GateKeeper::isProfiler checks it is listed
+  static const char* kProfilerGuid;       // {77DB6B28-...}: RM's GateKeeper::isProfiler checks it is the first
 
  private:
   enum class State { GateKeeper, Cipher, Protocol3, Closed };

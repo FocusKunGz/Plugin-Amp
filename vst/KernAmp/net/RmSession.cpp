@@ -90,7 +90,8 @@ uint32_t get5(const std::string& s, size_t i) {
 
 std::vector<uint8_t> RmSession::Start() {
   m_state = State::GateKeeper;
-  std::string s = std::string(kConnectivityGuid) + "\r\n" + kProfilerGuid + "\r\n.\r\n";
+  // the Profiler's own GUID first, as the device sends it: GateKeeper::isProfiler (connectivity) looks at the first line only
+  std::string s = std::string(kProfilerGuid) + "\r\n" + kConnectivityGuid + "\r\n.\r\n";
   return std::vector<uint8_t>(s.begin(), s.end());
 }
 

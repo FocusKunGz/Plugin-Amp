@@ -394,7 +394,7 @@ cmake --build vst/KernAmp/build --config Release --target KernAmp-vst3
   元素数据 = .kipr 的 KTrk 主体，哈希 = 该主体的 SHA-1（每个 32 位字按小端打印、大写）。**默认关闭**（2026-11-19，所有者要求）：底栏 "RM Link" 按钮按实例手动打开，不存进工程；每个进程只有一个设备，在另一个实例里打开
 会把它从原来的实例接管过来（原实例自动变成 Off）。原因：插件会多开；而且 RM 每连上一次设备就在侧栏 "Autobackup" 里写一份备份
 （`~/Library/Application Support/Kemper Amps/RigManager/Backups/<序列号> - <时间>R2.db`，这是 RM 自己的行为，推测对真机也一样）。
-  桌面 RM 4.3.13 默认忽略网络设备（macOS / Windows 版都是），所以这个功能对普通用户不可用，是实验性的；仓库不提供修改 RM 的方法
+  桌面 RM 4.3.13（4.3.20 也是）默认忽略网络设备（macOS / Windows 版都是），所以这个功能对桌面版用户不可用；iPad / 手机的 App 只走网络，见文末 2026-12-29“iPad 上的 Rig Manager”一节。仓库不提供修改 RM 的方法
   （硬性边界第 2 条）。已在真实 RM 上验证：发现、握手、初次同步、音色列表、插件端换音色上报、文件夹增删同步。只用模拟客户端验证：RM 加载 / 存储 /
   删除音色、RM 编辑器改参数。
   **RM 预览不在设备上的音色**（2026-11-20，所有者报告"Rig Exchange 的音色点了没反应"）：双击 Rig Exchange / 本地库的音色时，真实 RM 发的是
@@ -935,7 +935,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - 旋钮名来自机主在 iPad Rig Manager 上看到的名字（Double Tracker：Looseness / Stereo / Detune / Volume；Kemper Fuzz：Drive / Volume /  Trans. Shape / Trans. Tone / Impedance LP / Definition / Octa / Mix）和 Profiler 手册（Slicer：Edge / Skew / Stereo）。  参数配对：**确定** = TransistorShape、ModulationFb10（Definition，Kemper Drive 页同名）、ModulationEdge（Edge）、StereoSpread、Volume、Mix、  DistortionDrive；**猜的** = Trans. Tone→DistortionTone、Impedance LP→ModulationLowCut、Octa / Skew→ModulationShape、  Looseness→ModulationFree3、Detune→ModulationDepth_DetuneUni、Slicer 的 Rate / Depth。`ModulationShape` 与 `ModulationFree3` 是  固件所有页面都没用到的两个 stomp 参数。**需要耳朵确认**；配对写在 `addStompViews()` 的注释和表里，改一行即可。**（2026-12-13 已被取代：这几页后来直接从 `CPUV2/profiler.bin` 读出了设备自己的标签 / 参数配对，以上面“固件没有页面的 5 种效果”一条为准；这里的“猜的”配对不再适用。）**
 - 验证：harness 逐个列出 1..199 号效果类型的页面，对比改动前后只有上述类型变化；其余类型不变。
 
-### 6. 没解决的：iPad 上的 Rig Manager 连不上 RM Link
+### 6. iPad 上的 Rig Manager 连不上 RM Link（**很可能是我们的应答少了标签，2026-12-29 已补上，见文末；下面的结论作废**）
 - iPad 能看到 KernAmp（UDP 发现的 POLL 有应答），但 `tcpdump -ni en0 tcp port 5727` 在点连接时**一个包都没有**；Mac 防火墙关着，  `lsof` 显示 `*:5727 LISTEN`；换成 iPhone / iPad 热点都一样。结论：iPad App 没有发起 TCP，和上面"官方 RM 默认忽略网络设备"的  记录一致。**未解决**，也不会去改 Rig Manager（硬性边界）。
 - 排查办法（有用）：`KERNAMP_RMLOG=<文件>`。macOS 上 `open -a` **不会**把环境变量传给 App，要直接运行  `KERNAMP_RMLOG=~/rmlog.txt /path/KernAmp.app/Contents/MacOS/KernAmp`。
 
@@ -2159,3 +2159,16 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - **办法**（音频 MIDI 设置）：Clock Source 选 US-4x4HR，Drift Correction 只勾 MacBook Pro Speakers。通道的顺序不变。或者输入和输出都直接选 US-4x4HR，不用聚合设备。改大缓冲或重新选设备只会让它晚一点再出现。
 - 以后遇到类似的录音，做法：线性预测残差的绝对值按 192（或缓冲大小）折叠，画成“相位 × 时间”的图：直线 = 固定的缓冲边界，斜线 = 两个时钟的漂移；再看停止弹奏后的尾音里有没有。
 - **没验证**：所有者改了设置之后的结果。
+
+## 2026-12-29 iPad 上的 Rig Manager：应答里补上真机有的标签（所有者：“ถ้าสมมติเลือกข้อ 2 ละ rig manager ipad ใช้ได้ไหม?”，“2” = 用一块接 USB 的小电脑板给桌面版 Rig Manager 冒充真机）
+
+- **iPad / 手机的 App 只走网络**（手册 14.2 p. 357–362：Stage 用 Wi-Fi，Head / Rack 用网线接进同一个网络），从不用 USB。所以那块板子对 iPad 没有用，也不需要：App 直接连 RM Link，而且能实时改声音。
+- **2026-12-12 “看得到、点了连 TCP 都不开”的原因，很可能找到了**：App 在连接之前比较一个兼容 GUID，我们从来没有发。依据：
+  - 真机的应答（反汇编 `CPUV2/profiler.bin` 的 `NetworkServer.cpp`；文件偏移 14.2.2 = 0x77F6C8，14.2.4 = 0x77F990）：NAME、SWVS、VSTR、MAC#、OWNR、APPR、TYPE、SER#、MGR#、DEF#、MGR2、（14.2.4 起）MGR3、SYNL；FSET / LICN 只有功能受限的机型（Player）才有。我们缺 MGR2 / MGR3 / APPR / SYNL。
+  - 14.2.2 的 MGR2 = `X/Versions.xml` 的 "iOS Compatibility GUID"。14.2.4 把它放进 MGR3，MGR2 换成一个固定的值：旧 App 只认 MGR2，14.2.4 不再在网络上讲明文协议，所以用它让旧 App 停下来。
+  - Rig Manager 的库（桌面 4.3.20 的 connectivity，`SynclayerImpl::createDeviceInfoFrom`）从应答里取两个 GUID：MGR#（桌面版用）和 MGR3（没有就用 MGR2；名字是 iOS，桌面程序里没有这个值）。App 用同一个库是推断。
+- **改动**：`RmIdentity::iosGuid`（从用户自己的 Versions.xml 读）放进 MGR2 **和** MGR3（我们讲明文协议，新旧 App 都能用），加上 APPR、SYNL（`BuildDiscoveryReply`）。协议列表里 `{77DB6B28-…}` 放到第一行，和真机一样：库的 `GateKeeper::isProfiler` 只看第一行（桌面版不调用它）。
+- 4.3.20 的库连上之后怎么选协议（`Protocol3Session::open`）：设备列出 `{7F3F48D4-…}` 就用加密的那个，否则用明文的 `{774CDB9E-…}`，就是我们有的。所以不用碰它的密钥（也不要碰）。
+- **检查**：`rm_net_test` 加了这几个标签（Linux 上失败的仍只有文件时间的那 4 项）；`rm_server` + 一个冒充 App 的脚本（广播 POLL → 读应答 → 比较 GUID → TCP、选协议、要音色列表）用 14.2.4 走通，应答 326 字节（真机的上限是 512）；14.2.2 和 14.2.4 的 GUID 相同。
+- **没验证**：真的 iPad（只能由所有者试）。如果还是不行：看 App 写了什么，并用 `KERNAMP_RMLOG` 记录（上面第 6 节），有 "session: connection from" 就说明 TCP 已经开了。
+- 给以后的代理：固件里的标签是 32 位常量（`ldr rX,[pc,#n]`，大端的 4 个字母），按文字搜不到；`pip install --target <目录> capstone` 可以反汇编。

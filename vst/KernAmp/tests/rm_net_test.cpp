@@ -208,7 +208,7 @@ static void testDiscovery() {
   CHECK(IsDiscoveryPoll(poll.data(), poll.size()));
   RmIdentity id;
   std::map<std::string, std::string> ver = {{"Rig Manager GUID", "{MGR}"}, {"Definition GUID", "{DEF}"},
-                                            {"Version.Number", "14.2.1"}};
+                                            {"iOS Compatibility GUID", "{IOS}"}, {"Version.Number", "14.2.1"}};
   std::string err;
   CHECK(MakeIdentity("MK1", ver, id, err));
   CHECK(id.type == "1" && id.serial == "KRDiUWFA8jz" && id.vstr == "Release: 14.2.1.67566");
@@ -225,6 +225,7 @@ static void testDiscovery() {
   CHECK(i == r.size() - 1);
   CHECK(tags["TYPE"] == "6" && tags["SER#"] == "RPDiUWFA8jz" && tags["MGR#"] == "{MGR}" && tags["DEF#"] == "{DEF}");
   CHECK(tags.count("NAME") && tags.count("VSTR") && tags.count("MAC#"));
+  CHECK(tags["MGR2"] == "{IOS}" && tags["MGR3"] == "{IOS}" && tags["SYNL"] == "1" && tags.count("APPR"));   // the iPad app
 }
 
 static void testSession() {
@@ -233,7 +234,7 @@ static void testSession() {
   RmSession s(be, [&](const std::string& l) { log.push_back(l); });
   const std::vector<uint8_t> hello = s.Start();
   const std::string h(hello.begin(), hello.end());
-  CHECK(h == std::string(RmSession::kConnectivityGuid) + "\r\n" + RmSession::kProfilerGuid + "\r\n.\r\n");
+  CHECK(h == std::string(RmSession::kProfilerGuid) + "\r\n" + RmSession::kConnectivityGuid + "\r\n.\r\n");
   std::vector<uint8_t> out;
   const std::string sel = std::string(RmSession::kConnectivityGuid) + "\r\n";
   CHECK(s.OnBytes((const uint8_t*)sel.data(), 10, out) && out.empty());   // split line
