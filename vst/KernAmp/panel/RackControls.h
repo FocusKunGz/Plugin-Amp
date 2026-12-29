@@ -7,6 +7,9 @@
 
 #include "PanelModel.h"
 
+#include <algorithm>
+#include <chrono>
+
 namespace kernamp {
 
 enum class RackKnob : int {
@@ -41,6 +44,23 @@ inline Module ModuleOfButton(RackButton b) {
     default: return Module::Count;
   }
 }
+
+// Whole steps out of wheel events, the first at once: a trackpad sends fractions of a line, many a second, and 0 when it is
+// touched or the fingers move sideways.
+struct WheelSteps {
+  int take(float d) {
+    if (d == 0) return 0;
+    const auto now = std::chrono::steady_clock::now();
+    const bool first = now - at > std::chrono::milliseconds(200) || left * d < 0;
+    at = now;
+    left = first ? (d > 0 ? std::max(1.f, d) : std::min(-1.f, d)) : left + d;
+    const int n = (int)left;
+    left -= (float)n;
+    return n;
+  }
+  float left = 0;
+  std::chrono::steady_clock::time_point at{};
+};
 
 // What the panel needs from the plugin. UI thread only.
 class RackHost {

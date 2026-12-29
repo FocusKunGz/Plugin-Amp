@@ -204,8 +204,7 @@ std::array<bool, PerfBank::kSlots> PerfBank::SlotsOn(const Perf& p) {
 }
 
 void PerfBank::SetSlotsOn(Perf& p, const std::array<bool, kSlots>& on) {
-  uint8_t* v = MetaValues(p.meta, 16384, kSlots);
-  for (size_t k = 0; v && k < kSlots; ++k) v[5 * k + 4] = on[k];
+  for (size_t k = 0; k < kSlots; ++k) SetMetaValue(p.meta, 16384 + (int)k, on[k]);
 }
 
 uint8_t* PerfBank::MetaValues(std::vector<uint8_t>& b, int want, size_t n) {
@@ -424,9 +423,10 @@ bool PerfBank::ImportFile(const std::string& path, int& id, std::string& err) {
   }
   std::lock_guard<std::mutex> g(g_writeMx);
   int free = 0;
-  for (int k = 1; k <= kCount && !free; ++k) {
-    refreshPerf(k);   // importLoose runs before Load has read the overlay
-    if (Unused(m_perfs[(size_t)k - 1])) free = k;
+  for (int k = 1; k <= kCount && !free; ++k) {   // the first one as listed
+    const int at = m_order.empty() ? k : m_order[(size_t)k - 1];
+    refreshPerf(at);   // importLoose runs before Load has read the overlay (and the order)
+    if (Unused(m_perfs[(size_t)at - 1])) free = at;
   }
   if (!free) { err = "no empty performance position (all 125 are used)"; return false; }
   p.overlay = true;

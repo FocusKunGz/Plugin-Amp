@@ -169,7 +169,11 @@ static void withSpeaker(const RackSettings& s) {
   check(e.ProfilingPhase() == P::Done, "profile created", "status " + std::to_string(e.ProfilingStatus()));
   const auto heard = tones(e);
   std::string path;
-  check(e.StoreRig(false, &path) && path != s.rigPath, "stored as a new rig, never over the one it was made from", path);
+  for (RackButton b : {RackButton::Undo, RackButton::Redo}) {   // until 2026-12-29 REDO forgot that it was a new profile
+    e.HandleButton(b);
+    run(0.5);
+  }
+  check(e.StoreRig(false, &path) && path != s.rigPath, "UNDO, REDO, stored as a new rig, never over the one it was made from", path);
   RackEngine n;
   n.Configure(RackSettings{s.segDir, s.fwDir, path});
   check(n.Model().Value(1538) != 0 && n.Model().Value(1412) != 16383, "it has its cabinet and its own Bass", std::to_string(n.Model().Value(1538)) + " " + std::to_string(n.Model().Value(1412)));

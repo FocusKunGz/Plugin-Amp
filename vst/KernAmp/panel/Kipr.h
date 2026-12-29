@@ -59,6 +59,7 @@ bool ParseKipr(const std::vector<uint8_t>& bytes, KiprRig& rig, std::string& err
 // What the device does with a rig, a preset or a performance slot of an older OS before it plays it (its ARM program's RigUpdate, read from
 // profiler.bin): `bytes` as a rig of today's version, so that it plays, shows and is stored like there. A current one stays as it is.
 void UpdateKipr(std::vector<uint8_t>& bytes, const FirmwareUi& fw);
+constexpr int kRigVersion = 0x4100, kRigVersionNow = 16;   // the parameter with a rig's version; 14.2's
 
 // Builds the full boot stream exactly like `kipr2stream.py --profmidi <fw>/X/ProfMIDI.xml` (slim=false)
 // or with --slim (slim=true). Needs the firmware's ProfMIDI unit table, hence FirmwareUi.

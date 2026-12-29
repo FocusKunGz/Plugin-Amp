@@ -723,14 +723,17 @@ int main(int argc, char** argv) {
         e.HandleMidiCC(47, from);
         check(got == "1 2 3 ", "CC 48 from a latching pedal: one step per press", got);
         got.clear();   // a pedal that sends no 0 at all: the second press stops the scrolling the first one began, then one step each
-        for (int k = 0; k < 4; ++k) {
+        std::string steps127;
+        for (int k = 0, last = from + 1; k < 4; ++k) {
           e.HandleMidiCC(48, 127);
           const int at = std::atoi(L.popupLabel.c_str() + 12);
+          steps127 += std::to_string(((at - last) % n + n) % n) + " ";
           for (int i = 0; i < 16; ++i) { std::this_thread::sleep_for(std::chrono::milliseconds(50)); e.Idle(0); }
-          got += std::to_string(((std::atoi(L.popupLabel.c_str() + 12) - at) % n + n) % n) + " ";
+          last = std::atoi(L.popupLabel.c_str() + 12);
+          got += std::to_string(((last - at) % n + n) % n) + " ";
         }
         e.HandleMidiCC(47, from);
-        check(got.substr(got.find(' ')) == " 0 0 0 ", "CC 48 from a pedal that sends only 127: no scrolling from the second press on", got);
+        check(got.substr(got.find(' ')) == " 0 0 0 " && steps127 == "1 1 1 1 ", "CC 48 from a pedal that sends only 127: a step each, no scrolling from the second press on", steps127 + "/ " + got);
       }
       {   // the tuner and OFF leave the slot loaded and MIDI goes on choosing slots; from BROWSER, PERFORM opens with the slot played last (until 2026-12-25 with slot 1)
         e.SelectPerformance(0, 2);
@@ -2525,6 +2528,39 @@ int main(int argc, char** argv) {
               perf(1).bankId == firstId && e.LoadedPerformance() == p + 1 && e.PendingRig().empty(),
               "a performance is duplicated and moved to the top: the loaded one is one position further down", e.Settings().rigPath);
         check(e.InitPerformance(0) && perf(0).unused && e.UnusedPerformance() == 0, "initialized, its position is unused again");
+        {   // changes that are not stored stay with their slot when the order changes, also from the browser; imports take the first free
+            // position of the list, and play if that one is open (until 2026-12-29 none of the three)
+          auto idle = [&] { while (e.Idle(0)) {} };   // a followed slot's new path is reported first
+          e.SelectPerformance(p + 1, 0);
+          idle();
+          e.Model().SetValue(bass, 4321);
+          e.SetMode(2);
+          idle();
+          const bool moved = e.MovePerformance(p + 1, 1);
+          e.SetMode(3);
+          idle();
+          check(moved && e.LoadedPerformance() == 1 && e.LoadedSlot() == 0 && e.Model().Value(bass) == 4321 && e.Model().Edited(),
+                "moved while the browser's rig played: the slot opens with its unsaved change", e.Settings().rigPath + " " + std::to_string(e.Model().Value(bass)));
+          e.MovePerformance(1, p + 1);
+          const std::string file = tmp + "/gig.x";
+          const int free = e.UnusedPerformance();
+          e.MovePerformance(120, free);
+          const int id = perf(free).bankId;
+          e.SelectPerformance(free, 0);
+          idle();
+          std::string why;
+          const bool out = e.ExportPerformance(p + 2, file);
+          const int got = e.ImportPerformanceFile(file, why);
+          const bool again = e.PendingRig() == e.Settings().rigPath;
+          idle();
+          check(out && e.UnusedPerformance() != free && got == id && perf(free).name == perf(p + 2).name && again && trackOf(perf(free).slots[0].rig) == trackOf(perf(p + 2).slots[0].rig) && e.RigName() == e.InfoOf(perf(free).slots[0].rig).name,
+                "a performance imported into the open, empty position: the first free one of the list, and it plays", std::to_string(free + 1) + " id " + std::to_string(got) + " " + e.RigName() + why);
+          e.InitPerformance(free);
+          e.MovePerformance(free, 120);
+          e.SelectPerformance(p + 1, 0);
+          idle();
+          check(e.Performances().at(9999).name.empty() && e.Performances().at(9999).slots[4].rig.empty(), "a performance that is gone reads as an empty one");
+        }
         const std::string exported = e.ExportSlot(p + 1, 2);
         check(!exported.empty() && trackOf(bytes(exported)) == trackOf(perf(p + 1).slots[2].rig) && e.ClearSlot(p + 1, 2) &&
               perf(p + 1).slots[2].rig.empty() && !perf(p + 1).slotOn[2], "a slot's rig copied into the rig folder, the slot emptied", exported);
@@ -2586,6 +2622,7 @@ int main(int argc, char** argv) {
       auto push = [&] { e.Flush(nullptr); R.render(1); e.Idle(100000); };
       auto stomp = [&](int slot, const char* p) { return fw2.nrpnFor("Effects/StompEffects/Stomp " + std::to_string(slot) + "/" + p); };
       e.SetMode(2);
+      while (e.Idle(0)) {}
       e.Configure(s2);
       R.render(1);
       const std::string rigA = s2.rigPath;
@@ -2953,6 +2990,59 @@ int main(int argc, char** argv) {
         e.HandleButton(RackButton::Undo);
         click(RackButton::Exit);
         push();   // the UNDO of the output preset too, before the next rig
+      }
+      {   // a preset of our own holds what it was stored with (init.kipr's version made a chorus' Stereo an old rig's), and may keep its name when it is renamed
+        load(rigA);
+        const int nStereo = stomp(1, "StereoSpread");
+        hold(RackButton::StompA, 600);
+        e.Model().SetType(65);
+        e.Model().SetValue(nStereo, 5000);
+        const bool stored = e.StorePreset("Own Chorus");
+        const size_t n = e.Presets().size();
+        e.Model().SetValue(nStereo, 9000);
+        for (RackButton b : {RackButton::Store, RackButton::Soft1, RackButton::Soft3, RackButton::Soft1}) click(b);   // Rename, the name as it is
+        const auto list = e.Presets();
+        const auto own = std::find_if(list.begin(), list.end(), [](const RackEngine::Preset& x) { return x.name.compare(0, 10, "Own Chorus") == 0; });
+        const bool in = own != list.end() && e.LoadPreset(*own);
+        check(stored && in && list.size() == n && own->name == "Own Chorus" && own->file.find("Own Chorus.") != std::string::npos && e.Model().Value(nStereo) == 5000,
+              "a chorus preset of our own: its Stereo comes back, renamed to its own name it stays one file", own == list.end() ? "-" : own->file + " " + std::to_string(e.Model().Value(nStereo)));
+        load(rigB);
+        load(rigA);
+      }
+      {   // CC 16 switches on again what it switched off -- in that rig, not what that was in another one
+        std::string got, want;
+        e.HandleMidiCC(16, 127);
+        load(rigB);
+        for (int k = 1; k <= 8; ++k) e.Model().SetValue(stomp(k, "[EnableParam]"), 0);
+        e.HandleMidiCC(16, 127);
+        for (int k = 1; k <= 8; ++k) {
+          want += e.Model().Value(stomp(k, "Type"), 0) ? '1' : '0';
+          got += e.Model().Value(stomp(k, "[EnableParam]")) ? '1' : '0';
+        }
+        check(got == want, "CC 16 in a rig where every module is off: all on, whatever it switched off in the rig before", got + " " + want);
+        load(rigA);
+      }
+      {   // another model: the engine is made again, what plays goes on with its changes (until 2026-12-29 they were gone, and so was a performance's slot)
+        const int nDef = fw2.nrpnFor("Stack/Amp/Definition");
+        e.Model().SetValue(nDef, 1111);
+        e.SetRigString(2, "Me");
+        RackSettings mk1 = s2;
+        mk1.model = "MK1";
+        e.Rebuild(mk1);
+        const bool rig = e.Settings().rigPath == rigA && e.Settings().model == "MK1" && e.Model().Value(nDef) == 1111 && e.Model().Edited();
+        e.SelectPerformance(0, 1);
+        e.Idle(0);
+        const std::string slot = e.Settings().rigPath;
+        e.Model().SetValue(nDef, 2222);
+        e.Rebuild(s2);
+        R.render(1);
+        check(rig && e.Settings().rigPath == slot && e.Mode() == 3 && e.Model().Value(nDef) == 2222 && e.Model().Edited(), "MK 1 / MK 2: the rig and the slot go on playing with their unsaved changes",
+              e.Settings().rigPath + " " + std::to_string(e.Model().Value(nDef)));
+        e.SelectPerformance(1, 0);
+        e.SetMode(2);
+        e.Idle(0);
+        load(rigB);
+        load(rigA);
       }
       {   // the user scales belong to the rig; the harmony effects open them, EXIT goes back there
         load(rigA);

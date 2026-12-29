@@ -80,7 +80,6 @@ int missingValue(int id, const std::vector<int>& file) {
 
 constexpr int kFxUnits[] = {6400, 6528, 6656, 6784, 7168, 7424, 7680, 7808};   // Stomp A..D, X, MOD, DLY, REV
 constexpr int kFxValues = 110;
-constexpr int kRigVersion = 0x4100, kRigVersionNow = 16;   // of 14.2
 
 // UpdateKipr: `x` (0..16383) through curve `at` of the ones ArmDisplay read, which has `steps` steps
 int UpdateCurve(const std::vector<float>& curves, size_t at, int steps, int x) {

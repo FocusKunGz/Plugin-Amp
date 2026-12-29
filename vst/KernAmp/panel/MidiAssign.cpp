@@ -44,6 +44,7 @@ bool SaveMidiAssignments(const std::string& folder, const MidiAssignments& a, st
        "# (Program Change data byte 0 = program 1). Programs not listed do nothing.\n";
   for (size_t k = 0; k < a.rig.size(); ++k)
     if (!a.rig[k].empty()) f << (k + 1) << '\t' << a.rig[k] << '\n';
+  f.close();   // a full disk shows here
   if (!f) { err = "cannot write " + p.u8string(); return false; }
   return true;
 }

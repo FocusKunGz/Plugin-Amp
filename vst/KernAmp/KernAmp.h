@@ -152,7 +152,7 @@ private:
   void OnChooseSegmentsClicked(); // "Segments...": the folder with the user's own DSP segment files
   void UpdateLiveButton();
   void ToggleLiveMode();
-  void RequestRewarm();          // mRack.Configure(current config) + seed the mirrored host params
+  void RequestRewarm(bool keepRig = true);   // an engine for the current config (the rig that plays, or the config's) + seed the mirrored host params
   static std::string SessionPath();
   void SaveSession();
   // Window scale: "auto" = 1.3x shrunk to fit the screen, else the factor stored in the config (Settings > Display)

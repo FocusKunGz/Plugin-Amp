@@ -1216,7 +1216,7 @@ void RigManagerView::importPerformance() {
   if (file.GetLength() == 0) return;   // cancelled
   std::string err;
   const int id = m_engine.ImportPerformanceFile(file.Get(), err);
-  m_note = id ? "performance imported as position " + std::to_string(id) : err;
+  m_note = err;
   m_tab = 1;
   m_search.clear();
   refresh();
@@ -1225,7 +1225,11 @@ void RigManagerView::importPerformance() {
     // ("New Performance"); the imported one was never entered.
     const auto& lib = m_engine.Performances();
     for (int r = 0; r < rowCount(); ++r)
-      if (lib.at((size_t)m_perfRows[(size_t)r]).bankId == id) { load(r); break; }
+      if (lib.at((size_t)m_perfRows[(size_t)r]).bankId == id) {
+        m_note = "performance imported as position " + std::to_string(m_perfRows[(size_t)r] + 1);
+        load(r);
+        break;
+      }
   }
   SetDirty(false);
 }
@@ -1358,8 +1362,8 @@ void RigManagerView::OnMouseWheel(float x, float y, const IMouseMod& mod, float 
       SetDirty(false);
       return;
     }
-  if (chainRect().Contains(x, y)) { m_modScroll -= d > 0 ? 1 : -1; SetDirty(false); return; }   // clamped when drawn
-  m_scroll = std::max(0, std::min(m_scroll - (int)std::lround(d * 3), std::max(0, rowCount() - visibleRows())));
+  if (chainRect().Contains(x, y)) { m_modScroll -= m_wheel.take(d); SetDirty(false); return; }   // clamped when drawn
+  m_scroll = std::max(0, std::min(m_scroll - m_wheel.take(d * 3), std::max(0, rowCount() - visibleRows())));
   SetDirty(false);
 }
 

@@ -857,7 +857,7 @@ void RackPanel::TypeIfWanted() {
 }
 
 void RackPanel::OnTextEntryCompletion(const char* str, int valIdx) {
-  if (str && *str) {
+  if (str && (*str || mTyping == Typing::Asked)) {
     if (mTyping == Typing::Asked) mHost->TextEntered(str);
     else if (mTyping == Typing::Performance) mHost->RenamePerformance(str);
     else mHost->RenameRig(str);
@@ -893,9 +893,9 @@ void RackPanel::OnMouseUp(float x, float y, const IMouseMod& mod) {
 
 void RackPanel::OnMouseWheel(float x, float y, const IMouseMod& mod, float d) {
   const int k = KnobAt(x, y);
-  if (k < 0) return;
+  if (k < 0 || d == 0) return;   // 0: the fingers touch the trackpad, or move sideways
   mKnobAngle[(size_t)k] = std::fmod(mKnobAngle[(size_t)k] + (d > 0 ? 15.f : -15.f) + 3600.f, 360.f);
-  if (kKnobs[k].detent) mHost->KnobMoved((RackKnob)k, d > 0 ? 1 : -1);
+  if (kKnobs[k].detent) { if (const int n = mWheel.take(d)) mHost->KnobMoved((RackKnob)k, n > 0 ? 1 : -1); }
   else mHost->KnobMoved((RackKnob)k, d * (mod.S ? 0.002 : 0.02));
   SetDirty(false);
 }

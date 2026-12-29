@@ -81,6 +81,8 @@ class RackEngine {
   // and warm a fresh engine.
   // session: what Session() gave, taken back before the rig loads; empty = a new device.
   void Configure(const RackSettings& s, const std::string* session = nullptr);
+  void Rebuild(RackSettings s);   // for another model, segment folder or firmware: what plays goes on, with its changes; s.rigPath if nothing does
+  void DropPendingRig();          // a project is opened: not the rig (or list entry) chosen just before
   // What the device keeps when it is switched off, as text: its own settings, the locks (with what is locked), the soft keys
   // of the tuner and of the list windows, and the performance slot in PERFORM mode. `project`: also the rigs that are not stored
   // yet as they are now (what a project has beside its list of changed values).
@@ -500,7 +502,12 @@ class RackEngine {
   int m_previewSeq = 0;
   uint32_t m_liveChanges = 0;
   // The loaded rig as it stands: its file, or what a paste made of it, and the panel's changes on top.
-  struct RigState { std::vector<uint8_t> bytes; std::map<int, int> edits; std::map<int, std::string> strings; bool modified = false; };
+  struct RigState {
+    std::vector<uint8_t> bytes;
+    std::map<int, int> edits;
+    std::map<int, std::string> strings;
+    bool modified = false, profile = false;   // profile: a new one (m_prof.unstored)
+  };
   RigState rigState() const;
   // Rigs that are not loaded from their file / slot but in this state, by rig path: the one replaceRig is changing, and in
   // PERFORM the other slots of the performance that were changed on the panel -- the device keeps them until another performance
@@ -761,6 +768,7 @@ class RackEngine {
   void reloadSlot() { SelectRig(m_settings.rigPath); m_forceReload = true; }   // the loaded slot holds another rig now
   PerformanceLibrary m_perfLib;
   int m_perfIndex = 0, m_perfSlot = 0;
+  int m_perfId = 0;              // PerfBank id of the performance at m_perfIndex, 0 = a file's / none chosen yet
   std::string m_browseRig;            // the last rig file loaded (to return to from performance mode)
 
   const RigInfo& rigInfo(const std::string& path) const;
@@ -790,6 +798,7 @@ class RackEngine {
   std::string rigTag(int id) const;                  // a string of the loaded rig as it stands
   std::unique_ptr<Performance> m_perfClip;           // Arrange: COPY
   bool putPerformance(int index, const Performance& from);
+  void replaced(int index);
   const std::vector<uint8_t>* changedRig(int slot) const;   // another rig in that slot of the selected performance, not stored yet
   std::vector<std::string> m_rigs;       // Rigs, Parts from rigs, Snapshots: the files
   std::vector<Preset> m_presets;         // Effects, Parts

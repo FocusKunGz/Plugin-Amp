@@ -468,7 +468,7 @@ Finish 全部走通（插件内部 Send→Return 回路）。RM 编辑器里改�
   每个 NRPN 的最后值（`m_dspWrites`，不含 16067 / 16068 这类命令），`Release` 把它交给 `warm()`，在 rig 流加载完、18000 帧稳定期之后、
   ready 之前重发；环里和 `m_unsent` 里还没送出的写入同时清掉（最新值已在重发列表里，留着会在重发之后送达，环满时还是旧值）。
   必须在稳定期之后：紧接 rig 流发送时，Soft Egg 的 Spring Reverb 关掉后和经环关掉的引擎一直差 −34 dB。
-  `Configure`（设置变化、重新预热）仍从文件开始，清空记录（2026-12-24 起设备自己的设置 `isSetting` 留着）；换音色走 `ChangeRig`（见下一条），只清掉旧音色的参数（< 16000），保留全局设置。
+  `Configure`（设置变化、重新预热）仍从文件开始，清空记录（2026-12-24 起设备自己的设置 `isSetting` 留着；2026-12-29 起换机型 / 段文件 / 固件走 `Rebuild`，没存的改动和演出槽也留着，见文末）；换音色走 `ChangeRig`（见下一条），只清掉旧音色的参数（< 16000），保留全局设置。
   `rack_e2e` 的 re-warm 部分（`--rewarm-only` 单独跑）验证。
   真实宿主里的导出没有测过；宿主若在导出时用旧的 state 调 `setState`，`UnserializeState` 会按旧 state 重建，这条路径没有改。
 - **效果器颜色表只有 183 项**（类型 0–182）：Ionosphere Reverb（183）、Spring Reverb（193）没有颜色，LED 永远不亮（`rgb > 1`
@@ -2085,3 +2085,46 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   - 用真实的鼠标和键盘在设置页的菜单里换设备、Esc 关闭、⌘, 打开；泰文名字的设备能选、能看到名字。
   - `hotplug_test` 问 macOS 哪个设备在跑：没有固件时 `audio.frames` 永远是 0，第一版因此全部报失败。App 用命令行启动时不是前台程序，发按键之前要先 `activate`。
 - **没验证**：真实的声卡 / 聚合设备 / 踏板；Windows。
+
+## 2026-12-29 再找一轮 bug：预设、PERFORM、PROFILER 每个功能都试（所有者：“ลองหาบัคหน่อย เอาแบบละเอียดที่สุด ลองใช้ทุก function ทั้ง preset perform profiler”）
+
+办法：`RackEngine` / `PanelModel` / `PerfBank` / `RigManagerView` / `KernAmp.cpp` 从头读一遍；PERFORM 和预设各写一个独立的小模型，随机操作后逐项比较；PROFILER 用真实 DSP 走完所有流程；整个插件的随机测试加了“重建引擎”和“音色文件夹 / 演出文件中途增减”。
+下面都是先看到错再改的（15 只读代码）。
+
+**PROFILER**
+1. **UNDO、REDO 之后 STORE 会盖掉原来的音色**：新 profile 的标记（`m_prof.unstored`）退回去再前进就没了。现在跟着 `RigState::profile` 走，工程里多一行 `new`。
+2. 其他都对：Send → Return 延迟 0 / 12 / 50 ms 质量一样；整个插件在 48 / 96 kHz（Live 开）、App 在 44.1 / 48 kHz（Send 3、Return 4）做的 profile，存的 = 听到的（≤ 0.5 dB）。
+
+**预设**
+3. **自己存的预设加载后值变了**：文件是用 `F/init.kipr`（版本 10）做的，加载时又按旧版本转换一次（合唱的 Stereo 变回 12288，类型 100 的 Volume 变 8192）。现在先更新再存；以前存的按版本 16 读（`LoadPreset`）。
+4. 改名成同一个名字（或只改大小写）变成 "X 2"；预设名的建议用没存的 amp / cab 名字；两个同名的出厂箱体，打勾的可能是另一个。
+
+**PERFORM**
+5. **没存的改动跟错演出**：在 BROWSER 里（或在 Rig Manager 里）改演出顺序后，改动留在旧位置。现在跟着演出走（`PerformancesChanged`、`m_perfId`）。
+6. 导入到正打开着的空演出：仍放 init 音色；导入取的是编号最小的空位置，不是列表里的第一个（`replaced`、`PerfBank::ImportFile`）。状态栏写的也是编号，现在是列表位置。
+7. 空槽的 Use Rig Name 把名字清空；没有开关数据的演出文件，槽开关存不下。
+
+**踏板 / MIDI**
+8. 只发 127 的踏板，CC 48 / 49 在 PERFORM 里第二踩没有反应（第一踩之后）。
+9. CC 16 记着的是上一个音色的模块。
+
+**界面**
+10. **换 MK1 / MK2、Segments...、重新导入 kaos.bin 会丢掉没存的改动，PERFORM 里还会跳回浏览器的音色**：现在 `RackEngine::Rebuild`（`KernAmp::RequestRewarm()`）；只有 Rig... 仍从文件开始（`RequestRewarm(false)`）。
+11. 底栏 I–IIII 快速连按两下，第二下没有反应（`mDblAsSingleClick`）。
+12. **触控板**：每个滚动事件算一格，BROWSE / TYPE 一滑就飞走，手指放上去也算退一格；Rig Manager 的列表慢慢滑又不动。现在 `WheelSteps`：停 0.2 s 后的第一下立即一格，之后按距离累计。
+13. LCD 上的作者 / 注释等不能清空。
+
+**文件**
+14. **可能崩溃**：音色文件夹里的 .kperformance 被删掉（或换了文件夹）、列表变短时，读到已经没有的演出（ASan 找到，两处）。`PerformanceLibrary::at` 越界时给一个空的。
+15. `MIDI Assignments.txt` 磁盘满时不报错。
+16. 按 RIG 键 / 拧 BROWSE 后 0.25 s 内打开工程，刚选的音色会盖掉工程的（`DropPendingRig`）。
+
+**检查**（Linux，真实 14.2.2 固件）：
+- `rack_e2e` 加了 6 条、改了 1 条，`profile_e2e` 的 STORE 之前加了 UNDO + REDO：全部通过，失败的只有和以前一样的 7 项。`rm_net_test` 仍是 Linux 文件时间的那 4 项。
+- 和独立模型比较：PERFORM 4740 步、预设 11250 步，没有不一致。随机测试（插件 + App）约 67000 步没有新的错误（换机型后 CC 34 开着的 Infinity 会关掉：演奏操作不算音色的改动，没改）。
+- ASan：音色文件夹 / 演出文件中途增减，修好后 5400 步没有报告。真实的界面（没有屏幕）随机乱点 4 次；双击、触控板、清空注释单独试过。Rig Manager 的旧测试 395 项通过。
+- 面板代码用 clang + libc++ `-fsyntax-only` 没有新的错误。
+- 看到、没改的：清空槽 2–5 中唯一开着的那个之后，关着但有音色的槽又算开着（2026-12-24 为旧文件定的规则）；复制 / 导出槽用的是存着的版本，不带没存的改动。
+- 写测试时注意：演出改位置后 `Idle` 先报告新路径（返回 true），下一次才加载等着的音色，所以测试里要 `while (e.Idle(0)) {}`。
+
+**没验证**：真实的触控板（只按 iPlug2 送来的事件模拟）、DAW、真实踏板、真实箱头、真机对照。

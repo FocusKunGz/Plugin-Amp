@@ -19,6 +19,7 @@ constexpr int kAlso = 0x4000;   // menu tags: the NRPN, + kAlso in the "Also swi
 
 EffectButtonsView::EffectButtonsView(const IRECT& bounds, RackEngine& engine, std::function<void()> changed)
     : IControl(bounds), m_engine(engine), m_changed(std::move(changed)) {
+  mDblAsSingleClick = true;   // two quick clicks are two presses
   SetTooltip("Effect buttons I-IIII (CC 75-78). Right-click: choose what the button switches in this rig");
 }
 

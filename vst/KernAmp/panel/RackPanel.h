@@ -57,6 +57,7 @@ class RackPanel : public iplug::igraphics::IControl {
   int mDragKnob = -1;
   int mPressedButton = -1;
   float mDragAccum = 0;   // detent knobs (TYPE, BROWSE): pixels toward the next step
+  WheelSteps mWheel;      // the same for the wheel
   std::array<float, (size_t)RackKnob::Count> mKnobAngle{};   // cap rotation in degrees (encoders: free)
   std::chrono::steady_clock::time_point mLastFlicker{};      // the last redraw for the PWM flicker
   // double-click on a knob resets it (RackHost::KnobReset): the last press on a knob, and whether it was dragged since

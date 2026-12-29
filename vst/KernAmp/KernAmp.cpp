@@ -518,14 +518,15 @@ void KernAmp::UpdateLiveButton()
   }
 }
 
-void KernAmp::RequestRewarm()
+void KernAmp::RequestRewarm(bool keepRig)
 {
   kernamp::RackSettings rs;
   rs.segDir = mConfig.segDir;
   rs.fwDir = mConfig.fwDir;
   rs.model = mConfig.model;
   rs.rigPath = mConfig.rigStream;
-  mRack.Configure(rs);       // tears the old engine down; the next audio block warms a new one
+  if (keepRig) mRack.Rebuild(rs);
+  else mRack.Configure(rs);  // tears the old engine down; the next audio block warms a new one
   SeedParamsFromModel(true);
   RedrawPanel();
 }
@@ -821,6 +822,7 @@ int KernAmp::UnserializeState(const IByteChunk& chunk, int startPos)
   WDL_String session;   // before version 5: a new device
   if (pos >= 0 && version >= 5) pos = chunk.GetStr(session, pos);
   if (pos < 0) return pos;
+  mRack.DropPendingRig();   // one chosen just before that would replace the project's
 
   // The rig first, then its edits, then the parameters: the mirrored ones (Gain, Treble...) end up with the
   // saved values, as when the constructor loaded the rig and the host restored the parameters. A rig file
@@ -907,7 +909,7 @@ void KernAmp::OnLoadRigClicked()
   if (fileName.GetLength() == 0) return;   // cancelled
   mConfig.rigStream = fileName.Get();
   StoreConfig();
-  RequestRewarm();
+  RequestRewarm(false);
 }
 
 void KernAmp::OnLoadUiDataClicked()
