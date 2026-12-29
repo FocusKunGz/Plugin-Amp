@@ -326,14 +326,16 @@ KernAmp::KernAmp(const InstanceInfo& info)
 #endif
 }
 
-// "RM Link": this instance becomes the Rig Manager network device (net/RmLink.h). Off by default
+// "RM Link": this instance becomes the Rig Manager network device (net/RmLink.h), and on macOS a USB stick with its rigs in Rig Manager
+// on the same computer (net/RigStick.h). Off by default
 // (owner, 2026-11-19): several instances must not all announce themselves, and Rig Manager writes an
 // autobackup of the device every time one connects. Turning it on here turns it off in the instance
 // that had it (one device per process).
 void KernAmp::ToggleRmLink()
 {
 #ifdef KERNAMP_RIGMANAGER_NET
-  if (!mRmLink) mRmLink = std::make_unique<kernamp::RmLink>(this);
+  const std::string config = kernamp::GetConfigPath();
+  if (!mRmLink) mRmLink = std::make_unique<kernamp::RmLink>(this, config.substr(0, config.find_last_of("\\/") + 1) + "Rig Manager");
   mRmLink->SetEnabled(!mRmLink->Enabled());
   UpdateRmLinkButton();
   UpdateStatusText();
@@ -1130,7 +1132,9 @@ void KernAmp::UpdateStatusText()
   if (mRmLink)
   {
     using S = kernamp::RmLink::State;
-    switch (mRmLink->GetState())
+    const std::string stick = mRmLink->StickText();
+    if (!stick.empty() && mRmLink->GetState() != S::Connected) full += "   |   RM: " + stick;
+    else switch (mRmLink->GetState())
     {
       case S::Starting: full += "   |   RM: starting (needs a loaded engine)"; break;
       case S::Waiting: full += "   |   RM: waiting for Rig Manager"; break;
@@ -1245,6 +1249,8 @@ void KernAmp::OnIdle()
   // Rig Manager: its parameter writes go into the model (flushed here), its rig loads are applied by
   // mRack.Idle() below; the plugin's own changes are reported back (net/RmLink.h)
   if (mRmLink && mRmLink->Idle(mRack)) FlushPanelWrites();
+  if (mRmLink && mRmLink->TakeImported() && GetUI())
+    if (auto* v = dynamic_cast<kernamp::RigManagerView*>(GetUI()->GetControlWithTag(kCtrlRigMgr))) v->FilesChanged();
   UpdateRmLinkButton();   // turned on in another instance: this one went off
 #endif
   UpdateLiveButton();     // the host may have restored the parameter

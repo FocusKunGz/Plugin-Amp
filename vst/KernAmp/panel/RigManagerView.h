@@ -55,6 +55,7 @@ class RigManagerView : public iplug::igraphics::IControl {
   RigManagerView(const iplug::igraphics::IRECT& bounds, RackEngine& engine, std::function<void()> onClose);
 
   void Open();    // refreshes the list and shows the view
+  void FilesChanged() { refresh(); SetDirty(false); }   // rigs came in from outside this view
   void Hide(bool hide) override;
   void Draw(iplug::igraphics::IGraphics& g) override;
   void OnMouseDown(float x, float y, const iplug::igraphics::IMouseMod& mod) override;

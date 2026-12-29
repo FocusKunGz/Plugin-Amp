@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <filesystem>
 #include <mutex>
 
 namespace kernamp {
@@ -67,6 +68,11 @@ constexpr int kFirstGlobal = 16256;   // ProfMIDI: rig units below, device globa
 RmLink::~RmLink() { shutDown(); }
 
 void RmLink::shutDown() {
+#ifdef KERNAMP_RIG_STICK
+  if (rmnet::RmServer::ClaimOwner() == m_owner) m_stick.Unplug();   // else another instance took over, and its stick is in
+  m_stickLibrary.clear();
+  m_stickNote.clear();
+#endif
   if (m_server.Running()) log("rig manager: stopped");
   m_server.Stop();
   if (m_claimed) rmnet::RmServer::Release(m_owner);
@@ -239,6 +245,67 @@ void RmLink::sendEditBuffer(RackEngine& rack, const std::map<int, int>& values, 
       (perf ? ", performance " + std::to_string(bankId) + " slot " + std::to_string(si + 1) : std::string()) + ")");
 }
 
+std::string RmLink::StickText() const {
+#ifdef KERNAMP_RIG_STICK
+  if (m_enabled && !kDisabled && !m_stickLibrary.empty()) {
+    if (m_stick.Mounted()) return std::string("in Rig Manager under Removable Media (") + RigStick::kName + ")" + m_stickNote;
+    return m_stick.Mounting() ? "connecting to Rig Manager..." : std::string("the volume ") + RigStick::kName + " is not there: turn RM Link off and on";
+  }
+#endif
+  return {};
+}
+
+// The stick: filled and plugged in for the folder the browser shows, again when that changes; what Rig Manager puts on it is imported.
+void RmLink::idleStick(RackEngine& rack) {
+#ifdef KERNAMP_RIG_STICK
+  const auto now = std::chrono::steady_clock::now();
+  const std::string library = rack.BrowseFolder();
+  if (now - m_stickTick < std::chrono::seconds(1) || library.empty()) return;
+  m_stickTick = now;
+  const std::string in = m_stick.TakeNew();   // before it is filled again
+  if (!in.empty()) {
+    const auto r = rack.ImportRigFolder(in);
+    int other = 0, perfs = 0, id = 0;
+    std::string err;
+    std::error_code ec;
+    for (const auto& e : std::filesystem::directory_iterator(in, ec)) {
+      const std::string x = e.path().extension().string();
+      if (x == ".kipf" || x == ".kperformance") {
+        const int n = rack.ImportPerformanceFile(e.path().string(), err);
+        if (n) { id = n; ++perfs; }
+      } else if (x != ".kipr" && x != ".krig") ++other;
+    }
+    std::filesystem::remove_all(in, ec);
+    const int rigs = r.imported + r.skipped;
+    if (rigs == 1 && !perfs) rack.SelectRig(r.last);   // one alone also plays, as with the import buttons
+    if (perfs == 1 && !rigs) {
+      const auto& lib = rack.Performances();
+      for (int i = 0; i < (int)lib.size(); ++i) {
+        const auto& p = lib.at((size_t)i);
+        if (p.bankId != id) continue;
+        int k = 0;
+        while (k < 4 && p.slots[(size_t)k].rig.empty()) ++k;
+        rack.SelectPerformance(i, k);
+        break;
+      }
+    }
+    const std::string name = r.last.substr(r.last.find_last_of('/') + 1);
+    m_stickNote = r.imported == 1 ? ", added " + name : r.imported ? ", added " + std::to_string(r.imported) + " rigs" : rigs ? ", already here: " + name : "";
+    if (perfs) m_stickNote += ", added " + std::to_string(perfs) + (perfs == 1 ? " performance" : " performances");
+    if (r.failed + other) m_stickNote += ", " + std::to_string(r.failed + other) + " not taken (no rig or performance)";
+    if (!err.empty()) m_stickNote += ", " + err;
+    log("rig manager: from the stick" + m_stickNote);
+    m_stickImported = true;
+  }
+  if (library != m_stickLibrary) {
+    m_stick.Plug(library);
+    m_stickLibrary = library;
+  }
+#else
+  (void)rack;
+#endif
+}
+
 bool RmLink::Idle(RackEngine& rack) {
   if (kDisabled || !m_enabled) return false;
   if (rmnet::RmServer::ClaimOwner() != m_owner) {   // turned on in another instance: that one serves now
@@ -247,6 +314,7 @@ bool RmLink::Idle(RackEngine& rack) {
     shutDown();
     return false;
   }
+  idleStick(rack);
   const auto now = std::chrono::steady_clock::now();
   if (now - m_lastTick < std::chrono::milliseconds(30)) return false;
   m_lastTick = now;

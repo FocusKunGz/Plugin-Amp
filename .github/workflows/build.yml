@@ -149,6 +149,11 @@ jobs:
         continue-on-error: true
         run: python3 vst/KernAmp/tests/uitest/exchange_test.py "$APP_BUNDLE"
 
+      # RM Link on: the volume Kemper's Rig Manager should take for a USB stick with rigs. Informational.
+      - name: RM Link as a USB stick
+        continue-on-error: true
+        run: python3 vst/KernAmp/tests/uitest/stick_test.py "$APP_BUNDLE"
+
       # A pedal plugged in after the start of the app, with a virtual MIDI device. Informational too: it needs an audio device.
       - name: MIDI device plugged in later
         continue-on-error: true

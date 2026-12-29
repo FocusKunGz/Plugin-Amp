@@ -49,3 +49,6 @@ Preferences had been set to before the Settings page had them (macOS, with the v
 
 `hotplug_test.py <KernAmp.app>` checks the audio interface that is unplugged, plugged in again, or plugged in after the start, and
 another one chosen on the Settings page (macOS, with a device made of BlackHole 16ch); the macOS build runs it.
+
+`stick_test.py <KernAmp.app>` checks the volume that RM Link makes for Rig Manager on the same Mac (made-up rigs; without Rig Manager
+itself); the macOS build runs it.
