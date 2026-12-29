@@ -16,7 +16,7 @@ Kemper Profiler 自己的 DSP 固件来出声，并封装为 VST3 插件。不�
 - 语言：C++17（引擎/插件），Python 3 标准库（`tools/` 下的固件/音色工具）
 - 构建：CMake ≥ 3.15
 - 许可证：GPLv3（随 dsp56300 引擎）
-- 目标固件：**14.2.1 / 14.2.2**（MK1 CPUV2 程序；MK2 用同一套 DSP 程序）；内部 DSP 采样率固定 44.1 kHz
+- 目标固件：**14.2.1 / 14.2.2 / 14.2.4**（MK1 CPUV2 程序；MK2 用同一套 DSP 程序）；内部 DSP 采样率固定 44.1 kHz
 
 ## 工作约定（必须遵守，所有者要求）
 
@@ -74,7 +74,7 @@ Kemper Profiler 自己的 DSP 固件来出声，并封装为 VST3 插件。不�
 
 ## 关键约定 / 易踩的坑
 
-- **固件版本相关常量**：`spinSkip = {0x893}` 只适用于 14.2.1（8.0.6 是 `0x89f`），不要混用。
+- **固件版本相关常量**：`spinSkip = {0x893}` 只适用于 14.2.x（14.2.1 / 14.2.2 / 14.2.4；8.0.6 是 `0x89f`），不要混用。
 - VST 和 example 的已验证配置：`jitAfterFrame = 8000`、`instrPerFrame = 44000`、`msgGap = 200`、
   `msgGapSmall = 40`。`jitAfterFrame` 不能小于约 5000：固件在第 2800–4600 帧左右运行一个启动期"链接器"
   （P:$19F2），通过 X 写入改写共享 RAM 里的代码，JIT 不跟踪这种写入，之前编译好的代码块会过期，结果每个音色都比
@@ -2129,3 +2129,24 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - 写测试时注意：演出改位置后 `Idle` 先报告新路径（返回 true），下一次才加载等着的音色，所以测试里要 `while (e.Idle(0)) {}`。
 
 **没验证**：真实的触控板（只按 iPlug2 送来的事件模拟）、DAW、真实踏板、真实箱头、真机对照。
+
+## 2026-12-29 支持 OS 14.2.4（所有者发来新的 kaos.bin：“osใหม่มาแล้ว มันใช้ได้ไหม”）
+
+- **zip -33 及以前不能用它**（14.2.4.72510，md5 `d0b0e3a3d062bbd1cbe091869f0803aa`）：导入成功，但资源读不出来（"no effect type list in .../Stomps.xml"），之后面板空白、任何 .kipr 都加载不了，要重新导入旧的 kaos.bin 才恢复。
+- **和 14.2.2 的区别**：
+  - 18 个 DSP 段文件、`F/factory.db`、启动加载器**逐字节相同**，所以声音、延迟、PROFILER 都和 14.2.2 一样。
+  - `X/` 里的 CBOR 资源换了编码：范围表排到字符串表前面，元素种类重新编号（表达式里的记号没变）。内容几乎没变：只有版本号、Rig Manager GUID、`Global/Network/MIDI 2.0 UDP` 的号（9033150 → 33150）等网络方面的几处。
+  - `CPUV2/profiler.bin` 大了 9832 字节；新的字符串都是网络 / MIDI 2.0 / 设备号方面的（真机的功能，插件没有用到）。RigUpdate 的机器码没变，只有地址不同。
+- **改动**：
+  - `FirmwareUi::loadCbor`：范围表在前面 = 新编码，换回旧的顺序，`renumber()` 把种类换回旧的号，后面的代码不变。以后的 OS 如果又换编号，先看这里（对照办法：同一个文件的两棵树并排走一遍，统计“旧号 → 新号”）。
+  - `ArmDisplay::loadTables`：第三个版本。表和多数字符串 +0x23F8，后面几个多一点（`late()`）。
+  - `ImportUpdate` / `RmDevice` / `tools/extract_dsp_bootstrap.py` / `vst/dist/README.txt` 加上 14.2.4。
+  - **读不了的新 OS 不再弄坏正在用的**（`KernAmp::ImportKaos`）：先试着读，读不出来就继续用原来的，状态栏写 "OS ... does not work with this KernAmp yet"。
+- 导入新的 OS 后，音色文件夹还是原来那个（例如 `Firmware/14.2.2/Rigs`），自己的音色、演出、预设和没存的改动都在。
+- **检查**（Linux，真实固件）：
+  - 把 `FirmwareUi` / `ArmDisplay` 读到的全部东西（类型、列表、别名、范围、页面、颜色、43 张表、字符串，和 1550 个参数各 16 个值的显示）打印出来：14.2.2 改动前后逐字节相同；14.2.4 和 14.2.2 只差版本号、GUID、上面那个网络参数的号。
+  - 759 个音色：更新后的文件和 3036 个流（MK1 / MK2，普通 / slim）两个版本完全相同。14.2.4 自己的 RigUpdate 在 ARM 模拟器里运行（1255 个真实的 + 1397 个随机的）和 `UpdateKipr` 没有差别。
+  - 用 14.2.4 跑 `rack_e2e`（三部分）：失败的只有和以前一样的 7 项；`profile_e2e` 全部通过。14.2.2 再跑一遍：同样只有这 7 项。
+  - 整个插件（没有窗口，VST3 和 App，假的 DSP）：正在用 14.2.2 时导入：换到 14.2.4，同一个音色，没存的改动还在；换成旧的读取代码（= 读不了的 OS）时继续用 14.2.2。
+  - C++ 和 Python 的解包结果相同；`rm_net_test` 仍是 Linux 文件时间的那 4 项；clang + libc++ `-fsyntax-only` 没有新的错误。
+- **没验证**：Mac 上点 "Import kaos.bin..."；14.2.4 的真机；Rig Manager 新版本和 RM Link（14.2.4 的固件里有 "refusing plain protocol3 over the network" 这样的字样，真机的网络连接可能改成了加密的，没有研究）。

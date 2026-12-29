@@ -48,7 +48,7 @@ bool ImportUpdate(const std::string& kaosPath, const std::string& baseDir, Impor
       }
     }
   if (r.version.empty()) { err = "this update has no Profiler MK1/MK2 (CPUV2) program"; return false; }
-  r.engineVersion = r.version == "14.2.1" || r.version == "14.2.2";
+  r.engineVersion = r.version == "14.2.1" || r.version == "14.2.2" || r.version == "14.2.4";
   r.fwDir = baseDir + "/Firmware/" + r.version;
   if (!WriteComponents(comps, r.fwDir, err)) return false;
 

@@ -966,13 +966,20 @@ void KernAmp::ImportKaos(const std::string& kaosPath)
     UpdateStatusText();
     return;
   }
+  // An OS whose files cannot be read yet (14.2.4's were stored in a new way): the one in use stays, without it no rig plays
+  if (kernamp::FirmwareUi fw; !mConfig.fwDir.empty() && !fw.load(r.fwDir, err))
+  {
+    mImportNote = "OS " + r.version + " does not work with this KernAmp yet; the one before stays in use (" + err + ")";
+    UpdateStatusText();
+    return;
+  }
   mConfig.fwDir = r.fwDir;
   if (!r.segDir.empty()) mConfig.segDir = r.segDir;
   std::ifstream rigFile(mConfig.rigStream, std::ios::binary);
   if ((mConfig.rigStream.empty() || !rigFile) && !r.firstRig.empty()) mConfig.rigStream = r.firstRig;
   StoreConfig();
   mImportNote = "Firmware " + r.version + " imported: " + std::to_string(r.segments) + " DSP segments, " + std::to_string(r.rigs) + " factory rigs" +
-                (r.engineVersion ? "" : " -- the engine is only verified with 14.2.1 / 14.2.2") +
+                (r.engineVersion ? "" : " -- the engine is only verified with 14.2.1 / 14.2.2 / 14.2.4") +
                 (kernamp::CountSegmentFiles(mConfig.segDir) > 0 ? ""
                  : ". No DSP segments (" + r.segError + "): choose a segment folder (Segments...)");
   RequestRewarm();

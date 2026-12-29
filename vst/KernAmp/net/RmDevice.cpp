@@ -19,11 +19,12 @@ bool MakeIdentity(const std::string& model, const std::map<std::string, std::str
     err = "the unpacked update has no X/Versions.xml GUIDs / version";
     return false;
   }
-  // The build number is not in Versions.xml's constant nodes; these are the two updates the project
+  // The build number is not in Versions.xml's constant nodes; these are the updates the project
   // works with (README / AGENTS.md md5s). Anything else shows the bare version, which RM accepts too.
   std::string build;
   if (ver == "14.2.1") build = "67566";
   else if (ver == "14.2.2") build = "68644";
+  else if (ver == "14.2.4") build = "72510";
   id.swvr = ver;
   id.swvs = build.empty() ? ver : ver + "." + build;
   id.vstr = "Release: " + id.swvs;
