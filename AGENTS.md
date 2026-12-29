@@ -2176,10 +2176,11 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   - `hdiutil create -srcfolder` 会把新映像临时挂在同一个名字下（runner 上 1–12 s），不能当成已经挂好：第一版的 Mac 测试因此以为卷几秒后“自己掉了”。
 - **顺带修的：底栏的状态文字一直看不全**。它只有约 326 px（50 个字符），48 kHz 时 "ready (resampled ...) | OS ... | DSP ..." 就占满了，后面的错误、导入结果、RM 的状态从来没有人看得到（在真实的界面里量的）。
   现在顺序是：状态 → 错误 → 导入结果 → 下一个音色 → RM → OS / DSP / 重采样 / 宿主速度（`KernAmp::UpdateStatusText`）。**新的提示放在前面，并且量一下宽度。**
-- **做不到的**：从 Rig Manager 实时改声音、看到正在播放的音色、把音色存进某个槽（那些要真的 USB 设备）；Rig Manager 只在卷出现时读一次，所以在 KernAmp 里新存的音色要把 RM Link 关掉再打开才看得到；预设（.kpreset）不收。
+- **做不到的**：从 Rig Manager 实时改声音、看到正在播放的音色、把音色存进某个槽（那些要真的 USB 设备；它在 `Shared` 里认的扩展名：音色 .kipr / .krig，演出 .kipf / .kperformance，预设 .kipr / .kpreset）；Rig Manager 只在卷出现时读一次，所以在 KernAmp 里新存的音色要把 RM Link 关掉再打开才看得到；预设（.kpreset）不收。
 - **检查**：
   - Linux，整个 App（没有窗口、假的 DSP、假的 `hdiutil`）54 项：副本、放一个 / 三个 / 同名 / 重复 / 坏的 / 别的文件、演出、覆盖和删除之后音色文件夹逐字节不变、换文件夹、关掉再开、两个实例来回接管、被用户弹出、`hdiutil` 失败、坏的映像、连点五下、做映像的时候关掉 / 退出 / 换文件夹、14 轮随机连点、5727 被占用（状态栏同时写卷和错误）、退出。真实的界面（没有屏幕，48 kHz）：10 种提示都在看得见的宽度里。
-  - Mac（GitHub 的 runner）：第一版的卷其实没有掉（见上面两条）；改好的版本还在等 Mac。
+  - **Mac**（run 52598585978，`59ee816`，全部代码；之后只改了文档）：`stick_test.py` 11 项通过：第一次 20.3 s（做映像），再打开 0.3 s；卷在的时候 Rig Manager 有一次机会看（内存盘消失的那一刻）；系统报告它是可移除的；拖进去的 1.8 s 后在音色文件夹里，原来的文件不变；关掉、⌘Q 都弹出。
+    构建、引擎单元测试（arm64 和 Rosetta）、`resampler_test`、`rm_net_test`、`exchange_test`、`midi_test`、`outputs_test`、`hotplug_test` 和 auval 也都通过。这个测试按 Rig Manager 的条件检查，没有运行 Rig Manager 本身。
 - **没验证**：真的 Rig Manager（下载要 Kemper 账号，只能由所有者试）；第一次打开时 macOS 可能问 Rig Manager 能不能读可移除的卷，要允许；在 DAW 里（沙盒里的宿主可能不让运行 `hdiutil`，状态栏会写卷不在）。
 
 ## 2026-12-29 iPad 上的 Rig Manager：应答里补上真机有的标签（所有者：“ถ้าสมมติเลือกข้อ 2 ละ rig manager ipad ใช้ได้ไหม?”，“2” = 用一块接 USB 的小电脑板给桌面版 Rig Manager 冒充真机）
