@@ -1133,8 +1133,9 @@ void KernAmp::UpdateStatusText()
   {
     using S = kernamp::RmLink::State;
     const std::string stick = mRmLink->StickText();
-    if (!stick.empty() && mRmLink->GetState() != S::Connected) full += "   |   RM: " + stick;
-    else switch (mRmLink->GetState())
+    const S state = mRmLink->GetState();
+    if (!stick.empty() && state != S::Connected) full += "   |   RM: " + stick;
+    if (stick.empty() || state == S::Connected || state == S::Error) switch (state)
     {
       case S::Starting: full += "   |   RM: starting (needs a loaded engine)"; break;
       case S::Waiting: full += "   |   RM: waiting for Rig Manager"; break;

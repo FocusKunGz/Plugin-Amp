@@ -392,7 +392,7 @@ cmake --build vst/KernAmp/build --config Release --target KernAmp-vst3
   （子网广播、每秒重发一次，只在 RM 的 POLL 到达的那个网卡上应答），TCP 5727 GateKeeper + protocol3（CBOR：tag 1 参数、tag 2
   设备管理、tag 3 音色管理）。身份随 MK1 / MK2 设置：MK1 = TYPE 1 / KRDiUWFA8jz，MK2 = TYPE 6 / RPDiUWFA8jz。音色列表 = 音色文件夹，
   元素数据 = .kipr 的 KTrk 主体，哈希 = 该主体的 SHA-1（每个 32 位字按小端打印、大写）。**默认关闭**（2026-11-19，所有者要求）：底栏 "RM Link" 按钮按实例手动打开，不存进工程；每个进程只有一个设备，在另一个实例里打开
-会把它从原来的实例接管过来（原实例自动变成 Off）。原因：插件会多开；而且 RM 每连上一次设备就在侧栏 "Autobackup" 里写一份备份
+会把它从原来的实例接管过来（原实例自动变成 Off）。（2026-12-29 起在 Mac 上还会出现一个给桌面版 Rig Manager 的 USB stick，见文末。）原因：插件会多开；而且 RM 每连上一次设备就在侧栏 "Autobackup" 里写一份备份
 （`~/Library/Application Support/Kemper Amps/RigManager/Backups/<序列号> - <时间>R2.db`，这是 RM 自己的行为，推测对真机也一样）。
   桌面 RM 4.3.13（4.3.20 也是）默认忽略网络设备（macOS / Windows 版都是），所以这个功能对桌面版用户不可用；iPad / 手机的 App 只走网络，见文末 2026-12-29“iPad 上的 Rig Manager”一节。仓库不提供修改 RM 的方法
   （硬性边界第 2 条）。已在真实 RM 上验证：发现、握手、初次同步、音色列表、插件端换音色上报、文件夹增删同步。只用模拟客户端验证：RM 加载 / 存储 /
@@ -2159,6 +2159,26 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - **办法**（音频 MIDI 设置）：Clock Source 选 US-4x4HR，Drift Correction 只勾 MacBook Pro Speakers。通道的顺序不变。或者输入和输出都直接选 US-4x4HR，不用聚合设备。改大缓冲或重新选设备只会让它晚一点再出现。
 - 以后遇到类似的录音，做法：线性预测残差的绝对值按 192（或缓冲大小）折叠，画成“相位 × 时间”的图：直线 = 固定的缓冲边界，斜线 = 两个时钟的漂移；再看停止弹奏后的尾音里有没有。
 - **没验证**：所有者改了设置之后的结果。
+
+## 2026-12-29 RM Link = Rig Manager 里的 USB stick（所有者：“ทำให้ support rig manager ในคอมหน่อยได้ไหม”、“rig manager เหมือนใช้ usb มั้ง”、“ทำให้ kernamp จำลอง usb”）
+
+- **电脑上的 Rig Manager 只认 USB**（所有者给的 macOS 安装包 4.3.20，读反汇编；安装包和从里面取出的东西都不入库、不上传）：网络设备它找得到，但 `gAllowNetwork` = 0 就忽略，程序里没有任何地方写这个标志，所以没有设置能打开它。
+- **在 Mac 上模拟 USB 设备做不到**：虚拟 USB（IOUSBHostControllerInterface）要 `com.apple.developer.usb.host-controller-interface`，由 Apple 按开发者批准（https://developer.apple.com/forums/thread/802495 ）；自己构建、ad-hoc 签名的 KernAmp 拿不到。
+  仓库里早就有的 `vst/KernAmp/usb/`（`kernamp_usbip`，USB/IP）只能给有 USB/IP 客户端的电脑用（Linux、装了驱动的 Windows；macOS 没有），而且只做到枚举。以后若要做：反汇编里 USB 那条路直接收发 protocol3 的 CBOR（`send_raw_cbor`，没有 GateKeeper），所以 `RmSession` 的后半可以直接用；
+  Mac 上唯一不改系统的办法是一块真的 USB 设备（例如 Raspberry Pi 的 USB gadget 模式）替 KernAmp 接 USB。都没做、没试。
+- **做了的**（只有 macOS，`net/RigStick.{h,cpp}`、`RmLink::idleStick`，`KERNAMP_RIG_STICK`）：Rig Manager 会把 /Volumes 里可移除、有 `Shared` / `OS Update` / `Backups` 三个文件夹的卷列在 "Removable Media" 下（真机的 USB stick 就是这样）。
+  底栏 **RM Link** 打开时除了原来的网络设备，还用 `hdiutil` 挂上一个很小的只读映像 "KernAmp Rigs"。映像只做一次（`<配置文件夹>/Rig Manager/stick.dmg`），`Shared` 是指向 `<配置文件夹>/Rig Manager/Shared` 的链接，里面是当前音色文件夹的音色和 `Performances/*.kipf` 的**副本**。
+  - 为什么是副本：Rig Manager 对同名文件直接覆盖、删除不问，不能让它碰到用户自己的文件。副本的文件时间固定为 2000-01-01 00:00:01，时间不同的 = Rig Manager 新放进来的（KernAmp 重开后也认得）。
+  - 每秒看一次；放好 2 s 后导入：一个音色 = 导入并播放，几个 = 只导入，同名不同内容 = "<名字> 2"，演出 = 放进第一个空位置并进入。结果写在状态栏（"RM: in Rig Manager under Removable Media (KernAmp Rigs), added ..."）。
+  - 换到别的音色文件夹时自动重新挂一次；关掉 RM Link、退出时弹出（另一个实例接管时不弹出）。
+  - **Rig Manager 只在有盘出现或消失的那一刻看 /Volumes**，而我们的卷出现时还没挂上（早 30 ms，macOS 26 上量的），所以挂好之后再接上、弹出一个 1 MB 的内存盘，让它再看一次。
+  - `hdiutil` 的脚本在后台一个一个跑，只有最后要的那个算数（`run`：`lock` / `want` / `done`）：映像还在做的时候关掉 RM Link、退出、换文件夹，都不会留下多余的卷。`done` 只由真正做了事的那个写：脚本拿到锁的顺序不固定，不然连点几下之后状态栏会说卷不在。
+  - `hdiutil create -srcfolder` 会把新映像临时挂在同一个名字下（runner 上 1–12 s），不能当成已经挂好：第一版的 Mac 测试因此以为卷几秒后“自己掉了”。
+- **做不到的**：从 Rig Manager 实时改声音、看到正在播放的音色、把音色存进某个槽（那些要真的 USB 设备）；Rig Manager 只在卷出现时读一次，所以在 KernAmp 里新存的音色要把 RM Link 关掉再打开才看得到；预设（.kpreset）不收。
+- **检查**：
+  - Linux，整个 App（没有窗口、假的 DSP、假的 `hdiutil`）54 项：副本、放一个 / 三个 / 同名 / 重复 / 坏的 / 别的文件、演出、覆盖和删除之后音色文件夹逐字节不变、换文件夹、关掉再开、两个实例来回接管、被用户弹出、`hdiutil` 失败、坏的映像、连点五下、做映像的时候关掉 / 退出 / 换文件夹、14 轮随机连点、5727 被占用（状态栏同时写卷和错误）、退出。
+  - Mac（GitHub 的 runner）：第一版的卷其实没有掉（见上面两条）；改好的版本还在等 Mac。
+- **没验证**：真的 Rig Manager（下载要 Kemper 账号，只能由所有者试）；第一次打开时 macOS 可能问 Rig Manager 能不能读可移除的卷，要允许；在 DAW 里（沙盒里的宿主可能不让运行 `hdiutil`，状态栏会写卷不在）。
 
 ## 2026-12-29 iPad 上的 Rig Manager：应答里补上真机有的标签（所有者：“ถ้าสมมติเลือกข้อ 2 ละ rig manager ipad ใช้ได้ไหม?”，“2” = 用一块接 USB 的小电脑板给桌面版 Rig Manager 冒充真机）
 

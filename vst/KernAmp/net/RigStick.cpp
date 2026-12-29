@@ -48,7 +48,7 @@ std::string run(const std::string& dir, const std::string& script) {
   const std::string me = std::to_string(std::chrono::system_clock::now().time_since_epoch().count());
   std::ofstream(dir + "/want") << me;
   std::string all = "( i=0; until mkdir \"$1/lock\" || [ $((i+=1)) -gt 300 ]; do sleep .2; done; [ \"$(cat \"$1/want\")\" = " + me +
-                    " ] && { " + script + "; }; echo " + me + " > \"$1/done\"; rmdir \"$1/lock\" ) >/dev/null 2>&1 &";
+                    " ] && { " + script + "; echo " + me + " > \"$1/done\"; }; rmdir \"$1/lock\" ) >/dev/null 2>&1 &";
   std::string d = dir, volume = std::string("/Volumes/") + RigStick::kName;
   char* argv[] = {(char*)"sh", (char*)"-c", &all[0], (char*)"sh", &d[0], &volume[0], nullptr};
   pid_t pid;
