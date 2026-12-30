@@ -4562,7 +4562,8 @@ void RackEngine::onDspValue(int id, int v) {
       // research/oldblob_probe). That is the loaded rig, not a new profile -- taken for one, it was stored as
       // "new profile", marked the rig changed and went to Rig Manager as a profiling result.
       const ProfPhase ph = m_prof.phase;
-      m_prof.burst = ph == ProfPhase::Measuring || ph == ProfPhase::Collecting || ph == ProfPhase::Refining || std::chrono::steady_clock::now() < m_prof.late;
+      // Its own comes after the status code (Collecting): one while Measuring is a refinement's that a rig change cut off.
+      m_prof.burst = ph == ProfPhase::Collecting || ph == ProfPhase::Refining || std::chrono::steady_clock::now() < m_prof.late;
       m_prof.burstBlobs.clear();
     } else if (m_prof.burst) {
       m_prof.burst = false;

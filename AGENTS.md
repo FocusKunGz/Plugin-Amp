@@ -633,6 +633,7 @@ Finish 全部走通（插件内部 Send→Return 回路）。RM 编辑器里改�
   ```
   包含 Assembler / JIT / Interpreter / JIT Optimizer 四组测试，遇到第一个失败就退出。JIT 测试只覆盖本机
   架构，在 Apple Silicon 上可以 `-DCMAKE_OSX_ARCHITECTURES=x86_64` 交叉编译，再用 `arch -x86_64` 跑 x64 那一套。
+- **没有窗口的整个插件**（2026-12-30，`vst/KernAmp/tests/headless/`，Linux）：随机操作测试 `random_use` 和冒充 iPad / Rig Manager 的 `fake_rm`，见文末。改了面板 / 引擎 / MIDI / RM Link 之后先跑它们，几分钟就够。
 - 端到端运行（`kernamp_render`、`kernamp_smoke`）**需要段文件（`kaos_probe --import <kaos.bin> <目录>` 从更新包生成）和 rig stream**，
   代理环境通常没有。没有这些数据时只能做编译检查，并如实说明未做运行验证。
 - `rack_e2e` 只循环输入 WAV 的**第一秒**：仓库根目录的 `Guitar DI L.wav` 第一秒是数字静音，直接用会有 12 项"输出变化"检查失败
@@ -1680,7 +1681,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - 400 个音色时界面线程的时间（这台机器）：BROWSE 每格 0.03 ms、第一次打开列表 28 ms、换音色 2 ms。
 - macOS 构建通过（run 51546291458，全部代码）：引擎单元测试（arm64 和 Rosetta）、`exchange_test` 和 auval 也都通过。
 
-**怎么在 Linux 上做这些**（给以后的代理）：
+**怎么在 Linux 上做这些**（给以后的代理；2026-12-30 起编译整个插件这一步已在 `vst/KernAmp/tests/headless/`，不用自己写）：
 - 编译 `KernAmp.cpp`：在 `vst/iPlug2` 的副本里加一个自己的 API 类（继承 `IPlugAPIBase` + `IPlugProcessor`），`Timer::Create` 和 `MakeGraphics` 返回空，GL 类型自己 typedef，`IGraphicsLinux.h` 换成 `IGraphics_select.h`；`-fno-access-control -U_FORTIFY_SOURCE`，链接时 `--unresolved-symbols=ignore-all`。
   VST3 版把 `VST3_API` 换成自己的宏，独立版用 `-DAPP_API`。然后像宿主一样调 `ProcessBlock` / `OnIdle` / `SerializeState`。**两个线程一起跑**（音频线程按实时节奏），单线程发现不了上面的静音块。
 - macOS 的标准库：`apt-get update && apt-get install libc++-18-dev libc++abi-18-dev`，`clang++ -stdlib=libc++ -std=c++17 -fsyntax-only`。先在这里查，省一次 Mac 构建。
@@ -2209,3 +2210,24 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   - Pedal switches = Latching 时，用鼠标按 RIG 第 5 页的 Morph 键会开了又关（`morphButton` 的 `latch` 只给 CC 用）。
 - **检查**（Linux）：整个 App（没有窗口、假的 DSP）+ 真的 TCP 上冒充 Rig Manager 的程序：33 项（8 个模块、Cabinet、滑块、按钮、Morph 值改 / 去掉 / 整块、编辑缓冲），改前 8 项失败；`rm_net_test` 加了 Morph 值（失败的仍只有 Linux 文件时间的那 4 项）；`rack_e2e` 改了 CC 26 / 27 两条，失败的只有和以前一样的 7 项；`RmLink.cpp` 用 clang + libc++ `-fsyntax-only` 通过。
 - **没验证**：真的 iPad（只能由所有者试）；iPad App 的版本和它的编码没有看过，只看了桌面版 4.3.20。
+
+## 2026-12-30 没有窗口的整个插件、随机测试、冒充的 Rig Manager 放进仓库 / 它找到的一个 PROFILER 错误（所有者同意：“ให้ผมเก็บ 3 ตัวนี้เข้า repo ไหม” → “ได้”）
+
+- **为什么**：这些工具以前只在一个会话的容器里，容器没了就要重写。现在在 `vst/KernAmp/tests/headless/`（只有代码；固件和音色仍由用户提供）。
+- **用法**（Linux，g++；先 `vst/bootstrap.sh`；都在仓库根目录）：
+  ```bash
+  make -C vst/KernAmp/tests/headless -j4            # 插件；加 API=app = 独立 App
+  build/headless/vst3/kaos_probe --import <kaos.bin> build/fw
+  vst/KernAmp/tests/headless/run.sh random_use build/fw/Firmware/<版本> [app]
+  vst/KernAmp/tests/headless/run.sh fake_rm build/fw/Firmware/<版本> [app]
+  ```
+  每次运行有自己的 home 和音色文件夹，不碰用户的；退出码 0 = 没有问题。`fake_rm` 用 TCP 5727，一次只能跑一个。
+- **里面有什么**：`IPlugHeadless.h` + `iplug2-headless.patch`（没有宿主的 iPlug2 API，改的是 `build/` 里的副本）；`stub_dsp`（代替 DSP，只记住收到什么，也会做 profile，所以**不出声**：声音仍要用 `rack_e2e` / `profile_e2e`）；`host.h`（像宿主一样驱动插件，时钟由测试拨快，`compare()` = DSP 有的和面板显示的）；
+  `random_use`（旋钮、按键、MIDI、宿主参数、速度、演出槽、PROFILER、工程存 / 开、STORE；环境变量见文件头，重现一个错误用 `FIRST=<种子> SEEDS=1 ALL=1`）；`fake_rm`（33 项：效果开关、Morph、Morph 值，两个方向）。
+- **没有放进来的**：真实界面（没有屏幕）、假的 RtAudio / CoreAudio、PERFORM 和预设的独立模型：仍只有上面各节的说明。CI 不跑这两个测试（要固件）。
+- **随机测试找到并修好的**：Refine 还没完就换音色，0.3 s 内又按 Start：上一次 Refine 迟到的结果被当成新 profile（它正在测量时）。`onDspValue` 现在在 Measuring 时不收 blob：测量自己的结果总在状态码之后（Collecting）才来。
+- **检查**：
+  - 从头编译通过（插件和 App）。`random_use` 约 45000 步；开头报过两种：上面这个（改后同一个种子 3 次都没有了），和已知无害的“Refine 时移动效果会发一帧”（2026-12-28 用真实 DSP 试过，`stub_dsp` 不再算它）。最后一轮没有报告。`fake_rm` 33 项通过。
+  - 故意弄坏：Morph 位置发成 118：`fake_rm` 失败；`m_dspWrites` 不记：`random_use` 20 s 报 302 处。哇音上限去掉：`random_use` 60 s **没有**发现（出厂音色里几乎碰不到那个上限）。
+  - 真实 DSP（14.2.2）：`profile_e2e` 全部通过；`rack_e2e` 失败的只有和以前一样的 7 项。
+- **没验证**：上面那个 PROFILER 错误没有用真实 DSP 按同样的时刻重现过，只在代替的 DSP 上；Mac 上没有编译过这个文件夹（只给 Linux 用）。
