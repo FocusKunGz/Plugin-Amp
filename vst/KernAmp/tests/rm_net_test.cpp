@@ -21,6 +21,7 @@
 #include "net/RmServer.h"
 #include "net/RmSession.h"
 #include "net/Sha1.h"
+#include "panel/Kipr.h"
 #include "panel/MidiAssign.h"
 #include "panel/PerfBank.h"
 #include "panel/Performances.h"
@@ -251,6 +252,16 @@ static void testSession() {
   // MIDI3 writes: AppMode etc. as parameters, RTC as a dump; the two string displays
   CHECK(be.writes.size() >= 3 && be.writes[0] == std::make_pair(16899, 0) && be.writes[2] == std::make_pair(16896, 1));
   CHECK(be.strings.size() == 2 && be.strings[0] == "16380=Syncing initial information 1/3");
+  // Morph values: before the parameter's own one, under kMorphId; a dump has them after all the values
+  be.writes.clear();
+  {
+    std::vector<uint8_t> none;
+    for (const auto& b : {RmSession::ParamMessage(1284, 5000, 9000), RmSession::ParamMessage(1284, 6000),
+                          RmSession::DumpMessage(1284, {3000, 4000}, {3500, 4000}), RmSession::DumpMessage(1284, {1, 2}, {1, 2})})
+      CHECK(s.OnBytes(b.data(), b.size(), none));
+    const int m = kernamp::kMorphId + 1284;
+    CHECK(none.empty() && be.writes == (std::vector<std::pair<int, int>>{{m, 9000}, {1284, 5000}, {1284, 6000}, {m, 3500}, {1284, 3000}, {1285, 4000}, {1284, 1}, {1285, 2}}));
+  }
   const auto rep = items(out);
   // expected: sysex replies to 47 (owner name, function 07) and 41 x2 (function 01), then the named list
   CHECK(rep.size() == 4);

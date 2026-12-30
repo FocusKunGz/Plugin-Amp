@@ -82,6 +82,7 @@ class RmLink {
   bool m_announcePending = false;
   std::string m_rigPath;                    // rig the model values belong to
   std::map<int, int> m_sent;                // values RM has (as far as we know)
+  int m_morphOf = -1;                       // the parameter whose Morph value came in just now: its own value follows
   // RM requests held back until a rig RM asked for is the loaded one
   std::vector<rmnet::RmFolderBackend::Request> m_held;
   bool handlePerfCommand(RackEngine& rack, int id, int value);

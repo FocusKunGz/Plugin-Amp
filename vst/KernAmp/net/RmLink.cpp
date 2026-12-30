@@ -44,6 +44,10 @@ std::string parentDir(const std::string& p) {
 // "RigManager" strings / LCD mode numbers (16378..16383), the editor switches (0x19080..).
 bool rmControl(int nrpn) { return (nrpn >= 16378 && nrpn <= 16383) || (nrpn >= 0x19080 && nrpn <= 0x1909f); }
 
+// The Morph position: from RM it is controller 11, from the device 119 (MIDI3Decoder, connectivity 4.3.20 0x57898: 119 is handed on as
+// 11 too, unless RM has moved it itself in the last 250 ms).
+constexpr int kMorphFromRm = 11, kMorphToRm = 119;
+
 constexpr int kLastMainMode = 16381, kSelectedMode = 16382;   // Panel/LCD/(Last) Selected (Main) Mode
 // Performance commands Rig Manager writes on tag 1 (ProfMIDI units action_controllers, LastPerformanceSettings,
 // editor_performance_actions_and_states; RM 4.3.13 main / connectivity, 2026-11-19, PROTOCOL.md 5):
@@ -207,10 +211,11 @@ void RmLink::sendEditBuffer(RackEngine& rack, const std::map<int, int>& values, 
     m_server.Send(rmnet::RmSession::ParamMessage(kTransmissionFrame, 1));
   }
   int first = -1, prev = -2, params = 0, msgs = 0;
-  std::vector<int> run;
+  std::vector<int> run, morph;
   auto flush = [&] {
-    if (!run.empty()) { m_server.Send(rmnet::RmSession::DumpMessage(first, run)); ++msgs; }
+    if (!run.empty()) { m_server.Send(rmnet::RmSession::DumpMessage(first, run, morph)); ++msgs; }
     run.clear();
+    morph.clear();
   };
   for (const auto& kv : values) {
     if (kv.first >= kFirstGlobal) break;   // rig parameters only (ProfMIDI: the device globals start here)
@@ -218,6 +223,8 @@ void RmLink::sendEditBuffer(RackEngine& rack, const std::map<int, int>& values, 
     if (path.empty() || path.compare(0, 3, "UI/") == 0) continue;
     if (kv.first != prev + 1 || run.size() >= 127) { flush(); first = kv.first; }
     run.push_back(kv.second);
+    const int b = rack.Model().Value(kMorphId + kv.first, -1);
+    morph.push_back(b < 0 ? kv.second : b);
     prev = kv.first;
     ++params;
   }
@@ -376,6 +383,21 @@ bool RmLink::Idle(RackEngine& rack) {
         }
         break;
       case K::Param: {
+        if (r.id >= kMorphId) {   // a Morph value; the parameter's own one comes right after it
+          m_morphOf = r.id - kMorphId;
+          if (!model.CanMorph(m_morphOf)) break;
+          model.SetValue(r.id, r.value);
+          m_sent[r.id] = r.value;
+          changed = true;
+          break;
+        }
+        const bool morphed = std::exchange(m_morphOf, -1) == r.id;
+        if (r.id > 0 && r.id < 128) {   // a MIDI controller: the Morph slider and button (until 2026-12-30 dropped), the pedals ...
+          rack.HandleRemoteController(r.id, r.value);
+          if (r.id == kMorphFromRm) m_sent[kMorphToRm] = rack.MorphPosition();
+          changed = true;
+          break;
+        }
         if (handlePerfCommand(rack, r.id, r.value)) { changed = true; break; }
         {   // RM's Profiling Assistant: through the plug-in's profiling steps, not straight to the DSP
           bool refused = false;
@@ -402,6 +424,10 @@ bool RmLink::Idle(RackEngine& rack) {
         if (r.id < kFirstGlobal) model.SetValue(r.id, r.value);   // a rig edit (undoable, STORE writes it)
         else model.SetGlobal(r.id, r.value);                      // a device setting
         m_sent[r.id] = r.value;                                   // RM has it: do not echo it back
+        if (!morphed && model.Value(kMorphId + r.id, -1) >= 0) {   // one value: not morphed any more
+          model.SetValue(kMorphId + r.id, -1);
+          m_sent[kMorphId + r.id] = -1;
+        }
         changed = true;
         break;
       }
@@ -464,6 +490,8 @@ bool RmLink::Idle(RackEngine& rack) {
   // 2 / 3, which RM dropped). 16382 is the mode knob position 0..4.
   values[kLastMainMode] = rack.Performing() ? 1 : 0;
   values[kSelectedMode] = rack.Mode();
+  values[kMorphToRm] = rack.MorphPosition();
+  auto sendParam = [&](int id) { m_server.Send(rmnet::RmSession::ParamMessage(id, model.Value(id, 0), model.Value(kMorphId + id, -1))); };
   const bool rigChanged = st.rigPath != m_rigPath;
   const bool synced = m_server.SyncDone() || now >= m_announceAt;
   if (rigChanged || (m_announcePending && synced)) {
@@ -502,8 +530,9 @@ bool RmLink::Idle(RackEngine& rack) {
       m_server.Send(rmnet::RmSession::SysexParamMessage(kLastMainMode, values[kLastMainMode]));
       m_server.Send(rmnet::RmSession::SysexParamMessage(kSelectedMode, values[kSelectedMode]));
       m_server.Send(rmnet::RmSession::ParamMessage(kLastMainMode, values[kLastMainMode]));
+      m_server.Send(rmnet::RmSession::ParamMessage(kMorphToRm, values[kMorphToRm]));
       for (const auto& e : model.Edits())   // panel edits not stored in the rig file yet
-        if (e.first < kMorphId) m_server.Send(rmnet::RmSession::ParamMessage(e.first, e.second));
+        sendParam(e.first % kMorphId);
       // Also for a rig RM asked for: its editor takes the rig only from the device (2026-11-19, real RM: without
       // the dump a rig RM loaded showed "Amplifier off" and no effects).
       if (m_editorOn) m_dumpPending = true;
@@ -544,10 +573,12 @@ bool RmLink::Idle(RackEngine& rack) {
     // connect, and refuses to load a performance ("PROFILER not in Performance Mode") until it hears the device
     // is in Perform -- 2026-11-19, the owner turned the knob to PERFORM after connecting and RM never learned it.
     const bool mode = kv.first == kLastMainMode || kv.first == kSelectedMode;
-    const std::string path = rack.Firmware().pathFor(kv.first);
-    if (!mode && (path.empty() || path.compare(0, 3, "UI/") == 0 || rmControl(kv.first) || kv.first >= kPedalKnob)) continue;
+    const int id = kv.first % kMorphId;   // a Morph value goes out with the parameter's own one
+    const std::string path = rack.Firmware().pathFor(id);
+    if (!mode && id != kMorphToRm && (path.empty() || path.compare(0, 3, "UI/") == 0 || rmControl(id) || id >= kPedalKnob)) continue;
     if (active && !m_announcePending) {
-      m_server.Send(mode ? rmnet::RmSession::SysexParamMessage(kv.first, kv.second) : rmnet::RmSession::ParamMessage(kv.first, kv.second));
+      if (mode || id == kMorphToRm) m_server.Send(mode ? rmnet::RmSession::SysexParamMessage(id, kv.second) : rmnet::RmSession::ParamMessage(id, kv.second));
+      else sendParam(id);
       if (!kLogPath.empty()) log("rig manager: -> " + std::to_string(kv.first) + " = " + std::to_string(kv.second));
     }
   }

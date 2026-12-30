@@ -115,8 +115,7 @@ Kemper Profiler 自己的 DSP 固件来出声，并封装为 VST3 插件。不�
 - **MIDI CC / NRPN**（2026-11-20，所有者要求，依据所有者提供的《KEMPER PROFILER MIDI Parameter Documentation 14.2》）：音频线程 `ProcessMidiMsg` 把 CC 放进
   SPSC 环，UI 线程 `OnIdle` → `KernAmp::HandleMidiCC` → `RackEngine::HandleMidiCC`，和面板按键 / 旋钮走同一套模型写入（灯、LCD 弹出、UNDO、STORE 都跟着）。
   所有 MIDI 通道都收（真机默认 OMNI）。已做：16（A–REV 全部开关：有开着的就全关并记下，再按恢复那些）、17–20 / 22 / 24（模块 `[EnableParam]`，单元第 3 位，
-  = 文档的 On/Off）、26 / 28（DLY / REV 关，不保留尾音：先发该槽 `StompMuteTail`（ActionController1，16098 起），再关；它发 1 是按名字推断的，
-  听感没验证）、27 / 29（关，保留尾音）、30（TAP：1 = 按下、0 = 松开，单独的 0 = 按下 + 松开；进 DSP 自己的 TAP，按住 = Beat Scanner，见下文"TAP / Beat Scanner"）、31（调音器开 / 关，回到原模式）、
+  = 文档的 On/Off）、26 / 28（DLY / REV 关，不保留尾音：先发该槽 `StompMuteTail`（ActionController1，16098 起），再关；2026-12-30 起发 0，见文末）、27 / 29（关，保留尾音）、30（TAP：1 = 按下、0 = 松开，单独的 0 = 按下 + 松开；进 DSP 自己的 TAP，按住 = Beat Scanner，见下文"TAP / Beat Scanner"）、31（调音器开 / 关，回到原模式）、
   33 / 34 / 35（旋转音箱快慢 = 类型 69 的模块参数 30（2026-12-23 之前“快”没有作用，见文末“Rig Manager 对照手册”一节）；延迟无限 = 类型 145–166 的参数 95；延迟 + 混响冻结 = 类型 145–166 / 177–193 的 `Freeze`（ActionController2）；
   这三个按演奏操作写（`SetGlobal`，不算音色修改））、47（演出模式：预选演出）、48 / 49（演出模式：0 = 预选 ±1；1 = 先 ±1，按住 600 ms 后每 200 ms 再走一步，0 停（时间是推断的）；浏览：0 = 下 / 上一个音色，
   1 = ±5，2 = 下一组五个的第一个 / 上一组的最后一个；**2026-12-24 起演出模式的 48 / 49 按 Perf.Load 设置，关掉的槽不能用 MIDI 加载，见文末**）、50–54（演出模式：加载预选或当前演出的槽 1–5；浏览：当前五个一组里的第 n 个；值 0 忽略；
@@ -2193,5 +2192,20 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - **改动**：`RmIdentity::iosGuid`（从用户自己的 Versions.xml 读）放进 MGR2 **和** MGR3（我们讲明文协议，新旧 App 都能用），加上 APPR、SYNL（`BuildDiscoveryReply`）。协议列表里 `{77DB6B28-…}` 放到第一行，和真机一样：库的 `GateKeeper::isProfiler` 只看第一行（桌面版不调用它）。
 - 4.3.20 的库连上之后怎么选协议（`Protocol3Session::open`）：设备列出 `{7F3F48D4-…}` 就用加密的那个，否则用明文的 `{774CDB9E-…}`，就是我们有的。所以不用碰它的密钥（也不要碰）。
 - **检查**：`rm_net_test` 加了这几个标签（Linux 上失败的仍只有文件时间的那 4 项）；`rm_server` + 一个冒充 App 的脚本（广播 POLL → 读应答 → 比较 GUID → TCP、选协议、要音色列表）用 14.2.4 走通，应答 326 字节（真机的上限是 512）；14.2.2 和 14.2.4 的 GUID 相同。
-- **没验证**：真的 iPad（只能由所有者试）。如果还是不行：看 App 写了什么，并用 `KERNAMP_RMLOG` 记录（上面第 6 节），有 "session: connection from" 就说明 TCP 已经开了。
+- **所有者在真的 iPad 上试过（2026-12-30，zip -35）：连得上，旋钮有效；效果开关和 Morph 不跟，见文末。** 连不上时：看 App 写了什么，并用 `KERNAMP_RMLOG` 记录（上面第 6 节），有 "session: connection from" 就说明 TCP 已经开了。
 - 给以后的代理：固件里的标签是 32 位常量（`ldr rX,[pc,#n]`，大端的 4 个字母），按文字搜不到；`pip install --target <目录> capstone` 可以反汇编。
+
+## 2026-12-30 iPad 的 Rig Manager：Morph 两个方向都跟 / 效果开关（所有者：“Ipad ลองแล้ว ต่อติด หมุนได้ แต่เปิดปิดเอฟเฟคกับmorphไม่ตาม”）
+
+- **Morph 的原因**：两个方向都没有做。Rig Manager 的编码（connectivity / rigeditor 4.3.20 反汇编；iPad 用同一个库是推断）：
+  - Morph 滑块 = tag 1 `[1, 11, 0..16383]`，Morph 按钮 = `[1, 80, 1 / 0]`：号码 < 128 是 MIDI 控制器。它们不是参数，`RmLink` 以前不出声地丢掉。
+  - 设备 → Rig Manager 的 Morph 位置是 `[1, 119, 位置]`（`MIDI3Decoder` 0x57898 再当作 11 交下去；Rig Manager 自己刚动过 250 ms 内的不算）。我们从来没有发。
+  - 参数有 Morph 值时多一个数：`[1, 号, 值, Morph 值]`，整块是 `[3, 起始号, 值…, Morph 值…]`；只有一个值 = 没有 Morph 值。以前收到的丢掉，发出去的也没有，所以 Rig Manager 里的音色没有 Morph 声音。
+- **改动**：`RmSession`（Morph 值在自己的值之前交出，编号 `kMorphId + 号`）、`RmLink`（两个方向、位置 119、`sendEditBuffer` 带 Morph 值）、`RackEngine::HandleRemoteController`（所有 < 128 的号都当作控制器：踏板 1 / 4 / 7 / 11 用 14 位，Morph 键和效果键有松开，不受 Pedal switches = Latching 影响，其余和 CC 相同）。
+- **效果开关：没有重现出来**。Rig Manager 按代码发的是模块的开关参数（6403 等，1 / 0），后面跟 `StompMuteTail`；冒充 Rig Manager 的程序里 A–REV 和 Cabinet 两个方向改前就都对。这次多做的只是：App 如果用控制器（17–29、75–78）开关，现在也有效。
+  如果 iPad 上仍然不跟，要一份 `KERNAMP_RMLOG` 记录（按一次开关，看 "rx midi3" 那行，和 "-> 6403 = " 有没有发出）。
+- **顺带修的两个错**：
+  - **CC 26 / 28（关 DLY / REV，不留尾音）从来没有切掉尾音**：`StompMuteTail` = 0 才是切，1 是留；以前发 1。真实 DSP 量过，关掉后 0.15–0.55 s：1 = −80 / −88 dBFS（和不发一样），0 = −105 / −101。CC 27 / 29 和打开时发 1，免得上一次的 0 留着。关着尾音再打开，效果正常。
+  - Pedal switches = Latching 时，用鼠标按 RIG 第 5 页的 Morph 键会开了又关（`morphButton` 的 `latch` 只给 CC 用）。
+- **检查**（Linux）：整个 App（没有窗口、假的 DSP）+ 真的 TCP 上冒充 Rig Manager 的程序：33 项（8 个模块、Cabinet、滑块、按钮、Morph 值改 / 去掉 / 整块、编辑缓冲），改前 8 项失败；`rm_net_test` 加了 Morph 值（失败的仍只有 Linux 文件时间的那 4 项）；`rack_e2e` 改了 CC 26 / 27 两条，失败的只有和以前一样的 7 项；`RmLink.cpp` 用 clang + libc++ `-fsyntax-only` 通过。
+- **没验证**：真的 iPad（只能由所有者试）；iPad App 的版本和它的编码没有看过，只看了桌面版 4.3.20。

@@ -1377,11 +1377,11 @@ int main(int argc, char** argv) {
         e.HandleMidiCC(26, 0);
         e.Flush(nullptr);
         R.render(1);
-        check(sent(mute7) == 1 && sent(en7) == 0, "CC 26 0: DLY off, tail cut (StompMuteTail sent)");
+        check(sent(mute7) == 0 && sent(en7) == 0, "CC 26 0: DLY off, tail cut (StompMuteTail 0)");
         e.HandleMidiCC(27, 1);
         e.Flush(nullptr);
         R.render(1);
-        check(sent(en7) == 1, "CC 27 1: DLY on again");
+        check(sent(en7) == 1 && sent(mute7) == 1, "CC 27 1: DLY on again, its tail too");
         e.HandleMidiCC(27, was ? 1 : 0);
         if (t7 == 0) e.Model().SetValue(nT7, 0);
         e.Flush(nullptr);

@@ -3158,15 +3158,15 @@ int RackEngine::ccSlotBase(int slot) const { return nrpn(ccStomp(slot, "Type").c
 
 // A module switch from MIDI: the module's On/Off as the panel's ON/OFF key sets it (an edit of the rig, as on the
 // device). CC 26 / 28 switch DLY / REV off "without spillover": the slot's StompMuteTail action (ActionController1 in
-// ProfMIDI.xml) cuts the tail first; CC 27 / 29 just switch off and the tail rings out.
+// ProfMIDI.xml) = 0 cuts the tail, 1 lets it ring out as CC 27 / 29 do (measured 2026-12-30; until then 1 was sent, and nothing was cut).
 void RackEngine::ccSetModule(int slot, bool on, bool cutTail) {
   const int base = ccSlotBase(slot);
   const int en = nrpn(ccStomp(slot, "[EnableParam]").c_str());
   if (base < 0 || en < 0) return;
   if (m_panel.Value(base, 0) == 0) { ShowKnobValue(kCcModuleName[slot], "empty"); return; }   // nothing to switch; the device says so too
-  if (!on && cutTail) {
+  if (slot >= 7) {
     const int mute = nrpn(ccStomp(slot, "StompMuteTail").c_str());
-    if (mute >= 0) sendNrpn(mute, 1);
+    if (mute >= 0) sendNrpn(mute, on || !cutTail);
   }
   m_panel.SetValue(en, on ? 1 : 0);
 }
@@ -3350,6 +3350,13 @@ double RackEngine::morphRampSeconds(bool rise) const {
   return m_panel.Value(nrpn("Patch/TempoEnable"), 0) ? at120 * 120.0 / TempoBpm() : at120;
 }
 
+void RackEngine::HandleRemoteController(int cc, int v) {
+  if (cc == 1 || cc == 4 || cc == 7 || cc == 11) movePedal(cc, v);
+  else if (cc == 80) morphButton(v != 0, false);
+  else if (cc >= 75 && cc <= 78) effectButton(cc - 75, v != 0);
+  else HandleMidiCC(cc, v > 0 ? std::max(1, v >> 7) : 0);
+}
+
 bool RackEngine::HandleMidiCC(int cc, int v) {
   v = std::max(0, std::min(127, v));
   // A floorboard that never sends the release: the second press without a 0 in between tells. From then on a press is a whole one, as
@@ -3466,7 +3473,7 @@ bool RackEngine::HandleMidiCC(int cc, int v) {
         if ((m_ccPerfPreselect < 0 || m_ccPerfPreselect == m_perfIndex) && k == m_perfSlot && morphs) {
           m_ccPerfPreselect = -1;
           m_ccSlotMorphHeld = true;
-          morphButton(true);
+          morphButton(true, m_latchPedal);
           return true;
         }
         const int perf = m_ccPerfPreselect >= 0 ? m_ccPerfPreselect : m_perfIndex;
@@ -3486,7 +3493,7 @@ bool RackEngine::HandleMidiCC(int cc, int v) {
       if (to == cur && list[(size_t)cur] == m_settings.rigPath) {
         if (morphs) {
           m_ccSlotMorphHeld = true;
-          morphButton(true);
+          morphButton(true, m_latchPedal);
           return true;
         }
         m_forceReload = true;
@@ -4143,15 +4150,15 @@ void RackEngine::startMorphRamp(int to) {
   m_morphRamp.start = now();
 }
 
-void RackEngine::morphButton(bool press) {
+void RackEngine::morphButton(bool press, bool latch) {
   const char* path = "Patch/MorphSwitchMode";   // Off / On (momentary); rigs that do not store it: the default
   int mode = m_panel.Value(nrpn(path), -1);
   if (mode < 0) {
     const ParamFormat* f = m_fw.paramFormat(path);
     mode = f && f->def >= 0 ? f->def : 0;
   }
-  if (mode != 0 && !m_latchPedal) startMorphRamp(press ? 16383 : 0);
-  else if (press || m_latchPedal) startMorphRamp((m_morphRamp.on ? m_morphRamp.to : m_morphPos) >= 8192 ? 0 : 16383);
+  if (mode != 0 && !latch) startMorphRamp(press ? 16383 : 0);
+  else if (press || latch) startMorphRamp((m_morphRamp.on ? m_morphRamp.to : m_morphPos) >= 8192 ? 0 : 16383);
 }
 
 void RackEngine::perfPreselectStep(int dir) {

@@ -2,6 +2,8 @@
 // Copyright (C) 2026 Zamphenom and KernAmp contributors. GPLv3 or later (see LICENSE).
 #include "net/RmSession.h"
 
+#include "panel/Kipr.h"
+
 #include <cstdio>
 
 namespace kernamp { namespace rmnet {
@@ -185,18 +187,24 @@ void RmSession::handleMidi3(const CborValue& msg, std::vector<uint8_t>& out) {
   switch (type) {
     case kM3Param: {
       int64_t v = 0;
-      if (intAt(msg, k, id) && intAt(msg, k + 1, v)) m_backend.SetParam((int)id, (int)v);
+      if (!intAt(msg, k, id) || !intAt(msg, k + 1, v)) break;
+      int64_t b = 0;   // MIDI3Encoder (4.3.20, 0x57c90) adds the Morph value when it is another one
+      if (intAt(msg, k + 2, b)) m_backend.SetParam(kMorphId + (int)id, (int)b);
+      m_backend.SetParam((int)id, (int)v);
       break;
     }
     case kM3Dump:
     case kM3DumpAB: {
-      // values of consecutive parameters from `id` (kM3DumpAB: then their morph "B" values -- dropped)
+      // values of consecutive parameters from `id` (kM3DumpAB: then their Morph values)
       if (!intAt(msg, k++, id)) break;
       const size_t n = msg.a.size() - k;
       const size_t count = type == kM3DumpAB ? n / 2 : n;
       for (size_t j = 0; j < count; ++j) {
         int64_t v = 0;
-        if (intAt(msg, k + j, v)) m_backend.SetParam((int)(id + (int64_t)j), (int)v);
+        if (!intAt(msg, k + j, v)) continue;
+        int64_t b = v;
+        if (type == kM3DumpAB && intAt(msg, k + count + j, b) && b != v) m_backend.SetParam(kMorphId + (int)id + (int)j, (int)b);
+        m_backend.SetParam((int)(id + (int64_t)j), (int)v);
       }
       break;
     }
@@ -498,8 +506,11 @@ void RmSession::handlePreset(const CborValue& msg, std::vector<uint8_t>& out) {
   }
 }
 
-std::vector<uint8_t> RmSession::ParamMessage(int nrpn, int value) {
-  return tagged(kTagMidi3, [&](CborWriter& w) { w.Array(3).Int(kM3Param).Int(nrpn).Int(value); });
+std::vector<uint8_t> RmSession::ParamMessage(int nrpn, int value, int morph) {
+  return tagged(kTagMidi3, [&](CborWriter& w) {
+    w.Array(morph < 0 ? 3 : 4).Int(kM3Param).Int(nrpn).Int(value);
+    if (morph >= 0) w.Int(morph);
+  });
 }
 std::vector<uint8_t> RmSession::SysexParamMessage(int nrpn, int value) {
   std::vector<uint8_t> b = sysexHead(0x01);
@@ -509,10 +520,12 @@ std::vector<uint8_t> RmSession::SysexParamMessage(int nrpn, int value) {
   b.push_back((uint8_t)(value & 0x7f));
   return tagged(kTagMidi3, [&](CborWriter& w) { w.Array(2).Int(kM3Sysex).Bytes(b); });
 }
-std::vector<uint8_t> RmSession::DumpMessage(int firstNrpn, const std::vector<int>& values) {
+std::vector<uint8_t> RmSession::DumpMessage(int firstNrpn, const std::vector<int>& values, const std::vector<int>& morph) {
+  const bool ab = !morph.empty() && morph != values;
   return tagged(kTagMidi3, [&](CborWriter& w) {
-    w.Array(2 + values.size()).Int(kM3Dump).Int(firstNrpn);
+    w.Array(2 + values.size() * (ab ? 2 : 1)).Int(ab ? kM3DumpAB : kM3Dump).Int(firstNrpn);
     for (int v : values) w.Int(v);
+    if (ab) for (int v : morph) w.Int(v);
   });
 }
 std::vector<uint8_t> RmSession::BlobMessage(int id, const std::vector<uint8_t>& bytes) {
