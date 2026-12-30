@@ -132,20 +132,25 @@ bool ArmDisplay::loadTables(const std::string& path, std::string& err) {
     return b.substr(off, (e == std::string::npos ? b.size() : e) - off);
   };
   // Known builds: 14.2.1, and 14.2.2, whose ARM program has this whole data area 0x2A8 bytes further on
-  // (checked for every table and string used here). The marker strings decide which one this is.
+  // (checked for every table and string used here). In 14.2.4 the tables and most strings are 0x23F8 further on, those behind
+  // them a little more (late(), checked the same way). The marker strings decide which one this is.
   uint32_t D = 0;
   bool found = false;
-  for (const uint32_t d : {0u, 0x2A8u})
+  for (const uint32_t d : {0u, 0x2A8u, 0x23F8u})
     if (cstr(d + kMarkerValuetable) == "Valuetable" && cstr(d + kMarkerDecibel) == "Decibel" && cstr(d + kMarkerFxMix) == "FxMix") {
       D = d;
       found = true;
       break;
     }
   if (!found) {
-    err = "profiler.bin is not one of the builds the display tables were located in (14.2.1, 14.2.2)";
+    err = "profiler.bin is not one of the builds the display tables were located in (14.2.1, 14.2.2, 14.2.4)";
     return false;
   }
-  m_build = D ? "14.2.2" : "14.2.1";
+  m_build = D == 0x23F8 ? "14.2.4" : D ? "14.2.2" : "14.2.1";
+  auto late = [&](uint32_t off) -> uint32_t {
+    if (D != 0x23F8 || off < 0xB137BC) return D + off;
+    return off + (off < 0xB3BBC8 ? 0x2420 : off < 0xB4AED8 ? 0x2414 : off < 0xB6D23C ? 0x2768 : off < kRigUpdate ? 0x28A0 : 0x2908);
+  };
   auto i32 = [&](uint32_t off) -> int32_t {
     int32_t v = 0;
     if (off + 4 <= b.size()) memcpy(&v, b.data() + off, 4);
@@ -175,10 +180,10 @@ bool ArmDisplay::loadTables(const std::string& path, std::string& err) {
   m_fxDry[0] = block(D + kFxDry0, 6); m_fxWet[0] = block(D + kFxWet0, 6);
   m_distance = block(D + kDistance, 10);
   m_update.assign(87, 0.f);
-  if (D + kRigUpdate + 4 * m_update.size() <= b.size()) memcpy(m_update.data(), b.data() + D + kRigUpdate, 4 * m_update.size());
+  if (late(kRigUpdate) + 4 * m_update.size() <= b.size()) memcpy(m_update.data(), b.data() + late(kRigUpdate), 4 * m_update.size());
   if (m_update[0] != 0 || m_update[64] != 1 || m_update[70] != 0 || m_update[86] != 1) m_update.clear();
   for (int s = 0; s < kStrCount; ++s) g_str[s] = cstr(D + kStrOffset[s]);
-  for (int t = 0; t < kUiTextCount; ++t) g_ui[t] = cstr(D + kUiTextOffset[t]);
+  for (int t = 0; t < kUiTextCount; ++t) g_ui[t] = cstr(late(kUiTextOffset[t]));
   m_loaded = true;
   return true;
 }

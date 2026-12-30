@@ -5,7 +5,7 @@
 // classes (Access::LogicEngine::Display::*: Ten, Percent, Degree, Decibel, FxMix, TimeMs, Tempo, Scale,
 // Distance, Valuetable). The formulas, branches and format strings follow the 14.2.1 ARM code; the
 // lookup tables they interpolate in (dB curves, cut-off frequencies, reverb times ...) are NOT shipped:
-// they are read at runtime from the user's own CPUV2/profiler.bin (BYOF), at the 14.2.1 locations (14.2.2: +0x2A8)
+// they are read at runtime from the user's own CPUV2/profiler.bin (BYOF), at the 14.2.1 locations (14.2.2: +0x2A8; 14.2.4: loadTables)
 // below, after a few marker strings at fixed offsets confirm it is that build. Any other build ->
 // tablesLoaded() is false and table-based formats fall back to an approximation.
 #pragma once
@@ -23,7 +23,7 @@ class ArmDisplay {
   // `profilerBin`: the unpacked CPUV2/profiler.bin. Returns false (and keeps no tables) on any mismatch.
   bool loadTables(const std::string& profilerBin, std::string& err);
   bool tablesLoaded() const { return m_loaded; }
-  const std::string& build() const { return m_build; }   // "14.2.1" / "14.2.2" once loaded
+  const std::string& build() const { return m_build; }   // "14.2.1" / "14.2.2" / "14.2.4" once loaded
 
   // Formats `v` like the device does for display rule `f.display` (e.g. "Valuetable:1,29,Hz").
   // Returns false if the rule is unknown or needs tables that are not loaded (out is then untouched).

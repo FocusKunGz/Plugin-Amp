@@ -14,16 +14,18 @@ bool MakeIdentity(const std::string& model, const std::map<std::string, std::str
   auto get = [&](const char* k) { auto it = versions.find(k); return it == versions.end() ? std::string() : it->second; };
   id.mgrGuid = get("Rig Manager GUID");
   id.defGuid = get("Definition GUID");
+  id.iosGuid = get("iOS Compatibility GUID");
   const std::string ver = get("Version.Number");
   if (id.mgrGuid.empty() || id.defGuid.empty() || ver.empty()) {
     err = "the unpacked update has no X/Versions.xml GUIDs / version";
     return false;
   }
-  // The build number is not in Versions.xml's constant nodes; these are the two updates the project
+  // The build number is not in Versions.xml's constant nodes; these are the updates the project
   // works with (README / AGENTS.md md5s). Anything else shows the bare version, which RM accepts too.
   std::string build;
   if (ver == "14.2.1") build = "67566";
   else if (ver == "14.2.2") build = "68644";
+  else if (ver == "14.2.4") build = "72510";
   id.swvr = ver;
   id.swvs = build.empty() ? ver : ver + "." + build;
   id.vstr = "Release: " + id.swvs;
@@ -54,6 +56,15 @@ std::vector<uint8_t> BuildDiscoveryReply(const RmIdentity& id) {
   tag("MGR#", id.mgrGuid);
   tag("DEF#", id.defGuid);
   tag("MAC#", id.mac);
+  // Missing until 2026-12-29 (an iPad listed KernAmp but did not connect); the device always sends them (OS 14.2, NetworkServer.cpp).
+  // Rig Manager's library takes MGR3, or MGR2 without one: apps from before MGR3 know only MGR2, and OS 14.2.4 turns those away with a
+  // fixed value there, because it no longer speaks the plain protocol over the network. We do, so both are the real one.
+  if (!id.iosGuid.empty()) {
+    tag("MGR2", id.iosGuid);
+    tag("MGR3", id.iosGuid);
+  }
+  tag("APPR", "PROFILINGAMP");   // the program that runs (else: the factory's)
+  tag("SYNL", "1");
   b.push_back(0);
   return b;
 }

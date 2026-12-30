@@ -326,14 +326,16 @@ KernAmp::KernAmp(const InstanceInfo& info)
 #endif
 }
 
-// "RM Link": this instance becomes the Rig Manager network device (net/RmLink.h). Off by default
+// "RM Link": this instance becomes the Rig Manager network device (net/RmLink.h), and on macOS a USB stick with its rigs in Rig Manager
+// on the same computer (net/RigStick.h). Off by default
 // (owner, 2026-11-19): several instances must not all announce themselves, and Rig Manager writes an
 // autobackup of the device every time one connects. Turning it on here turns it off in the instance
 // that had it (one device per process).
 void KernAmp::ToggleRmLink()
 {
 #ifdef KERNAMP_RIGMANAGER_NET
-  if (!mRmLink) mRmLink = std::make_unique<kernamp::RmLink>(this);
+  const std::string config = kernamp::GetConfigPath();
+  if (!mRmLink) mRmLink = std::make_unique<kernamp::RmLink>(this, config.substr(0, config.find_last_of("\\/") + 1) + "Rig Manager");
   mRmLink->SetEnabled(!mRmLink->Enabled());
   UpdateRmLinkButton();
   UpdateStatusText();
@@ -966,13 +968,20 @@ void KernAmp::ImportKaos(const std::string& kaosPath)
     UpdateStatusText();
     return;
   }
+  // An OS whose files cannot be read yet (14.2.4's were stored in a new way): the one in use stays, without it no rig plays
+  if (kernamp::FirmwareUi fw; !mConfig.fwDir.empty() && !fw.load(r.fwDir, err))
+  {
+    mImportNote = "OS " + r.version + " does not work with this KernAmp yet; the one before stays in use (" + err + ")";
+    UpdateStatusText();
+    return;
+  }
   mConfig.fwDir = r.fwDir;
   if (!r.segDir.empty()) mConfig.segDir = r.segDir;
   std::ifstream rigFile(mConfig.rigStream, std::ios::binary);
   if ((mConfig.rigStream.empty() || !rigFile) && !r.firstRig.empty()) mConfig.rigStream = r.firstRig;
   StoreConfig();
   mImportNote = "Firmware " + r.version + " imported: " + std::to_string(r.segments) + " DSP segments, " + std::to_string(r.rigs) + " factory rigs" +
-                (r.engineVersion ? "" : " -- the engine is only verified with 14.2.1 / 14.2.2") +
+                (r.engineVersion ? "" : " -- the engine is only verified with 14.2.1 / 14.2.2 / 14.2.4") +
                 (kernamp::CountSegmentFiles(mConfig.segDir) > 0 ? ""
                  : ". No DSP segments (" + r.segError + "): choose a segment folder (Segments...)");
   RequestRewarm();
@@ -1086,12 +1095,35 @@ void KernAmp::UpdateStatusText()
       break;
     }
     case kernamp::RackEngine::kReady:
-      msg = (mHostSampleRate == kDspSampleRate) ? "ready" : mHostRateOn ? "ready (resampled to 44.1 kHz, +2.3 ms)" : "ready (best at 44.1 kHz)";
+      msg = "ready";
       break;
     case kernamp::RackEngine::kFailed: msg = "failed to load -- check the firmware/rig paths"; break;
     default: break;
   }
   std::string full = msg;
+  // The line has room for about 50 characters: what there is to say comes right after the state, what is only good to know last (until
+  // 2026-12-29 the messages came last, and at 48 kHz nobody could read them).
+  if (!mRack.Error().empty()) full += "   |   " + mRack.Error();
+  if (!mImportNote.empty()) full += "   |   " + mImportNote;
+  const std::string& pending = mRack.PendingRig();
+  if (!pending.empty()) full += "   |   next rig: " + pending.substr(pending.find_last_of("\\/") + 1);
+#ifdef KERNAMP_RIGMANAGER_NET
+  if (mRmLink)
+  {
+    using S = kernamp::RmLink::State;
+    const std::string stick = mRmLink->StickText();
+    const S state = mRmLink->GetState();
+    if (!stick.empty() && state != S::Connected) full += "   |   RM: " + stick;
+    if (stick.empty() || state == S::Connected || state == S::Error) switch (state)
+    {
+      case S::Starting: full += "   |   RM: starting (needs a loaded engine)"; break;
+      case S::Waiting: full += "   |   RM: waiting for Rig Manager"; break;
+      case S::Connected: full += "   |   RM: connected"; break;
+      case S::Error: full += "   |   RM: " + mRmLink->LastError(); break;
+      default: break;
+    }
+  }
+#endif
   // what is loaded: firmware version (the user's update, X/Versions.xml) and the Profiler generation
   const auto& ver = mRack.Firmware().versions();
   const auto vn = ver.find("Version.Number");
@@ -1108,31 +1140,14 @@ void KernAmp::UpdateStatusText()
       if (d.lookahead)   // Live mode: the DSP's own latency, and whether every early sample was final
         full += d.lookaheadMismatches ? "   |   LIVE (check DSP Info: mismatches)" : "   |   LIVE: DSP latency 2.9 ms";
     }
+    if (mHostSampleRate != kDspSampleRate) full += mHostRateOn ? "   |   resampled to 44.1 kHz, +2.3 ms" : "   |   best at 44.1 kHz";
   }
-  const std::string& pending = mRack.PendingRig();
-  if (!pending.empty()) full += "   |   next rig: " + pending.substr(pending.find_last_of("\\/") + 1);
-  if (!mRack.Error().empty()) full += "   |   " + mRack.Error();
-  if (!mImportNote.empty()) full += "   |   " + mImportNote;
   if (mRack.HostTempoActive())
   {
     char t[48];
     snprintf(t, sizeof t, "   |   tempo: host %.1f bpm", mRack.TempoBpm());
     full += t;
   }
-#ifdef KERNAMP_RIGMANAGER_NET
-  if (mRmLink)
-  {
-    using S = kernamp::RmLink::State;
-    switch (mRmLink->GetState())
-    {
-      case S::Starting: full += "   |   RM: starting (needs a loaded engine)"; break;
-      case S::Waiting: full += "   |   RM: waiting for Rig Manager"; break;
-      case S::Connected: full += "   |   RM: connected"; break;
-      case S::Error: full += "   |   RM: " + mRmLink->LastError(); break;
-      default: break;
-    }
-  }
-#endif
 #if defined(APP_API)
   std::string missing;   // the rest does not matter then
   if (mRack.GetStatus() != kernamp::RackEngine::kNotConfigured && KernAmpNoAudio(missing))
@@ -1238,6 +1253,8 @@ void KernAmp::OnIdle()
   // Rig Manager: its parameter writes go into the model (flushed here), its rig loads are applied by
   // mRack.Idle() below; the plugin's own changes are reported back (net/RmLink.h)
   if (mRmLink && mRmLink->Idle(mRack)) FlushPanelWrites();
+  if (mRmLink && mRmLink->TakeImported() && GetUI())
+    if (auto* v = dynamic_cast<kernamp::RigManagerView*>(GetUI()->GetControlWithTag(kCtrlRigMgr))) v->FilesChanged();
   UpdateRmLinkButton();   // turned on in another instance: this one went off
 #endif
   UpdateLiveButton();     // the host may have restored the parameter

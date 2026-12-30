@@ -16,7 +16,7 @@ Kemper Profiler 自己的 DSP 固件来出声，并封装为 VST3 插件。不�
 - 语言：C++17（引擎/插件），Python 3 标准库（`tools/` 下的固件/音色工具）
 - 构建：CMake ≥ 3.15
 - 许可证：GPLv3（随 dsp56300 引擎）
-- 目标固件：**14.2.1 / 14.2.2**（MK1 CPUV2 程序；MK2 用同一套 DSP 程序）；内部 DSP 采样率固定 44.1 kHz
+- 目标固件：**14.2.1 / 14.2.2 / 14.2.4**（MK1 CPUV2 程序；MK2 用同一套 DSP 程序）；内部 DSP 采样率固定 44.1 kHz
 
 ## 工作约定（必须遵守，所有者要求）
 
@@ -74,7 +74,7 @@ Kemper Profiler 自己的 DSP 固件来出声，并封装为 VST3 插件。不�
 
 ## 关键约定 / 易踩的坑
 
-- **固件版本相关常量**：`spinSkip = {0x893}` 只适用于 14.2.1（8.0.6 是 `0x89f`），不要混用。
+- **固件版本相关常量**：`spinSkip = {0x893}` 只适用于 14.2.x（14.2.1 / 14.2.2 / 14.2.4；8.0.6 是 `0x89f`），不要混用。
 - VST 和 example 的已验证配置：`jitAfterFrame = 8000`、`instrPerFrame = 44000`、`msgGap = 200`、
   `msgGapSmall = 40`。`jitAfterFrame` 不能小于约 5000：固件在第 2800–4600 帧左右运行一个启动期"链接器"
   （P:$19F2），通过 X 写入改写共享 RAM 里的代码，JIT 不跟踪这种写入，之前编译好的代码块会过期，结果每个音色都比
@@ -115,8 +115,7 @@ Kemper Profiler 自己的 DSP 固件来出声，并封装为 VST3 插件。不�
 - **MIDI CC / NRPN**（2026-11-20，所有者要求，依据所有者提供的《KEMPER PROFILER MIDI Parameter Documentation 14.2》）：音频线程 `ProcessMidiMsg` 把 CC 放进
   SPSC 环，UI 线程 `OnIdle` → `KernAmp::HandleMidiCC` → `RackEngine::HandleMidiCC`，和面板按键 / 旋钮走同一套模型写入（灯、LCD 弹出、UNDO、STORE 都跟着）。
   所有 MIDI 通道都收（真机默认 OMNI）。已做：16（A–REV 全部开关：有开着的就全关并记下，再按恢复那些）、17–20 / 22 / 24（模块 `[EnableParam]`，单元第 3 位，
-  = 文档的 On/Off）、26 / 28（DLY / REV 关，不保留尾音：先发该槽 `StompMuteTail`（ActionController1，16098 起），再关；它发 1 是按名字推断的，
-  听感没验证）、27 / 29（关，保留尾音）、30（TAP：1 = 按下、0 = 松开，单独的 0 = 按下 + 松开；进 DSP 自己的 TAP，按住 = Beat Scanner，见下文"TAP / Beat Scanner"）、31（调音器开 / 关，回到原模式）、
+  = 文档的 On/Off）、26 / 28（DLY / REV 关，不保留尾音：先发该槽 `StompMuteTail`（ActionController1，16098 起），再关；2026-12-30 起发 0，见文末）、27 / 29（关，保留尾音）、30（TAP：1 = 按下、0 = 松开，单独的 0 = 按下 + 松开；进 DSP 自己的 TAP，按住 = Beat Scanner，见下文"TAP / Beat Scanner"）、31（调音器开 / 关，回到原模式）、
   33 / 34 / 35（旋转音箱快慢 = 类型 69 的模块参数 30（2026-12-23 之前“快”没有作用，见文末“Rig Manager 对照手册”一节）；延迟无限 = 类型 145–166 的参数 95；延迟 + 混响冻结 = 类型 145–166 / 177–193 的 `Freeze`（ActionController2）；
   这三个按演奏操作写（`SetGlobal`，不算音色修改））、47（演出模式：预选演出）、48 / 49（演出模式：0 = 预选 ±1；1 = 先 ±1，按住 600 ms 后每 200 ms 再走一步，0 停（时间是推断的）；浏览：0 = 下 / 上一个音色，
   1 = ±5，2 = 下一组五个的第一个 / 上一组的最后一个；**2026-12-24 起演出模式的 48 / 49 按 Perf.Load 设置，关掉的槽不能用 MIDI 加载，见文末**）、50–54（演出模式：加载预选或当前演出的槽 1–5；浏览：当前五个一组里的第 n 个；值 0 忽略；
@@ -392,9 +391,9 @@ cmake --build vst/KernAmp/build --config Release --target KernAmp-vst3
   （子网广播、每秒重发一次，只在 RM 的 POLL 到达的那个网卡上应答），TCP 5727 GateKeeper + protocol3（CBOR：tag 1 参数、tag 2
   设备管理、tag 3 音色管理）。身份随 MK1 / MK2 设置：MK1 = TYPE 1 / KRDiUWFA8jz，MK2 = TYPE 6 / RPDiUWFA8jz。音色列表 = 音色文件夹，
   元素数据 = .kipr 的 KTrk 主体，哈希 = 该主体的 SHA-1（每个 32 位字按小端打印、大写）。**默认关闭**（2026-11-19，所有者要求）：底栏 "RM Link" 按钮按实例手动打开，不存进工程；每个进程只有一个设备，在另一个实例里打开
-会把它从原来的实例接管过来（原实例自动变成 Off）。原因：插件会多开；而且 RM 每连上一次设备就在侧栏 "Autobackup" 里写一份备份
+会把它从原来的实例接管过来（原实例自动变成 Off）。（2026-12-29 起在 Mac 上还会出现一个给桌面版 Rig Manager 的 USB stick，见文末。）原因：插件会多开；而且 RM 每连上一次设备就在侧栏 "Autobackup" 里写一份备份
 （`~/Library/Application Support/Kemper Amps/RigManager/Backups/<序列号> - <时间>R2.db`，这是 RM 自己的行为，推测对真机也一样）。
-  桌面 RM 4.3.13 默认忽略网络设备（macOS / Windows 版都是），所以这个功能对普通用户不可用，是实验性的；仓库不提供修改 RM 的方法
+  桌面 RM 4.3.13（4.3.20 也是）默认忽略网络设备（macOS / Windows 版都是），所以这个功能对桌面版用户不可用；iPad / 手机的 App 只走网络，见文末 2026-12-29“iPad 上的 Rig Manager”一节。仓库不提供修改 RM 的方法
   （硬性边界第 2 条）。已在真实 RM 上验证：发现、握手、初次同步、音色列表、插件端换音色上报、文件夹增删同步。只用模拟客户端验证：RM 加载 / 存储 /
   删除音色、RM 编辑器改参数。
   **RM 预览不在设备上的音色**（2026-11-20，所有者报告"Rig Exchange 的音色点了没反应"）：双击 Rig Exchange / 本地库的音色时，真实 RM 发的是
@@ -634,6 +633,7 @@ Finish 全部走通（插件内部 Send→Return 回路）。RM 编辑器里改�
   ```
   包含 Assembler / JIT / Interpreter / JIT Optimizer 四组测试，遇到第一个失败就退出。JIT 测试只覆盖本机
   架构，在 Apple Silicon 上可以 `-DCMAKE_OSX_ARCHITECTURES=x86_64` 交叉编译，再用 `arch -x86_64` 跑 x64 那一套。
+- **没有窗口的整个插件**（2026-12-30，`vst/KernAmp/tests/headless/`，Linux）：随机操作测试 `random_use` 和冒充 iPad / Rig Manager 的 `fake_rm`，见文末。改了面板 / 引擎 / MIDI / RM Link 之后先跑它们，几分钟就够。
 - 端到端运行（`kernamp_render`、`kernamp_smoke`）**需要段文件（`kaos_probe --import <kaos.bin> <目录>` 从更新包生成）和 rig stream**，
   代理环境通常没有。没有这些数据时只能做编译检查，并如实说明未做运行验证。
 - `rack_e2e` 只循环输入 WAV 的**第一秒**：仓库根目录的 `Guitar DI L.wav` 第一秒是数字静音，直接用会有 12 项"输出变化"检查失败
@@ -935,7 +935,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - 旋钮名来自机主在 iPad Rig Manager 上看到的名字（Double Tracker：Looseness / Stereo / Detune / Volume；Kemper Fuzz：Drive / Volume /  Trans. Shape / Trans. Tone / Impedance LP / Definition / Octa / Mix）和 Profiler 手册（Slicer：Edge / Skew / Stereo）。  参数配对：**确定** = TransistorShape、ModulationFb10（Definition，Kemper Drive 页同名）、ModulationEdge（Edge）、StereoSpread、Volume、Mix、  DistortionDrive；**猜的** = Trans. Tone→DistortionTone、Impedance LP→ModulationLowCut、Octa / Skew→ModulationShape、  Looseness→ModulationFree3、Detune→ModulationDepth_DetuneUni、Slicer 的 Rate / Depth。`ModulationShape` 与 `ModulationFree3` 是  固件所有页面都没用到的两个 stomp 参数。**需要耳朵确认**；配对写在 `addStompViews()` 的注释和表里，改一行即可。**（2026-12-13 已被取代：这几页后来直接从 `CPUV2/profiler.bin` 读出了设备自己的标签 / 参数配对，以上面“固件没有页面的 5 种效果”一条为准；这里的“猜的”配对不再适用。）**
 - 验证：harness 逐个列出 1..199 号效果类型的页面，对比改动前后只有上述类型变化；其余类型不变。
 
-### 6. 没解决的：iPad 上的 Rig Manager 连不上 RM Link
+### 6. iPad 上的 Rig Manager 连不上 RM Link（**很可能是我们的应答少了标签，2026-12-29 已补上，见文末；下面的结论作废**）
 - iPad 能看到 KernAmp（UDP 发现的 POLL 有应答），但 `tcpdump -ni en0 tcp port 5727` 在点连接时**一个包都没有**；Mac 防火墙关着，  `lsof` 显示 `*:5727 LISTEN`；换成 iPhone / iPad 热点都一样。结论：iPad App 没有发起 TCP，和上面"官方 RM 默认忽略网络设备"的  记录一致。**未解决**，也不会去改 Rig Manager（硬性边界）。
 - 排查办法（有用）：`KERNAMP_RMLOG=<文件>`。macOS 上 `open -a` **不会**把环境变量传给 App，要直接运行  `KERNAMP_RMLOG=~/rmlog.txt /path/KernAmp.app/Contents/MacOS/KernAmp`。
 
@@ -1681,7 +1681,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - 400 个音色时界面线程的时间（这台机器）：BROWSE 每格 0.03 ms、第一次打开列表 28 ms、换音色 2 ms。
 - macOS 构建通过（run 51546291458，全部代码）：引擎单元测试（arm64 和 Rosetta）、`exchange_test` 和 auval 也都通过。
 
-**怎么在 Linux 上做这些**（给以后的代理）：
+**怎么在 Linux 上做这些**（给以后的代理；2026-12-30 起编译整个插件这一步已在 `vst/KernAmp/tests/headless/`，不用自己写）：
 - 编译 `KernAmp.cpp`：在 `vst/iPlug2` 的副本里加一个自己的 API 类（继承 `IPlugAPIBase` + `IPlugProcessor`），`Timer::Create` 和 `MakeGraphics` 返回空，GL 类型自己 typedef，`IGraphicsLinux.h` 换成 `IGraphics_select.h`；`-fno-access-control -U_FORTIFY_SOURCE`，链接时 `--unresolved-symbols=ignore-all`。
   VST3 版把 `VST3_API` 换成自己的宏，独立版用 `-DAPP_API`。然后像宿主一样调 `ProcessBlock` / `OnIdle` / `SerializeState`。**两个线程一起跑**（音频线程按实时节奏），单线程发现不了上面的静音块。
 - macOS 的标准库：`apt-get update && apt-get install libc++-18-dev libc++abi-18-dev`，`clang++ -stdlib=libc++ -std=c++17 -fsyntax-only`。先在这里查，省一次 Mac 构建。
@@ -2129,3 +2129,114 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - 写测试时注意：演出改位置后 `Idle` 先报告新路径（返回 true），下一次才加载等着的音色，所以测试里要 `while (e.Idle(0)) {}`。
 
 **没验证**：真实的触控板（只按 iPlug2 送来的事件模拟）、DAW、真实踏板、真实箱头、真机对照。
+
+## 2026-12-29 支持 OS 14.2.4（所有者发来新的 kaos.bin：“osใหม่มาแล้ว มันใช้ได้ไหม”）
+
+- **zip -33 及以前不能用它**（14.2.4.72510，md5 `d0b0e3a3d062bbd1cbe091869f0803aa`）：导入成功，但资源读不出来（"no effect type list in .../Stomps.xml"），之后面板空白、任何 .kipr 都加载不了，要重新导入旧的 kaos.bin 才恢复。
+- **和 14.2.2 的区别**：
+  - 18 个 DSP 段文件、`F/factory.db`、启动加载器**逐字节相同**，所以声音、延迟、PROFILER 都和 14.2.2 一样。
+  - `X/` 里的 CBOR 资源换了编码：范围表排到字符串表前面，元素种类重新编号（表达式里的记号没变）。内容几乎没变：只有版本号、Rig Manager GUID、`Global/Network/MIDI 2.0 UDP` 的号（9033150 → 33150）等网络方面的几处。
+  - `CPUV2/profiler.bin` 大了 9832 字节；新的字符串都是网络 / MIDI 2.0 / 设备号方面的（真机的功能，插件没有用到）。RigUpdate 的机器码没变，只有地址不同。
+- **改动**：
+  - `FirmwareUi::loadCbor`：范围表在前面 = 新编码，换回旧的顺序，`renumber()` 把种类换回旧的号，后面的代码不变。以后的 OS 如果又换编号，先看这里（对照办法：同一个文件的两棵树并排走一遍，统计“旧号 → 新号”）。
+  - `ArmDisplay::loadTables`：第三个版本。表和多数字符串 +0x23F8，后面几个多一点（`late()`）。
+  - `ImportUpdate` / `RmDevice` / `tools/extract_dsp_bootstrap.py` / `vst/dist/README.txt` 加上 14.2.4。
+  - **读不了的新 OS 不再弄坏正在用的**（`KernAmp::ImportKaos`）：先试着读，读不出来就继续用原来的，状态栏写 "OS ... does not work with this KernAmp yet"。
+- 导入新的 OS 后，音色文件夹还是原来那个（例如 `Firmware/14.2.2/Rigs`），自己的音色、演出、预设和没存的改动都在。
+- **检查**（Linux，真实固件）：
+  - 把 `FirmwareUi` / `ArmDisplay` 读到的全部东西（类型、列表、别名、范围、页面、颜色、43 张表、字符串，和 1550 个参数各 16 个值的显示）打印出来：14.2.2 改动前后逐字节相同；14.2.4 和 14.2.2 只差版本号、GUID、上面那个网络参数的号。
+  - 759 个音色：更新后的文件和 3036 个流（MK1 / MK2，普通 / slim）两个版本完全相同。14.2.4 自己的 RigUpdate 在 ARM 模拟器里运行（1255 个真实的 + 1397 个随机的）和 `UpdateKipr` 没有差别。
+  - 用 14.2.4 跑 `rack_e2e`（三部分）：失败的只有和以前一样的 7 项；`profile_e2e` 全部通过。14.2.2 再跑一遍：同样只有这 7 项。
+  - 整个插件（没有窗口，VST3 和 App，假的 DSP）：正在用 14.2.2 时导入：换到 14.2.4，同一个音色，没存的改动还在；换成旧的读取代码（= 读不了的 OS）时继续用 14.2.2。
+  - C++ 和 Python 的解包结果相同；`rm_net_test` 仍是 Linux 文件时间的那 4 项；clang + libc++ `-fsyntax-only` 没有新的错误。
+  - **Mac**（run 52547960009，`00485bf`，全部代码；第三次才等到 Mac）：构建、引擎单元测试、`rm_net_test`、`exchange_test`、`midi_test`、`outputs_test`、`hotplug_test` 和 auval 都通过（它们不导入固件）。
+- **没验证**：Mac 上点 "Import kaos.bin..."；14.2.4 的真机；Rig Manager 新版本和 RM Link（14.2.4 的固件里有 "refusing plain protocol3 over the network" 这样的字样，真机的网络连接可能改成了加密的，没有研究）。
+
+## 2026-12-29 聚合设备：弹一会儿后声音变碎（所有者的录屏：“แบบนี้เกิดจากไร”、“ใช้ aggrate device”；没有改代码）
+
+- **原因是聚合设备的时钟设置，不是 KernAmp**：Clock Source = MacBook Pro Speakers，而 US-4x4HR（吉他从这里进来）没有勾 Drift Correction。两块硬件的时钟差 23 ppm，macOS 读 US-4x4HR 的输入时越来越超前，过了余量之后，每个缓冲的最后几个样本是还没写好的旧数据。
+- **依据**（录屏的声音，zip -33，48 kHz，缓冲 192）：25 s 之前没有；从约 26 s 起**每 192 个样本**都有一处不连续，而且坏的那一段每秒宽 1.11 个样本（直线，误差 0.6 个样本，到 49 s 约 26 个）。停止弹奏后的混响 / 延迟尾音没有不连续，所以坏在输入，不在输出，也不在 DSP。
+- **办法**（音频 MIDI 设置）：Clock Source 选 US-4x4HR，Drift Correction 只勾 MacBook Pro Speakers。通道的顺序不变。或者输入和输出都直接选 US-4x4HR，不用聚合设备。改大缓冲或重新选设备只会让它晚一点再出现。
+- 以后遇到类似的录音，做法：线性预测残差的绝对值按 192（或缓冲大小）折叠，画成“相位 × 时间”的图：直线 = 固定的缓冲边界，斜线 = 两个时钟的漂移；再看停止弹奏后的尾音里有没有。
+- **没验证**：所有者改了设置之后的结果。
+
+## 2026-12-29 RM Link = Rig Manager 里的 USB stick（所有者：“ทำให้ support rig manager ในคอมหน่อยได้ไหม”、“rig manager เหมือนใช้ usb มั้ง”、“ทำให้ kernamp จำลอง usb”）
+
+- **电脑上的 Rig Manager 只认 USB**（所有者给的 macOS 安装包 4.3.20，读反汇编；安装包和从里面取出的东西都不入库、不上传）：网络设备它找得到，但 `gAllowNetwork` = 0 就忽略，程序里没有任何地方写这个标志，所以没有设置能打开它。
+- **在 Mac 上模拟 USB 设备做不到**：虚拟 USB（IOUSBHostControllerInterface）要 `com.apple.developer.usb.host-controller-interface`，由 Apple 按开发者批准（https://developer.apple.com/forums/thread/802495 ）；自己构建、ad-hoc 签名的 KernAmp 拿不到。
+  仓库里早就有的 `vst/KernAmp/usb/`（`kernamp_usbip`，USB/IP）只能给有 USB/IP 客户端的电脑用（Linux、装了驱动的 Windows；macOS 没有），而且只做到枚举。以后若要做：反汇编里 USB 那条路直接收发 protocol3 的 CBOR（`send_raw_cbor`，没有 GateKeeper），所以 `RmSession` 的后半可以直接用；
+  Mac 上唯一不改系统的办法是一块真的 USB 设备（例如 Raspberry Pi 的 USB gadget 模式）替 KernAmp 接 USB。都没做、没试。
+- **做了的**（只有 macOS，`net/RigStick.{h,cpp}`、`RmLink::idleStick`，`KERNAMP_RIG_STICK`）：Rig Manager 会把 /Volumes 里可移除、有 `Shared` / `OS Update` / `Backups` 三个文件夹的卷列在 "Removable Media" 下（真机的 USB stick 就是这样）。
+  底栏 **RM Link** 打开时除了原来的网络设备，还用 `hdiutil` 挂上一个很小的只读映像 "KernAmp Rigs"。映像只做一次（`<配置文件夹>/Rig Manager/stick.dmg`），`Shared` 是指向 `<配置文件夹>/Rig Manager/Shared` 的链接，里面是当前音色文件夹的音色和 `Performances/*.kipf` 的**副本**。
+  - 为什么是副本：Rig Manager 对同名文件直接覆盖、删除不问，不能让它碰到用户自己的文件。副本的文件时间固定为 2000-01-01 00:00:01，时间不同的 = Rig Manager 新放进来的（KernAmp 重开后也认得）。
+  - 每秒看一次；放好 2 s 后导入：一个音色 = 导入并播放，几个 = 只导入，同名不同内容 = "<名字> 2"，演出 = 放进第一个空位置并进入。结果写在状态栏（"RM: Removable Media > KernAmp Rigs"、"RM: added ..."）。
+  - 换到别的音色文件夹时自动重新挂一次；关掉 RM Link、退出时弹出（另一个实例接管时不弹出）。
+  - **Rig Manager 只在有盘出现或消失的那一刻看 /Volumes**，而我们的卷出现时还没挂上（早 30 ms，macOS 26 上量的），所以挂好之后再接上、弹出一个 1 MB 的内存盘，让它再看一次。
+  - `hdiutil` 的脚本在后台一个一个跑，只有最后要的那个算数（`run`：`lock` / `want` / `done`）：映像还在做的时候关掉 RM Link、退出、换文件夹，都不会留下多余的卷。`done` 只由真正做了事的那个写：脚本拿到锁的顺序不固定，不然连点几下之后状态栏会说卷不在。
+  - `hdiutil create -srcfolder` 会把新映像临时挂在同一个名字下（runner 上 1–12 s），不能当成已经挂好：第一版的 Mac 测试因此以为卷几秒后“自己掉了”。
+- **顺带修的：底栏的状态文字一直看不全**。它只有约 326 px（50 个字符），48 kHz 时 "ready (resampled ...) | OS ... | DSP ..." 就占满了，后面的错误、导入结果、RM 的状态从来没有人看得到（在真实的界面里量的）。
+  现在顺序是：状态 → 错误 → 导入结果 → 下一个音色 → RM → OS / DSP / 重采样 / 宿主速度（`KernAmp::UpdateStatusText`）。**新的提示放在前面，并且量一下宽度。**
+- **做不到的**：从 Rig Manager 实时改声音、看到正在播放的音色、把音色存进某个槽（那些要真的 USB 设备；它在 `Shared` 里认的扩展名：音色 .kipr / .krig，演出 .kipf / .kperformance，预设 .kipr / .kpreset）；Rig Manager 只在卷出现时读一次，所以在 KernAmp 里新存的音色要把 RM Link 关掉再打开才看得到；预设（.kpreset）不收。
+- **检查**：
+  - Linux，整个 App（没有窗口、假的 DSP、假的 `hdiutil`）54 项：副本、放一个 / 三个 / 同名 / 重复 / 坏的 / 别的文件、演出、覆盖和删除之后音色文件夹逐字节不变、换文件夹、关掉再开、两个实例来回接管、被用户弹出、`hdiutil` 失败、坏的映像、连点五下、做映像的时候关掉 / 退出 / 换文件夹、14 轮随机连点、5727 被占用（状态栏同时写卷和错误）、退出。真实的界面（没有屏幕，48 kHz）：10 种提示都在看得见的宽度里。
+  - **Mac**（run 52598585978，`59ee816`，全部代码；之后只改了文档）：`stick_test.py` 11 项通过：第一次 20.3 s（做映像），再打开 0.3 s；卷在的时候 Rig Manager 有一次机会看（内存盘消失的那一刻）；系统报告它是可移除的；拖进去的 1.8 s 后在音色文件夹里，原来的文件不变；关掉、⌘Q 都弹出。
+    构建、引擎单元测试（arm64 和 Rosetta）、`resampler_test`、`rm_net_test`、`exchange_test`、`midi_test`、`outputs_test`、`hotplug_test` 和 auval 也都通过。这个测试按 Rig Manager 的条件检查，没有运行 Rig Manager 本身。
+- **没验证**：真的 Rig Manager（下载要 Kemper 账号，只能由所有者试）；第一次打开时 macOS 可能问 Rig Manager 能不能读可移除的卷，要允许；在 DAW 里（沙盒里的宿主可能不让运行 `hdiutil`，状态栏会写卷不在）。
+
+## 2026-12-29 iPad 上的 Rig Manager：应答里补上真机有的标签（所有者：“ถ้าสมมติเลือกข้อ 2 ละ rig manager ipad ใช้ได้ไหม?”，“2” = 用一块接 USB 的小电脑板给桌面版 Rig Manager 冒充真机）
+
+- **iPad / 手机的 App 只走网络**（手册 14.2 p. 357–362：Stage 用 Wi-Fi，Head / Rack 用网线接进同一个网络），从不用 USB。所以那块板子对 iPad 没有用，也不需要：App 直接连 RM Link，而且能实时改声音。
+- **2026-12-12 “看得到、点了连 TCP 都不开”的原因，很可能找到了**：App 在连接之前比较一个兼容 GUID，我们从来没有发。依据：
+  - 真机的应答（反汇编 `CPUV2/profiler.bin` 的 `NetworkServer.cpp`；文件偏移 14.2.2 = 0x77F6C8，14.2.4 = 0x77F990）：NAME、SWVS、VSTR、MAC#、OWNR、APPR、TYPE、SER#、MGR#、DEF#、MGR2、（14.2.4 起）MGR3、SYNL；FSET / LICN 只有功能受限的机型（Player）才有。我们缺 MGR2 / MGR3 / APPR / SYNL。
+  - 14.2.2 的 MGR2 = `X/Versions.xml` 的 "iOS Compatibility GUID"。14.2.4 把它放进 MGR3，MGR2 换成一个固定的值：旧 App 只认 MGR2，14.2.4 不再在网络上讲明文协议，所以用它让旧 App 停下来。
+  - Rig Manager 的库（桌面 4.3.20 的 connectivity，`SynclayerImpl::createDeviceInfoFrom`）从应答里取两个 GUID：MGR#（桌面版用）和 MGR3（没有就用 MGR2；名字是 iOS，桌面程序里没有这个值）。App 用同一个库是推断。
+- **改动**：`RmIdentity::iosGuid`（从用户自己的 Versions.xml 读）放进 MGR2 **和** MGR3（我们讲明文协议，新旧 App 都能用），加上 APPR、SYNL（`BuildDiscoveryReply`）。协议列表里 `{77DB6B28-…}` 放到第一行，和真机一样：库的 `GateKeeper::isProfiler` 只看第一行（桌面版不调用它）。
+- 4.3.20 的库连上之后怎么选协议（`Protocol3Session::open`）：设备列出 `{7F3F48D4-…}` 就用加密的那个，否则用明文的 `{774CDB9E-…}`，就是我们有的。所以不用碰它的密钥（也不要碰）。
+- **检查**：`rm_net_test` 加了这几个标签（Linux 上失败的仍只有文件时间的那 4 项）；`rm_server` + 一个冒充 App 的脚本（广播 POLL → 读应答 → 比较 GUID → TCP、选协议、要音色列表）用 14.2.4 走通，应答 326 字节（真机的上限是 512）；14.2.2 和 14.2.4 的 GUID 相同。
+- **所有者在真的 iPad 上试过（2026-12-30，zip -35）：连得上，旋钮有效；效果开关和 Morph 不跟，见文末。** 连不上时：看 App 写了什么，并用 `KERNAMP_RMLOG` 记录（上面第 6 节），有 "session: connection from" 就说明 TCP 已经开了。
+- 给以后的代理：固件里的标签是 32 位常量（`ldr rX,[pc,#n]`，大端的 4 个字母），按文字搜不到；`pip install --target <目录> capstone` 可以反汇编。
+
+## 2026-12-30 iPad 的 Rig Manager：Morph 两个方向都跟 / 效果开关（所有者：“Ipad ลองแล้ว ต่อติด หมุนได้ แต่เปิดปิดเอฟเฟคกับmorphไม่ตาม”）
+
+- **Morph 的原因**：两个方向都没有做。Rig Manager 的编码（connectivity / rigeditor 4.3.20 反汇编；iPad 用同一个库是推断）：
+  - Morph 滑块 = tag 1 `[1, 11, 0..16383]`，Morph 按钮 = `[1, 80, 1 / 0]`：号码 < 128 是 MIDI 控制器。它们不是参数，`RmLink` 以前不出声地丢掉。
+  - 设备 → Rig Manager 的 Morph 位置是 `[1, 119, 位置]`（`MIDI3Decoder` 0x57898 再当作 11 交下去；Rig Manager 自己刚动过 250 ms 内的不算）。我们从来没有发。
+  - 参数有 Morph 值时多一个数：`[1, 号, 值, Morph 值]`，整块是 `[3, 起始号, 值…, Morph 值…]`；只有一个值 = 没有 Morph 值。以前收到的丢掉，发出去的也没有，所以 Rig Manager 里的音色没有 Morph 声音。
+- **改动**：`RmSession`（Morph 值在自己的值之前交出，编号 `kMorphId + 号`）、`RmLink`（两个方向、位置 119、`sendEditBuffer` 带 Morph 值）、`RackEngine::HandleRemoteController`（所有 < 128 的号都当作控制器：踏板 1 / 4 / 7 / 11 用 14 位，Morph 键和效果键有松开，不受 Pedal switches = Latching 影响，其余和 CC 相同）。
+- **效果开关：没有重现出来**。Rig Manager 按代码发的是模块的开关参数（6403 等，1 / 0），后面跟 `StompMuteTail`；冒充 Rig Manager 的程序里 A–REV 和 Cabinet 两个方向改前就都对。这次多做的只是：App 如果用控制器（17–29、75–78）开关，现在也有效。
+  如果 iPad 上仍然不跟，要一份 `KERNAMP_RMLOG` 记录（按一次开关，看 "rx midi3" 那行，和 "-> 6403 = " 有没有发出）。
+- **顺带修的两个错**：
+  - **CC 26 / 28（关 DLY / REV，不留尾音）从来没有切掉尾音**：`StompMuteTail` = 0 才是切，1 是留；以前发 1。真实 DSP 量过，关掉后 0.15–0.55 s：1 = −80 / −88 dBFS（和不发一样），0 = −105 / −101。CC 27 / 29 和打开时发 1，免得上一次的 0 留着。关着尾音再打开，效果正常。
+  - Pedal switches = Latching 时，用鼠标按 RIG 第 5 页的 Morph 键会开了又关（`morphButton` 的 `latch` 只给 CC 用）。
+- **检查**（Linux）：整个 App（没有窗口、假的 DSP）+ 真的 TCP 上冒充 Rig Manager 的程序：33 项（8 个模块、Cabinet、滑块、按钮、Morph 值改 / 去掉 / 整块、编辑缓冲），改前 8 项失败；`rm_net_test` 加了 Morph 值（失败的仍只有 Linux 文件时间的那 4 项）；`rack_e2e` 改了 CC 26 / 27 两条，失败的只有和以前一样的 7 项；`RmLink.cpp` 用 clang + libc++ `-fsyntax-only` 通过。
+- **没验证**：真的 iPad（只能由所有者试）；iPad App 的版本和它的编码没有看过，只看了桌面版 4.3.20。
+
+## 2026-12-30 没有窗口的整个插件、随机测试、冒充的 Rig Manager 放进仓库 / 它找到的一个 PROFILER 错误（所有者同意：“ให้ผมเก็บ 3 ตัวนี้เข้า repo ไหม” → “ได้”）
+
+- **为什么**：这些工具以前只在一个会话的容器里，容器没了就要重写。现在在 `vst/KernAmp/tests/headless/`（只有代码；固件和音色仍由用户提供）。
+- **用法**（Linux，g++；先 `vst/bootstrap.sh`；都在仓库根目录）：
+  ```bash
+  make -C vst/KernAmp/tests/headless -j4            # 插件；加 API=app = 独立 App
+  build/headless/vst3/kaos_probe --import <kaos.bin> build/fw
+  vst/KernAmp/tests/headless/run.sh random_use build/fw/Firmware/<版本> [app]
+  vst/KernAmp/tests/headless/run.sh fake_rm build/fw/Firmware/<版本> [app]
+  ```
+  每次运行有自己的 home 和音色文件夹，不碰用户的；退出码 0 = 没有问题。`fake_rm` 用 TCP 5727，一次只能跑一个。
+- **里面有什么**：`IPlugHeadless.h` + `iplug2-headless.patch`（没有宿主的 iPlug2 API，改的是 `build/` 里的副本）；`stub_dsp`（代替 DSP，只记住收到什么，也会做 profile，所以**不出声**：声音仍要用 `rack_e2e` / `profile_e2e`）；`host.h`（像宿主一样驱动插件，时钟由测试拨快，`compare()` = DSP 有的和面板显示的）；
+  `random_use`（旋钮、按键、MIDI、宿主参数、速度、演出槽、PROFILER、工程存 / 开、STORE；环境变量见文件头，重现一个错误用 `FIRST=<种子> SEEDS=1 ALL=1`）；`fake_rm`（33 项：效果开关、Morph、Morph 值，两个方向）。
+- **没有放进来的**：真实界面（没有屏幕）、假的 RtAudio / CoreAudio、PERFORM 和预设的独立模型：仍只有上面各节的说明。CI 不跑这两个测试（要固件）。
+- **随机测试找到并修好的**：Refine 还没完就换音色，0.3 s 内又按 Start：上一次 Refine 迟到的结果被当成新 profile（它正在测量时）。`onDspValue` 现在在 Measuring 时不收 blob：测量自己的结果总在状态码之后（Collecting）才来。
+- **检查**：
+  - 从头编译通过（插件和 App）。`random_use` 约 45000 步；开头报过两种：上面这个（改后同一个种子 3 次都没有了），和已知无害的“Refine 时移动效果会发一帧”（2026-12-28 用真实 DSP 试过，`stub_dsp` 不再算它）。最后一轮没有报告。`fake_rm` 33 项通过。
+  - 故意弄坏：Morph 位置发成 118：`fake_rm` 失败；`m_dspWrites` 不记：`random_use` 20 s 报 302 处。哇音上限去掉：`random_use` 60 s **没有**发现（出厂音色里几乎碰不到那个上限）。
+  - 真实 DSP（14.2.2）：`profile_e2e` 全部通过；`rack_e2e` 失败的只有和以前一样的 7 项。
+- **没验证**：上面那个 PROFILER 错误没有用真实 DSP 按同样的时刻重现过，只在代替的 DSP 上；Mac 上没有编译过这个文件夹（只给 Linux 用）。
+
+## 2026-12-30 在 iPad 上移动 Morph，iPad 自己的旋钮不动（所有者：“พอเลื่อน morph ใน ipad ใน rig manager kernamp มันเลื่อนปกติ แต่ใน ipad morph ละ parameter ไม่เปลี่ยน”）
+
+- **原因**：Rig Manager 的滑块是控制器 11，它的旋钮却跟着设备报告的位置 119（`Global/Morph`）。真机不管是谁移动的都报告 119（反汇编 `profiler.bin` 14.2.2，0x83fa94）；
+  我们收到 11 之后故意不报告（以为 Rig Manager 自己知道）。Rig Manager 自己有 250 ms 的保护，报告不会让滑块抖。
+- **改动**（`RmLink.cpp`）：Rig Manager 移动的也报告 119；整个编辑缓冲发完之后再报告一次（真机的顺序，0x83b7d4）。取代 2026-12-30“Morph 两个方向都跟”一节里不回报的做法。
+- **检查**（Linux）：`fake_rm` 多了两处检查（iPad 移动滑块后收到 119；编辑缓冲之后是 119），插件和 App 各 34 项通过；`random_use` 160 步没有问题。
+- **没验证**：真的 iPad。“旋钮跟着 119”是从桌面版 4.3.20 和固件的反汇编推断的。
+- 同日：`.gitignore` 加了 `.claude/handoff/`（handoff 插件的交接笔记，所有者选择不入库；云端容器关掉后就没有了，交接仍以本文件为准）。

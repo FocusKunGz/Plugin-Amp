@@ -21,6 +21,7 @@
 #include "net/RmServer.h"
 #include "net/RmSession.h"
 #include "net/Sha1.h"
+#include "panel/Kipr.h"
 #include "panel/MidiAssign.h"
 #include "panel/PerfBank.h"
 #include "panel/Performances.h"
@@ -208,7 +209,7 @@ static void testDiscovery() {
   CHECK(IsDiscoveryPoll(poll.data(), poll.size()));
   RmIdentity id;
   std::map<std::string, std::string> ver = {{"Rig Manager GUID", "{MGR}"}, {"Definition GUID", "{DEF}"},
-                                            {"Version.Number", "14.2.1"}};
+                                            {"iOS Compatibility GUID", "{IOS}"}, {"Version.Number", "14.2.1"}};
   std::string err;
   CHECK(MakeIdentity("MK1", ver, id, err));
   CHECK(id.type == "1" && id.serial == "KRDiUWFA8jz" && id.vstr == "Release: 14.2.1.67566");
@@ -225,6 +226,7 @@ static void testDiscovery() {
   CHECK(i == r.size() - 1);
   CHECK(tags["TYPE"] == "6" && tags["SER#"] == "RPDiUWFA8jz" && tags["MGR#"] == "{MGR}" && tags["DEF#"] == "{DEF}");
   CHECK(tags.count("NAME") && tags.count("VSTR") && tags.count("MAC#"));
+  CHECK(tags["MGR2"] == "{IOS}" && tags["MGR3"] == "{IOS}" && tags["SYNL"] == "1" && tags.count("APPR"));   // the iPad app
 }
 
 static void testSession() {
@@ -233,7 +235,7 @@ static void testSession() {
   RmSession s(be, [&](const std::string& l) { log.push_back(l); });
   const std::vector<uint8_t> hello = s.Start();
   const std::string h(hello.begin(), hello.end());
-  CHECK(h == std::string(RmSession::kConnectivityGuid) + "\r\n" + RmSession::kProfilerGuid + "\r\n.\r\n");
+  CHECK(h == std::string(RmSession::kProfilerGuid) + "\r\n" + RmSession::kConnectivityGuid + "\r\n.\r\n");
   std::vector<uint8_t> out;
   const std::string sel = std::string(RmSession::kConnectivityGuid) + "\r\n";
   CHECK(s.OnBytes((const uint8_t*)sel.data(), 10, out) && out.empty());   // split line
@@ -250,6 +252,16 @@ static void testSession() {
   // MIDI3 writes: AppMode etc. as parameters, RTC as a dump; the two string displays
   CHECK(be.writes.size() >= 3 && be.writes[0] == std::make_pair(16899, 0) && be.writes[2] == std::make_pair(16896, 1));
   CHECK(be.strings.size() == 2 && be.strings[0] == "16380=Syncing initial information 1/3");
+  // Morph values: before the parameter's own one, under kMorphId; a dump has them after all the values
+  be.writes.clear();
+  {
+    std::vector<uint8_t> none;
+    for (const auto& b : {RmSession::ParamMessage(1284, 5000, 9000), RmSession::ParamMessage(1284, 6000),
+                          RmSession::DumpMessage(1284, {3000, 4000}, {3500, 4000}), RmSession::DumpMessage(1284, {1, 2}, {1, 2})})
+      CHECK(s.OnBytes(b.data(), b.size(), none));
+    const int m = kernamp::kMorphId + 1284;
+    CHECK(none.empty() && be.writes == (std::vector<std::pair<int, int>>{{m, 9000}, {1284, 5000}, {1284, 6000}, {m, 3500}, {1284, 3000}, {1285, 4000}, {1284, 1}, {1285, 2}}));
+  }
   const auto rep = items(out);
   // expected: sysex replies to 47 (owner name, function 07) and 41 x2 (function 01), then the named list
   CHECK(rep.size() == 4);

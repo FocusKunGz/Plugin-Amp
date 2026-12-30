@@ -47,14 +47,16 @@ class RmSession {
   }
 
   // ---- device -> RM notifications (encoded protocol3 items; send only while InProtocol3()) ----
-  static std::vector<uint8_t> ParamMessage(int nrpn, int value);                 // tag(1)[1, nrpn, value]
+  // tag(1)[1, nrpn, value(, Morph value)]: without the last one RM takes the parameter as not morphed
+  static std::vector<uint8_t> ParamMessage(int nrpn, int value, int morph = -1);
   // tag(1)[6, Kemper SysEx function 01 "single parameter"]: what the device answers to RM's request 41. RM's
   // main application handles some parameters only in this form -- the mode (16381 / 16382) is taken from it
   // (Access::ProfilerLocation::processMessage) but not from [1, nrpn, value] (2026-11-19, real RM).
   static std::vector<uint8_t> SysexParamMessage(int nrpn, int value);
   static std::vector<uint8_t> StringMessage(int id, const std::string& value);   // tag(1)[4, id, text]
   // tag(1)[2, first nrpn, v0, v1, ...]: values of consecutive parameters (MIDI3 "Dump", <= 127 values)
-  static std::vector<uint8_t> DumpMessage(int firstNrpn, const std::vector<int>& values);
+  // [3, first nrpn, v0, v1, ..., Morph values] when `morph` differs from `values`
+  static std::vector<uint8_t> DumpMessage(int firstNrpn, const std::vector<int>& values, const std::vector<int>& morph = {});
   // tag(1)[5, id, bytes]: a blob parameter (MIDI3 "Blob"), e.g. a profile blob 0x11 / 0x21 / 0x31 / 0x41
   static std::vector<uint8_t> BlobMessage(int id, const std::vector<uint8_t>& bytes);
   static std::vector<uint8_t> LoadedMessage(int section, uint64_t id);           // tag(3)[98, section, id]
@@ -63,7 +65,7 @@ class RmSession {
 
   // GUIDs of the GateKeeper exchange
   static const char* kConnectivityGuid;   // {774CDB9E-...}: the protocol RM selects (Net::Connector)
-  static const char* kProfilerGuid;       // {77DB6B28-...}: RM's GateKeeper::isProfiler checks it is listed
+  static const char* kProfilerGuid;       // {77DB6B28-...}: RM's GateKeeper::isProfiler checks it is the first
 
  private:
   enum class State { GateKeeper, Cipher, Protocol3, Closed };

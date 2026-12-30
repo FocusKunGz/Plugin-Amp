@@ -21,6 +21,7 @@
 // KERNAMP_NO_RIGMANAGER=1: never, even when turned on. Log: KERNAMP_RMLOG=<file> (both read once).
 #pragma once
 
+#include "net/RigStick.h"
 #include "net/RmFolderBackend.h"
 #include "net/RmServer.h"
 
@@ -28,6 +29,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace kernamp {
@@ -36,7 +38,7 @@ class RackEngine;
 
 class RmLink {
  public:
-  explicit RmLink(const void* owner) : m_owner(owner) {}
+  RmLink(const void* owner, const std::string& stickDir) : m_owner(owner), m_stick(stickDir) {}   // stickDir: RigStick's folder
   ~RmLink();
   // UI thread. True if it changed the panel model (the caller flushes the writes and redraws).
   bool Idle(RackEngine& rack);
@@ -49,6 +51,9 @@ class RmLink {
   enum class State { Off, Starting, Error, Waiting, Connected };
   State GetState() const;
   const std::string& LastError() const { return m_startError; }   // State::Error
+  // macOS: the rig folder is also a USB stick in Rig Manager on this computer (net/RigStick.h). For the status line ("" = not there)
+  std::string StickText() const;
+  bool TakeImported() { return std::exchange(m_stickImported, false); }   // rigs or performances came in through it: lists are out of date
 
  private:
   void log(const std::string& s);
@@ -57,7 +62,13 @@ class RmLink {
   static bool identity(const RackEngine& rack, rmnet::RmIdentity& id, std::string& err);   // with the names SYSTEM > Edit Owner gives
   static std::string who(const RackEngine& rack);
 
+  void idleStick(RackEngine& rack);
+
   const void* m_owner;
+  RigStick m_stick;
+  std::string m_stickLibrary, m_stickNote;   // the folder it was filled from; the last thing that came in
+  std::chrono::steady_clock::time_point m_stickTick{};
+  bool m_stickImported = false;
   rmnet::RmServer m_server;
   rmnet::RmFolderBackend m_backend;
   bool m_enabled = false;
@@ -71,6 +82,7 @@ class RmLink {
   bool m_announcePending = false;
   std::string m_rigPath;                    // rig the model values belong to
   std::map<int, int> m_sent;                // values RM has (as far as we know)
+  int m_morphOf = -1;                       // the parameter whose Morph value came in just now: its own value follows
   // RM requests held back until a rig RM asked for is the loaded one
   std::vector<rmnet::RmFolderBackend::Request> m_held;
   bool handlePerfCommand(RackEngine& rack, int id, int value);

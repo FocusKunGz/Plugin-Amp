@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <filesystem>
 #include <mutex>
 
 namespace kernamp {
@@ -43,6 +44,11 @@ std::string parentDir(const std::string& p) {
 // "RigManager" strings / LCD mode numbers (16378..16383), the editor switches (0x19080..).
 bool rmControl(int nrpn) { return (nrpn >= 16378 && nrpn <= 16383) || (nrpn >= 0x19080 && nrpn <= 0x1909f); }
 
+// The Morph position the device reports (from RM it is controller 11), also when RM moved it: the slider is 11, but RM's knobs follow 119.
+// Until 2026-12-30 RM's own moves were not reported back, and the knobs on the iPad stood still. (MIDI3Decoder, connectivity 4.3.20
+// 0x57898, keeps the echo off the slider for 250 ms; the firmware sends 119 whoever moved it, profiler.bin 14.2.2 0x83fa94.)
+constexpr int kMorphToRm = 119;
+
 constexpr int kLastMainMode = 16381, kSelectedMode = 16382;   // Panel/LCD/(Last) Selected (Main) Mode
 // Performance commands Rig Manager writes on tag 1 (ProfMIDI units action_controllers, LastPerformanceSettings,
 // editor_performance_actions_and_states; RM 4.3.13 main / connectivity, 2026-11-19, PROTOCOL.md 5):
@@ -67,6 +73,11 @@ constexpr int kFirstGlobal = 16256;   // ProfMIDI: rig units below, device globa
 RmLink::~RmLink() { shutDown(); }
 
 void RmLink::shutDown() {
+#ifdef KERNAMP_RIG_STICK
+  if (rmnet::RmServer::ClaimOwner() == m_owner) m_stick.Unplug();   // else another instance took over, and its stick is in
+  m_stickLibrary.clear();
+  m_stickNote.clear();
+#endif
   if (m_server.Running()) log("rig manager: stopped");
   m_server.Stop();
   if (m_claimed) rmnet::RmServer::Release(m_owner);
@@ -201,10 +212,11 @@ void RmLink::sendEditBuffer(RackEngine& rack, const std::map<int, int>& values, 
     m_server.Send(rmnet::RmSession::ParamMessage(kTransmissionFrame, 1));
   }
   int first = -1, prev = -2, params = 0, msgs = 0;
-  std::vector<int> run;
+  std::vector<int> run, morph;
   auto flush = [&] {
-    if (!run.empty()) { m_server.Send(rmnet::RmSession::DumpMessage(first, run)); ++msgs; }
+    if (!run.empty()) { m_server.Send(rmnet::RmSession::DumpMessage(first, run, morph)); ++msgs; }
     run.clear();
+    morph.clear();
   };
   for (const auto& kv : values) {
     if (kv.first >= kFirstGlobal) break;   // rig parameters only (ProfMIDI: the device globals start here)
@@ -212,6 +224,8 @@ void RmLink::sendEditBuffer(RackEngine& rack, const std::map<int, int>& values, 
     if (path.empty() || path.compare(0, 3, "UI/") == 0) continue;
     if (kv.first != prev + 1 || run.size() >= 127) { flush(); first = kv.first; }
     run.push_back(kv.second);
+    const int b = rack.Model().Value(kMorphId + kv.first, -1);
+    morph.push_back(b < 0 ? kv.second : b);
     prev = kv.first;
     ++params;
   }
@@ -239,6 +253,70 @@ void RmLink::sendEditBuffer(RackEngine& rack, const std::map<int, int>& values, 
       (perf ? ", performance " + std::to_string(bankId) + " slot " + std::to_string(si + 1) : std::string()) + ")");
 }
 
+std::string RmLink::StickText() const {
+#ifdef KERNAMP_RIG_STICK
+  if (m_enabled && !kDisabled && !m_stickLibrary.empty()) {
+    if (m_stick.Mounted()) return m_stickNote.empty() ? std::string("Removable Media > ") + RigStick::kName : m_stickNote;
+    return m_stick.Mounting() ? "connecting..." : std::string("no volume ") + RigStick::kName + ": turn RM Link off and on";
+  }
+#endif
+  return {};
+}
+
+// The stick: filled and plugged in for the folder the browser shows, again when that changes; what Rig Manager puts on it is imported.
+void RmLink::idleStick(RackEngine& rack) {
+#ifdef KERNAMP_RIG_STICK
+  const auto now = std::chrono::steady_clock::now();
+  const std::string library = rack.BrowseFolder();
+  if (now - m_stickTick < std::chrono::seconds(1) || library.empty()) return;
+  m_stickTick = now;
+  const std::string in = m_stick.TakeNew();   // before it is filled again
+  if (!in.empty()) {
+    const auto r = rack.ImportRigFolder(in);
+    int other = 0, perfs = 0, id = 0;
+    std::string err;
+    std::error_code ec;
+    for (const auto& e : std::filesystem::directory_iterator(in, ec)) {
+      const std::string x = e.path().extension().string();
+      if (x == ".kipf" || x == ".kperformance") {
+        const int n = rack.ImportPerformanceFile(e.path().string(), err);
+        if (n) { id = n; ++perfs; }
+      } else if (x != ".kipr" && x != ".krig") ++other;
+    }
+    std::filesystem::remove_all(in, ec);
+    const int rigs = r.imported + r.skipped;
+    if (rigs == 1 && !perfs) rack.SelectRig(r.last);   // one alone also plays, as with the import buttons
+    if (perfs == 1 && !rigs) {
+      const auto& lib = rack.Performances();
+      for (int i = 0; i < (int)lib.size(); ++i) {
+        const auto& p = lib.at((size_t)i);
+        if (p.bankId != id) continue;
+        int k = 0;
+        while (k < 4 && p.slots[(size_t)k].rig.empty()) ++k;
+        rack.SelectPerformance(i, k);
+        break;
+      }
+    }
+    const std::string name = r.last.substr(r.last.find_last_of('/') + 1);
+    m_stickNote.clear();
+    const auto say = [this](const std::string& what) { m_stickNote += (m_stickNote.empty() ? "" : ", ") + what; };
+    if (r.imported) say("added " + (r.imported == 1 ? name : std::to_string(r.imported) + " rigs"));
+    else if (rigs) say("already here: " + name);
+    if (perfs) say("added " + std::to_string(perfs) + (perfs == 1 ? " performance" : " performances"));
+    if (r.failed + other) say(std::to_string(r.failed + other) + " not taken (no rig or performance)");
+    if (!err.empty()) say(err);
+    log("rig manager: from the stick: " + m_stickNote);
+    m_stickImported = true;
+  }
+  if (library != m_stickLibrary) {
+    m_stick.Plug(library);
+    m_stickLibrary = library;
+  }
+#else
+  (void)rack;
+#endif
+}
+
 bool RmLink::Idle(RackEngine& rack) {
   if (kDisabled || !m_enabled) return false;
   if (rmnet::RmServer::ClaimOwner() != m_owner) {   // turned on in another instance: that one serves now
@@ -247,6 +325,7 @@ bool RmLink::Idle(RackEngine& rack) {
     shutDown();
     return false;
   }
+  idleStick(rack);
   const auto now = std::chrono::steady_clock::now();
   if (now - m_lastTick < std::chrono::milliseconds(30)) return false;
   m_lastTick = now;
@@ -305,6 +384,20 @@ bool RmLink::Idle(RackEngine& rack) {
         }
         break;
       case K::Param: {
+        if (r.id >= kMorphId) {   // a Morph value; the parameter's own one comes right after it
+          m_morphOf = r.id - kMorphId;
+          if (!model.CanMorph(m_morphOf)) break;
+          model.SetValue(r.id, r.value);
+          m_sent[r.id] = r.value;
+          changed = true;
+          break;
+        }
+        const bool morphed = std::exchange(m_morphOf, -1) == r.id;
+        if (r.id > 0 && r.id < 128) {   // a MIDI controller: the Morph slider and button (until 2026-12-30 dropped), the pedals ...
+          rack.HandleRemoteController(r.id, r.value);
+          changed = true;
+          break;
+        }
         if (handlePerfCommand(rack, r.id, r.value)) { changed = true; break; }
         {   // RM's Profiling Assistant: through the plug-in's profiling steps, not straight to the DSP
           bool refused = false;
@@ -331,6 +424,10 @@ bool RmLink::Idle(RackEngine& rack) {
         if (r.id < kFirstGlobal) model.SetValue(r.id, r.value);   // a rig edit (undoable, STORE writes it)
         else model.SetGlobal(r.id, r.value);                      // a device setting
         m_sent[r.id] = r.value;                                   // RM has it: do not echo it back
+        if (!morphed && model.Value(kMorphId + r.id, -1) >= 0) {   // one value: not morphed any more
+          model.SetValue(kMorphId + r.id, -1);
+          m_sent[kMorphId + r.id] = -1;
+        }
         changed = true;
         break;
       }
@@ -393,6 +490,8 @@ bool RmLink::Idle(RackEngine& rack) {
   // 2 / 3, which RM dropped). 16382 is the mode knob position 0..4.
   values[kLastMainMode] = rack.Performing() ? 1 : 0;
   values[kSelectedMode] = rack.Mode();
+  values[kMorphToRm] = rack.MorphPosition();
+  auto sendParam = [&](int id) { m_server.Send(rmnet::RmSession::ParamMessage(id, model.Value(id, 0), model.Value(kMorphId + id, -1))); };
   const bool rigChanged = st.rigPath != m_rigPath;
   const bool synced = m_server.SyncDone() || now >= m_announceAt;
   if (rigChanged || (m_announcePending && synced)) {
@@ -431,8 +530,9 @@ bool RmLink::Idle(RackEngine& rack) {
       m_server.Send(rmnet::RmSession::SysexParamMessage(kLastMainMode, values[kLastMainMode]));
       m_server.Send(rmnet::RmSession::SysexParamMessage(kSelectedMode, values[kSelectedMode]));
       m_server.Send(rmnet::RmSession::ParamMessage(kLastMainMode, values[kLastMainMode]));
+      m_server.Send(rmnet::RmSession::ParamMessage(kMorphToRm, values[kMorphToRm]));
       for (const auto& e : model.Edits())   // panel edits not stored in the rig file yet
-        if (e.first < kMorphId) m_server.Send(rmnet::RmSession::ParamMessage(e.first, e.second));
+        sendParam(e.first % kMorphId);
       // Also for a rig RM asked for: its editor takes the rig only from the device (2026-11-19, real RM: without
       // the dump a rig RM loaded showed "Amplifier off" and no effects).
       if (m_editorOn) m_dumpPending = true;
@@ -459,6 +559,7 @@ bool RmLink::Idle(RackEngine& rack) {
   if (m_dumpPending && active && !m_announcePending) {
     m_dumpPending = false;
     sendEditBuffer(rack, values, st.rigPath);
+    m_server.Send(rmnet::RmSession::ParamMessage(kMorphToRm, values[kMorphToRm]));   // after the rig, as the device does
   }
   // panel edits / host automation since the last tick
   for (const auto& kv : values) {
@@ -473,10 +574,12 @@ bool RmLink::Idle(RackEngine& rack) {
     // connect, and refuses to load a performance ("PROFILER not in Performance Mode") until it hears the device
     // is in Perform -- 2026-11-19, the owner turned the knob to PERFORM after connecting and RM never learned it.
     const bool mode = kv.first == kLastMainMode || kv.first == kSelectedMode;
-    const std::string path = rack.Firmware().pathFor(kv.first);
-    if (!mode && (path.empty() || path.compare(0, 3, "UI/") == 0 || rmControl(kv.first) || kv.first >= kPedalKnob)) continue;
+    const int id = kv.first % kMorphId;   // a Morph value goes out with the parameter's own one
+    const std::string path = rack.Firmware().pathFor(id);
+    if (!mode && id != kMorphToRm && (path.empty() || path.compare(0, 3, "UI/") == 0 || rmControl(id) || id >= kPedalKnob)) continue;
     if (active && !m_announcePending) {
-      m_server.Send(mode ? rmnet::RmSession::SysexParamMessage(kv.first, kv.second) : rmnet::RmSession::ParamMessage(kv.first, kv.second));
+      if (mode || id == kMorphToRm) m_server.Send(mode ? rmnet::RmSession::SysexParamMessage(id, kv.second) : rmnet::RmSession::ParamMessage(id, kv.second));
+      else sendParam(id);
       if (!kLogPath.empty()) log("rig manager: -> " + std::to_string(kv.first) + " = " + std::to_string(kv.second));
     }
   }

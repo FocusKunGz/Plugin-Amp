@@ -23,7 +23,7 @@ struct ImportResult {
   std::string segError;    // why the segments could not be taken from the update ("" if they were)
   std::string firstRig;    // a rig to start with ("" if none exported)
   int rigs = 0;
-  bool engineVersion = false;   // a version the engine's constants are known for (14.2.1 / 14.2.2)
+  bool engineVersion = false;   // a version the engine's constants are known for (14.2.1 / 14.2.2 / 14.2.4)
 };
 
 bool ImportUpdate(const std::string& kaosPath, const std::string& baseDir, ImportResult& r, std::string& err);

@@ -74,12 +74,29 @@ void collect(const cbor::Value& v, std::vector<const cbor::Value*>& out) {
   }
 }
 
+// OS 14.2.4 numbers the element kinds differently (14.2.2 and 14.2.4 have the same trees otherwise): back to the numbers below.
+// The tokens in an expression kept theirs.
+void renumber(cbor::Value& v) {
+  static const std::map<int64_t, int64_t> kinds = {{23, 1}, {12, 2}, {7, 5}, {2, 6}, {17, 7}, {3, 8}, {4, 9}, {20, 13}, {18, 14}, {10, 21}};
+  bool expression = false;
+  if (isElement(v)) {
+    const auto k = kinds.find(v.a[0].i);
+    v.a[0].i = k != kinds.end() ? k->second : v.a[0].i == 11 ? 11 : -1;   // 11: a parameter in both; -1: one that is not read here
+    expression = v.a[0].i == 9;
+  }
+  if (v.isArray() && !expression) for (auto& c : v.a) renumber(c);
+}
+
 bool loadCbor(const std::string& path, CborDoc& doc, std::string& err) {
   std::string raw;
   if (!readFile(path, raw)) { err = "cannot read " + path; return false; }
   cbor::Reader r((const uint8_t*)raw.data(), raw.size());
   while (!r.atEnd() && r.ok()) doc.items.push_back(r.read());
   if (!r.ok() || doc.items.size() < 3) { err = "not a CBOR resource: " + path; return false; }
+  if (doc.items[1].isArray() && (doc.items[1].a.empty() || !doc.items[1].a[0].isText())) {   // 14.2.4: the ranges are before the strings
+    std::swap(doc.items[1], doc.items[2]);
+    for (size_t i = 3; i < doc.items.size(); ++i) renumber(doc.items[i]);
+  }
   for (const auto& it : doc.items) {
     if (it.isArray() && !it.a.empty() && it.a[0].isText()) {
       for (const auto& s : it.a) doc.strings.push_back(s.isText() ? s.s : std::string());

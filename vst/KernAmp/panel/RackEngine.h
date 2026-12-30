@@ -319,6 +319,7 @@ class RackEngine {
   // mode knob) and 72 (Gain: a host parameter) are the plug-in's. Not done: Beat Scanner, performance scrolling, morph
   // by repeated slot presses (50-54), effect buttons 75-78, looper (81, 82).
   bool HandleMidiCC(int cc, int value);
+  void HandleRemoteController(int cc, int value);   // from Rig Manager: 14 bits, and a key always has its release (no pedal setting applies)
   void MidiSeen(bool program) { m_midiAt[program] = std::chrono::steady_clock::now(); }   // a program / control change came in: shown on the home screens
   // An NRPN write (CC 99/98 address, 6/38 or 119 value; the documented addresses are the model's numbers): like a
   // parameter write from Rig Manager -- a rig edit below the device globals, a device setting from there on
@@ -615,7 +616,7 @@ class RackEngine {
   std::string groupName(int nrpn) const;
   // The morph button (CC 80; CC 50-54 on the slot / rig already loaded): the rig's Patch/MorphSwitchMode (16658)
   // On = momentary (held = morph sound), Off = each press toggles.
-  void morphButton(bool press);
+  void morphButton(bool press, bool latch = false);   // latch: a pedal that sends one message per press
   void startMorphRamp(int to);
   bool m_latchPedal = false;
   std::set<int> m_ccDown;           // CC 30, 48, 49, 81, 82: pressed, no 0 yet

@@ -40,6 +40,7 @@ struct RmIdentity {
   std::string vstr;        // VSTR, e.g. "Release: 14.2.1.67566"
   std::string mgrGuid;     // MGR#  (X/Versions.xml "Rig Manager GUID")
   std::string defGuid;     // DEF#  (X/Versions.xml "Definition GUID")
+  std::string iosGuid;     // MGR2, MGR3  (X/Versions.xml "iOS Compatibility GUID"): what the app for iPad / phones compares instead of MGR#
   std::string mac = "02:5A:4D:00:00:01";   // MAC#: locally administered, not a real NIC
 };
 

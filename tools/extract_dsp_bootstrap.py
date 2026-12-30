@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """extract_dsp_bootstrap.py - Pull the two DSP56720 core boot-stage loaders out of a
-decoded 14.2.1 or 14.2.2 MK1 ARM firmware image (CPUV2/profiler.bin, after kaos_unpack.py).
+decoded 14.2.1, 14.2.2 or 14.2.4 MK1 ARM firmware image (CPUV2/profiler.bin, after kaos_unpack.py).
 The version is detected by validating each known offset table against the image.
 
 These are the tiny programs the ARM streams into each DSP core's P-memory at boot to bring
@@ -28,7 +28,7 @@ import os
 # None = not checked). Different versions need different offsets; add a new table here after
 # locating them. Verified against both official images: the two loaders are byte-identical in
 # 14.2.1 and 14.2.2; 14.2.2 only shifts them by +0x2A8 (CPUV2/profiler.bin grew by exactly
-# 0x2A8 bytes ahead of them), keeping the same 0x1C5C spacing.
+# 0x2A8 bytes ahead of them), keeping the same 0x1C5C spacing. 14.2.4: the same again, +0x23F8.
 BOOTSTRAPS = {
     "14.2.1": [
         ("core0_bootstrap", 0xAD101C, 790, 0x100),
@@ -37,6 +37,10 @@ BOOTSTRAPS = {
     "14.2.2": [
         ("core0_bootstrap", 0xAD12C4, 790, 0x100),
         ("core1_bootstrap", 0xAD2F20, 1030, 0x100),
+    ],
+    "14.2.4": [
+        ("core0_bootstrap", 0xAD3414, 790, 0x100),
+        ("core1_bootstrap", 0xAD5070, 1030, 0x100),
     ],
 }
 

@@ -1,0 +1,76 @@
+--- a/IPlug/IPlugTimer.h
++++ b/IPlug/IPlugTimer.h
+@@ -96,7 +96,12 @@
+   ITimerFunction mTimerFunc;
+ };
+ #else
+-  #error NOT IMPLEMENTED
++class Timer_impl : public Timer
++{
++public:
++  Timer_impl(ITimerFunction func, uint32_t) {}
++  void Stop() override {}
++};
+ #endif
+ 
+ END_IPLUG_NAMESPACE
+--- a/IPlug/IPlug_include_in_plug_hdr.h
++++ b/IPlug/IPlug_include_in_plug_hdr.h
+@@ -22,7 +22,13 @@
+ #include "config.h"
+ 
+ #define API_EXT2
+-#ifdef VST2_API
++#ifdef HEADLESS_API
++  #include "IPlugHeadless.h"
++  #define PLUGIN_API_BASE IPlugHeadless
++  #define API_EXT "headless"
++  #define BUNDLE_ID ""
++  #define APP_GROUP_ID ""
++#elif defined VST2_API
+   #include "IPlugVST2.h"
+   #define PLUGIN_API_BASE IPlugVST2
+   #define API_EXT "vst"
+--- a/IPlug/IPlug_include_in_plug_src.h
++++ b/IPlug/IPlug_include_in_plug_src.h
+@@ -67,7 +67,8 @@
+ #pragma mark - ** Global Functions and Defines **
+ 
+ #pragma mark - VST2
+-#if defined VST2_API
++#if defined HEADLESS_API
++#elif defined VST2_API
+   extern "C"
+   {
+     EXPORT void* VSTPluginMain(audioMasterCallback hostCallback)
+@@ -452,7 +453,7 @@
+ #pragma mark -
+ #pragma mark VST2, VST3, AAX, AUv3, APP, WAM, WEB, CLAP
+ 
+-#if defined VST2_API || defined VST3_API || defined AAX_API || defined AUv3_API || defined APP_API  || defined WAM_API || defined WEB_API || defined WASM_DSP_API || defined WASM_UI_API || defined CLAP_API
++#if defined HEADLESS_API || defined VST2_API || defined VST3_API || defined AAX_API || defined AUv3_API || defined APP_API  || defined WAM_API || defined WEB_API || defined WASM_DSP_API || defined WASM_UI_API || defined CLAP_API
+ 
+ Plugin* MakePlug(const iplug::InstanceInfo& info)
+ {
+--- a/IGraphics/IGraphics_include_in_plug_hdr.h
++++ b/IGraphics/IGraphics_include_in_plug_hdr.h
+@@ -54,7 +54,7 @@
+ #elif defined OS_IOS
+   #include "IGraphicsIOS.h"
+ #elif defined OS_LINUX
+-  #include "IGraphicsLinux.h"
++  #include "IGraphics_select.h"
+ #elif defined OS_WEB
+   #include "IGraphicsWeb.h"
+ #endif
+--- a/IGraphics/IGraphics_include_in_plug_src.h
++++ b/IGraphics/IGraphics_include_in_plug_src.h
+@@ -89,7 +89,7 @@
+     return pGraphics;
+   }
+   #else
+-    #error "No OS defined!"
++  IGraphics* MakeGraphics(IGEditorDelegate& dlg, int w, int h, int fps = 0, float scale = 1.) { return nullptr; }
+   #endif
+ 
+   END_IGRAPHICS_NAMESPACE
