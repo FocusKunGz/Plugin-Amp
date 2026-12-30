@@ -2239,3 +2239,4 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - **改动**（`RmLink.cpp`）：Rig Manager 移动的也报告 119；整个编辑缓冲发完之后再报告一次（真机的顺序，0x83b7d4）。取代 2026-12-30“Morph 两个方向都跟”一节里不回报的做法。
 - **检查**（Linux）：`fake_rm` 多了两处检查（iPad 移动滑块后收到 119；编辑缓冲之后是 119），插件和 App 各 34 项通过；`random_use` 160 步没有问题。
 - **没验证**：真的 iPad。“旋钮跟着 119”是从桌面版 4.3.20 和固件的反汇编推断的。
+- 同日：`.gitignore` 加了 `.claude/handoff/`（handoff 插件的交接笔记，所有者选择不入库；云端容器关掉后就没有了，交接仍以本文件为准）。
