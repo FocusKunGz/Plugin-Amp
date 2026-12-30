@@ -148,7 +148,7 @@ int main(int, char** a) {
   g = got.size();
   tx({-1, 1, 11, 16383});
   run(h, .3);
-  ck(e.MorphPosition() == 16383, "Morph slider in RM: " + std::to_string(e.MorphPosition()) + " echo " + since(g));
+  ck(e.MorphPosition() == 16383 && since(g, "119, 16383").size(), "Morph slider in RM: " + std::to_string(e.MorphPosition()) + " echo " + since(g));
   tx({-1, 1, 11, 0});
   run(h, .3);
   ck(e.MorphPosition() == 0, "and back");
@@ -184,6 +184,7 @@ int main(int, char** a) {
   tx({-1, 1, 102528, 1});
   run(h, .5);
   ck(since(g, "[3, 1280").size(), "edit buffer with Morph values: " + since(g, "[3,"));
+  ck(got.back().find("119, 0") != std::string::npos, "the Morph position after it: " + got.back());
   g = got.size();
   tx({-1, 3, 1284, 3000, 4000, 3500, 4000});
   run(h, .3);

@@ -44,9 +44,10 @@ std::string parentDir(const std::string& p) {
 // "RigManager" strings / LCD mode numbers (16378..16383), the editor switches (0x19080..).
 bool rmControl(int nrpn) { return (nrpn >= 16378 && nrpn <= 16383) || (nrpn >= 0x19080 && nrpn <= 0x1909f); }
 
-// The Morph position: from RM it is controller 11, from the device 119 (MIDI3Decoder, connectivity 4.3.20 0x57898: 119 is handed on as
-// 11 too, unless RM has moved it itself in the last 250 ms).
-constexpr int kMorphFromRm = 11, kMorphToRm = 119;
+// The Morph position the device reports (from RM it is controller 11), also when RM moved it: the slider is 11, but RM's knobs follow 119.
+// Until 2026-12-30 RM's own moves were not reported back, and the knobs on the iPad stood still. (MIDI3Decoder, connectivity 4.3.20
+// 0x57898, keeps the echo off the slider for 250 ms; the firmware sends 119 whoever moved it, profiler.bin 14.2.2 0x83fa94.)
+constexpr int kMorphToRm = 119;
 
 constexpr int kLastMainMode = 16381, kSelectedMode = 16382;   // Panel/LCD/(Last) Selected (Main) Mode
 // Performance commands Rig Manager writes on tag 1 (ProfMIDI units action_controllers, LastPerformanceSettings,
@@ -394,7 +395,6 @@ bool RmLink::Idle(RackEngine& rack) {
         const bool morphed = std::exchange(m_morphOf, -1) == r.id;
         if (r.id > 0 && r.id < 128) {   // a MIDI controller: the Morph slider and button (until 2026-12-30 dropped), the pedals ...
           rack.HandleRemoteController(r.id, r.value);
-          if (r.id == kMorphFromRm) m_sent[kMorphToRm] = rack.MorphPosition();
           changed = true;
           break;
         }
@@ -559,6 +559,7 @@ bool RmLink::Idle(RackEngine& rack) {
   if (m_dumpPending && active && !m_announcePending) {
     m_dumpPending = false;
     sendEditBuffer(rack, values, st.rigPath);
+    m_server.Send(rmnet::RmSession::ParamMessage(kMorphToRm, values[kMorphToRm]));   // after the rig, as the device does
   }
   // panel edits / host automation since the last tick
   for (const auto& kv : values) {

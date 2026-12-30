@@ -2231,3 +2231,11 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   - 故意弄坏：Morph 位置发成 118：`fake_rm` 失败；`m_dspWrites` 不记：`random_use` 20 s 报 302 处。哇音上限去掉：`random_use` 60 s **没有**发现（出厂音色里几乎碰不到那个上限）。
   - 真实 DSP（14.2.2）：`profile_e2e` 全部通过；`rack_e2e` 失败的只有和以前一样的 7 项。
 - **没验证**：上面那个 PROFILER 错误没有用真实 DSP 按同样的时刻重现过，只在代替的 DSP 上；Mac 上没有编译过这个文件夹（只给 Linux 用）。
+
+## 2026-12-30 在 iPad 上移动 Morph，iPad 自己的旋钮不动（所有者：“พอเลื่อน morph ใน ipad ใน rig manager kernamp มันเลื่อนปกติ แต่ใน ipad morph ละ parameter ไม่เปลี่ยน”）
+
+- **原因**：Rig Manager 的滑块是控制器 11，它的旋钮却跟着设备报告的位置 119（`Global/Morph`）。真机不管是谁移动的都报告 119（反汇编 `profiler.bin` 14.2.2，0x83fa94）；
+  我们收到 11 之后故意不报告（以为 Rig Manager 自己知道）。Rig Manager 自己有 250 ms 的保护，报告不会让滑块抖。
+- **改动**（`RmLink.cpp`）：Rig Manager 移动的也报告 119；整个编辑缓冲发完之后再报告一次（真机的顺序，0x83b7d4）。取代 2026-12-30“Morph 两个方向都跟”一节里不回报的做法。
+- **检查**（Linux）：`fake_rm` 多了两处检查（iPad 移动滑块后收到 119；编辑缓冲之后是 119），插件和 App 各 34 项通过；`random_use` 160 步没有问题。
+- **没验证**：真的 iPad。“旋钮跟着 119”是从桌面版 4.3.20 和固件的反汇编推断的。
