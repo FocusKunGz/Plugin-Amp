@@ -91,6 +91,8 @@ class RmBackend {
   virtual bool Load(int section, uint64_t id) = 0;
   // RM sends a track to play without storing it (rig preview).
   virtual bool LoadTrack(int section, const std::vector<uint8_t>& track) { (void)section; (void)track; return false; }
+  // RM puts a stomp preset (a MIDI file) into effect slot 1..8.
+  virtual bool LoadStomp(int slot, const std::vector<uint8_t>& file) { (void)slot; (void)file; return false; }
   // Named tracks: the entries (name, hash) of a list ("init", "edit", "postmortem") and their content.
   virtual std::vector<std::pair<std::string, std::string>> NamedList(const std::string& list) = 0;
   virtual bool GetNamed(const std::string& list, const std::string& name, std::vector<uint8_t>& track) = 0;

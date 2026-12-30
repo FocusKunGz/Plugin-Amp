@@ -34,10 +34,10 @@ std::vector<uint8_t> RigFileFromTrack(const std::vector<uint8_t>& track);
 class RmFolderBackend : public RmBackend {
  public:
   struct Request {
-    enum class Kind { LoadRig, LoadTrack, Param, String, FolderChanged, PerfChanged, Restored } kind;
+    enum class Kind { LoadRig, LoadTrack, LoadStomp, Param, String, FolderChanged, PerfChanged, Restored } kind;
     std::string path;              // LoadRig: rig file; FolderChanged: the file; PerfChanged: what changed;
                                    // Restored: the new folder (+ what is in it)
-    std::vector<uint8_t> track;    // LoadTrack: a rig to play without storing (RM preview)
+    std::vector<uint8_t> track;    // LoadTrack: a rig to play without storing (RM preview); LoadStomp: a preset file
     int id = 0, value = 0;         // Param: nrpn, value; String: id
     std::string text;              // String
   };
@@ -61,6 +61,7 @@ class RmFolderBackend : public RmBackend {
   bool Delete(int section, uint64_t id) override;
   bool Load(int section, uint64_t id) override;
   bool LoadTrack(int section, const std::vector<uint8_t>& track) override;
+  bool LoadStomp(int slot, const std::vector<uint8_t>& file) override;
   std::vector<std::pair<std::string, std::string>> NamedList(const std::string& list) override;
   bool GetNamed(const std::string& list, const std::string& name, std::vector<uint8_t>& track) override;
   std::vector<uint64_t> MidiAssignments() override;        // <folder>/MIDI Assignments.txt (panel/MidiAssign.h)

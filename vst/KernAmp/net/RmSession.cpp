@@ -142,6 +142,9 @@ bool RmSession::OnBytes(const uint8_t* p, size_t n, std::vector<uint8_t>& out) {
   if (m_state != State::Protocol3) return m_state != State::Closed;
   size_t pos = 0;
   while (pos < m_buf.size()) {
+    // The iPad's app sends lone 0xC0 bytes (tag 0) between messages. Each wrapped the next one, which was lost, and enough of
+    // them in a row was "malformed CBOR" and ended the session (a user's log, 2026-12-30).
+    if (m_buf[pos] == 0xC0) { ++pos; continue; }
     CborValue v;
     const long r = CborDecode(m_buf.data() + pos, m_buf.size() - pos, v);
     if (r == 0) break;
@@ -352,6 +355,14 @@ void RmSession::handleDevice(const CborValue& msg, std::vector<uint8_t>& out) {
     const std::vector<uint8_t> track(msg.a[2].s.begin(), msg.a[2].s.end());
     const bool ok = m_backend.LoadTrack(kSecRigs, track);
     log("rx device-management [1, \"rig\", " + std::to_string(track.size()) + " bytes]: " + (ok ? "played without storing" : "not played"));
+    return;
+  }
+  // [1, "", <MIDI file>, "stomp1toN"]: the app dragged an effect. The file is a stomp preset (in Stomp A's layout) for slot N,
+  // A B C D X MOD DLY REV; two of them swap two slots (the same log: C/X and DLY/REV, pages matching the names sent with them).
+  if (type == kDmPatch && msg.a.size() == 4 && msg.a[2].isBytes() && msg.a[3].isText() && msg.a[3].s.compare(0, 8, "stomp1to") == 0 &&
+      msg.a[3].s.size() == 9 && msg.a[3].s[8] >= '1' && msg.a[3].s[8] <= '8') {
+    const bool ok = m_backend.LoadStomp(msg.a[3].s[8] - '0', std::vector<uint8_t>(msg.a[2].s.begin(), msg.a[2].s.end()));
+    log("rx device-management " + msg.Dump() + (ok ? "" : " (not loaded)"));
     return;
   }
   log("rx device-management " + msg.Dump() + " (not supported, no answer expected)");

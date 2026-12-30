@@ -1882,6 +1882,25 @@ bool RackEngine::LoadPreset(const Preset& p, Module m) {
   return !part.blobs.empty() || m_panel.ApplyValues(partValues(m, part), true);
 }
 
+bool RackEngine::LoadStompFile(int slot, std::vector<uint8_t> file) {
+  constexpr Module kSlot[] = {Module::StompA, Module::StompB, Module::StompC, Module::StompD, Module::X, Module::Mod, Module::Delay, Module::Reverb};
+  const auto a = m_panel.ModuleUnit(Module::StompA);
+  if (slot < 1 || slot > 8 || a.empty() || file.size() < 18) return false;
+  file[0] = file[14] = 'K';   // "MThd", "MTrk": our files say "KThd", "KTrk"
+  KiprRig r;
+  std::string err;
+  int v = 0;
+  if (!ParseKipr(file, r, err) || !r.value(a[0], v)) return false;   // no Stomp A unit in it: it would empty the slot
+  if (!r.value(kRigVersion, v) && !r.value(0x4C00, v))   // no version: what the app has in a slot now, not an old file (UpdateKipr)
+    if (std::vector<uint8_t> now; WriteKipr(file, {{kRigVersion, kRigVersionNow}}, {}, now, err)) file.swap(now);
+  Part part;
+  if (!takePart(Module::StompA, file, part)) return false;
+  const Module m = kSlot[slot - 1];
+  m_preset.erase(m);
+  m_panel.ApplyValues(partValues(m, part), true);
+  return true;
+}
+
 std::string RackEngine::tagText(int id) const {
   if (m_list == List::PerfTags) {
     if (id >= 16385 && id <= 16389) return m_panel.State().lcd.perfSlot[(size_t)id - 16385];

@@ -2243,9 +2243,18 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 
 ## 2026-12-30 RM Link：发现应答另外单播给已连上的 App（所有者：iPad“ใช้ไปสักพักหลุด”）
 
-- **没有查明掉线原因。** 所有者发来的 `KERNAMP_RMLOG`（10 分钟）里没有一条 `session: connection from`，只有发现应答；两次 `discovery: interface 172.20.10.8 is gone`（05:58:19、05:59:10，各约 20 s）= Mac 自己掉了网。
+- **掉线的原因后来查到了，见下一节（0xC0）。** 当时的记录：**没有查明掉线原因。** 所有者发来的 `KERNAMP_RMLOG`（10 分钟）里没有一条 `session: connection from`，只有发现应答；两次 `discovery: interface 172.20.10.8 is gone`（05:58:19、05:59:10，各约 20 s）= Mac 自己掉了网。
   `172.20.10.x`、广播 `.15` 是 iPhone / iPad 热点发的地址段；所有者说两台设备在同一个路由器上，这一点没有对上。
 - **改的是代码里看得到的弱点**：每秒一次的信标只用广播，而且发往**最后一个发 POLL 的**那个网卡；RM 20 s 听不到设备就断开。现在有会话时（`RmServer::m_peer`）同一个应答另外单播给对端，源地址 = 它 TCP 连上的那个本机地址（`m_local`；
   源地址不同会让 RM 看到两个设备）。对端是本机（桌面 RM）时不发。
 - **检查**（Linux）：`rm_net_test` 加了 `testBeaconToPeer`（App 用 127.0.0.2，只在 Linux 跑）：改前 3 项失败，改后通过；失败的只有和以前一样的 4 项（文件时间）。
 - **没验证**：真的 iPad；这个改动能不能解决掉线（如果掉线是 Mac 掉网，它解决不了）；Mac 上没有编译（要合并 PR 或手动跑 Build）。
+
+## 2026-12-30 iPad 的 Rig Manager：单独的 0xC0 让会话断开 / 拖动效果（所有者：“เลื่อนก้อนไม่ได้ใน rig manager ipad”，附 KERNAMP_RMLOG）
+
+- **掉线的原因**（真的 iPad 的记录）：App 在消息之间发单独的 `0xC0` 字节（CBOR 的 tag 0；为什么发没有查，像心跳）。以前每个都把下一条消息包住、当成 "unknown channel" 丢掉；连续超过 32 个就是
+  "malformed CBOR at byte 0xc0, closing"。现在 `RmSession` 在消息开头直接跳过它。**没有回应它**（真机回不回不知道）。
+- **拖动效果**：App 发 `[1, "", <MIDI 文件 MThd/MTrk>, "stomp1toN"]`（tag 2）= 一个按 Stomp A 排法的效果预设，放进第 N 个槽（A B C D X MOD DLY REV）；交换 = 两条。N 的对应是从记录推断的
+  （to7 / to8 和同时发的 DLY / REV 页名、to3 / to5 和 X 页名）。新的 `RmBackend::LoadStomp` → `RackEngine::LoadStompFile`：换成 "KThd"，没有版本号的当作现在的版本（不做 `UpdateKipr`），没有 Stomp A 单元的不收；每条一步 UNDO（交换要撤两步）。
+- **检查**（Linux）：`rm_net_test` 加了 41 个 0xC0 后面跟一条参数（失败的仍只有 Linux 文件时间的那 4 项）；`fake_rm` 加了一项拖动（文件是用音色文件改头做的，不是 App 发的原文件），35 项通过（14.2.2）。
+- **没验证**：真的 iPad；App 实际发的文件内容（记录里只有前 24 个字节），里面是不是 Stomp A 的排法是按 `stomp1` 这个名字推断的，不对的话记录里会写 "(not loaded)"；拖到空槽（不是交换）时 App 发什么没有见过。

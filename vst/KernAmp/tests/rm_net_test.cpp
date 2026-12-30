@@ -249,6 +249,12 @@ static void testSession() {
     const std::vector<uint8_t> b = hex(frag);
     CHECK(s.OnBytes(b.data(), b.size(), out));
   }
+  {   // the iPad's lone 0xC0 bytes: dropped, the message after them arrives (41 of them were "malformed")
+    std::vector<uint8_t> b(41, 0xC0), m = RmSession::ParamMessage(1284, 77);
+    b.insert(b.end(), m.begin(), m.end());
+    CHECK(s.OnBytes(b.data(), b.size(), out) && be.writes.back() == std::make_pair(1284, 77));
+    be.writes.pop_back();
+  }
   // MIDI3 writes: AppMode etc. as parameters, RTC as a dump; the two string displays
   CHECK(be.writes.size() >= 3 && be.writes[0] == std::make_pair(16899, 0) && be.writes[2] == std::make_pair(16896, 1));
   CHECK(be.strings.size() == 2 && be.strings[0] == "16380=Syncing initial information 1/3");

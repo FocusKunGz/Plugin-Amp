@@ -190,6 +190,27 @@ int main(int, char** a) {
   run(h, .3);
   ck(m.Value(1284) == 3000 && m.Value(kernamp::kMorphId + 1284, -1) == 3500 && m.Value(1285) == 4000,
      "dump with Morph values from RM");
+  {   // the app drags an effect: a preset in Stomp A's layout as a MIDI file, for another slot, with its lone 0xC0 before it
+    std::ifstream f(rig, std::ios::binary);
+    std::vector<uint8_t> file((std::istreambuf_iterator<char>(f)), {});
+    file[0] = file[14] = 'M';
+    const int type = m.Value(6400, 0);   // A's, as in the file
+    m.SetValue(6656, 0);   // Stomp C empty, the preset is A's content
+    run(h, .3);
+    const uint8_t c0 = 0xC0;
+    send(fd, &c0, 1, 0);
+    CborWriter w;
+    w.Tag(2).Array(4).Int(1).Text("").Bytes(file).Text("stomp1to3");
+    send(fd, w.Data().data(), w.Data().size(), 0);
+    run(h, .5);
+    kernamp::KiprRig r;   // the file's values: Stomp A here has been switched about above
+    std::string er;
+    file[0] = file[14] = 'K';
+    int same = 0, v = 0;
+    for (int k = 0; k < 8 && kernamp::ParseKipr(file, r, er); ++k) same += r.value(6400 + k, v) && m.Value(6656 + k, -1) == v;
+    ck(type && m.Value(6656, -1) == type && same == 8, "an effect dragged in the app: type " + std::to_string(type) + " -> Stomp C " +
+                                                         std::to_string(m.Value(6656, -1)) + ", " + std::to_string(same) + "/8 values");
+  }
   printf("%d ok, %d failed\n", nOk, nBad);
   return nBad != 0;
 }

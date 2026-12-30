@@ -417,6 +417,16 @@ bool RmFolderBackend::LoadTrack(int section, const std::vector<uint8_t>& track) 
   return true;
 }
 
+bool RmFolderBackend::LoadStomp(int slot, const std::vector<uint8_t>& file) {
+  std::lock_guard<std::mutex> g(m_mx);
+  if (file.empty()) return false;
+  Request r{Request::Kind::LoadStomp};
+  r.track = file;
+  r.id = slot;
+  m_requests.push_back(r);
+  return true;
+}
+
 bool RmFolderBackend::namedTrack(const std::string& list, const std::string& name, std::vector<uint8_t>& t) const {
   t.clear();
   if (list == "init" && name == "rig") {

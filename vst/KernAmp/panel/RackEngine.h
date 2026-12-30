@@ -238,6 +238,8 @@ class RackEngine {
   // UI: play `kipr` (a rig file's bytes) without storing it; the rig changes on the next Idle (live, like any rig
   // change). Returns the rig path it will have ("preview:<n>"), empty if `kipr` is not a rig.
   std::string PreviewRig(const std::vector<uint8_t>& kipr);
+  // An effect dragged in the iPad's app: a stomp preset as a MIDI file, into slot 1..8 (A B C D X MOD DLY REV). One UNDO step.
+  bool LoadStompFile(int slot, std::vector<uint8_t> file);
   // Amp / cabinet profiles of the rigs in the browse folder, one per distinct name (path of the first rig that has it), by name.
   // SwapProfile(path, m): the loaded rig takes over that rig's AMP, CABINET or STACK -- profile, names and settings, as COPY there and
   // PASTE here would do. An unsaved change of the rig (STORE, UNDO). 2026-12-19, with the settings since 2026-12-23.

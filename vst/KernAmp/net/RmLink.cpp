@@ -455,6 +455,10 @@ bool RmLink::Idle(RackEngine& rack) {
         k = batch.size();
         break;
       }
+      case K::LoadStomp:
+        log("rig manager: effect -> slot " + std::to_string(r.id) + (rack.LoadStompFile(r.id, r.track) ? "" : " (not loaded)"));
+        changed = true;
+        break;
       case K::FolderChanged:
         log("rig manager: stored / removed " + r.path);
         break;
