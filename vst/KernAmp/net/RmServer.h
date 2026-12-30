@@ -77,6 +77,7 @@ class RmServer {
   std::atomic<bool> m_running{false}, m_stop{false}, m_inSession{false}, m_syncDone{false};
   SocketHandle m_udp = kNoSocket, m_tcp = kNoSocket;
   int m_boundPort = 0;
+  std::atomic<uint32_t> m_peer{0}, m_local{0};   // the connected app, and the address of ours it connected to
   std::thread m_udpThread, m_tcpThread;
   std::mutex m_mx;                         // m_out, m_reply
   std::vector<std::vector<uint8_t>> m_out;

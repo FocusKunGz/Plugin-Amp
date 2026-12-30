@@ -949,6 +949,46 @@ static void testPathConversion() {
   CHECK(BackendPath(RackPath("C:/Rigs/A.kipr")) == "C:/Rigs/A.kipr");
 }
 
+// The connected app hears the beacon by unicast, from the address it connected to, without ever polling.
+// Linux only: it needs a second loopback address (127.0.0.2) to be the app.
+static void testBeaconToPeer() {
+#ifdef __linux__
+  TestBackend be;
+  RmServer srv;
+  RmServer::Options o;
+  o.port = 45727;
+  std::string err;
+  CHECK(srv.Start(o, &be, err));
+  if (!srv.Running()) return;
+  sockaddr_in app{}, dev{};
+  app.sin_family = dev.sin_family = AF_INET;
+  app.sin_addr.s_addr = htonl(0x7f000002);
+  app.sin_port = htons(45727);
+  const SocketHandle u = ::socket(AF_INET, SOCK_DGRAM, 0);
+  ShareUdpPort(u);
+  CHECK(::bind(u, (sockaddr*)&app, sizeof app) == 0);
+  const SocketHandle c = ::socket(AF_INET, SOCK_STREAM, 0);
+  app.sin_port = 0;
+  CHECK(::bind(c, (sockaddr*)&app, sizeof app) == 0);
+  dev.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  dev.sin_port = htons(45727);
+  CHECK(::connect(c, (sockaddr*)&dev, sizeof dev) == 0);
+  uint8_t buf[1600];
+  sockaddr_in from{};
+  socklen_t fl = sizeof from;
+  CHECK(WaitReadable(u, 3000));
+  const auto n = ::recvfrom(u, (char*)buf, sizeof buf, MSG_DONTWAIT, (sockaddr*)&from, &fl);
+  CHECK(n > 0 && std::vector<uint8_t>(buf, buf + n) == BuildDiscoveryReply(o.identity));
+  CHECK(from.sin_addr.s_addr == htonl(INADDR_LOOPBACK));
+  CloseSocket(c);   // the app left: the beacon to it stops
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  while (::recv(u, (char*)buf, sizeof buf, MSG_DONTWAIT) > 0) {}
+  CHECK(!WaitReadable(u, 1500));
+  CloseSocket(u);
+  srv.Stop();
+#endif
+}
+
 int main(int argc, char** argv) {
   const char* fwDir = argc > 1 ? argv[1] : nullptr;   // optional: an unpacked update (F/factory.db)
   testCbor();
@@ -957,6 +997,7 @@ int main(int argc, char** argv) {
   testSession();
   testPerfSession();
   testServer();
+  testBeaconToPeer();
   testFolderBackend();
   testFolderPerformances(fwDir);
   testMidiAssignments();

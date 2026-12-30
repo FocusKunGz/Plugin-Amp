@@ -144,7 +144,7 @@ void RmServer::udpLoop() {
   uint32_t pref = 0;
   int polls = 0, lastErr = 0;
   auto lastBeacon = std::chrono::steady_clock::now(), lastStat = lastBeacon;
-  auto reply = [&](const Iface* hit, uint32_t unicastTo) {
+  auto reply = [&](uint32_t src, uint32_t to) {   // src 0 = the routing table picks the source address
     std::vector<uint8_t> r;
     {
       std::lock_guard<std::mutex> g(m_mx);
@@ -154,14 +154,12 @@ void RmServer::udpLoop() {
     dst.sin_family = AF_INET;
     dst.sin_port = htons((uint16_t)m_opt.port);
     SocketHandle s = m_udp;
-    if (hit) {
-      auto it = senders.find(hit->addr);
-      if (it == senders.end()) it = senders.emplace(hit->addr, udpSocket(hit->addr, m_opt.port)).first;
+    if (src) {
+      auto it = senders.find(src);
+      if (it == senders.end()) it = senders.emplace(src, udpSocket(src, m_opt.port)).first;
       if (it->second != kNoSocket) s = it->second;
-      dst.sin_addr.s_addr = hit->bcast;
-    } else {
-      dst.sin_addr.s_addr = unicastTo;   // a routed RM: no shared subnet, unicast works (not our machine)
     }
+    dst.sin_addr.s_addr = to;
     if (::sendto(s, (const char*)r.data(), (int)r.size(), 0, (sockaddr*)&dst, sizeof dst) < 0) {
       // EHOSTUNREACH / EPERM on a broadcast usually means macOS' "local network" permission was denied
       const int e = LastSocketError();
@@ -182,12 +180,20 @@ void RmServer::udpLoop() {
       for (const auto& f : ifs) still = still || f.addr == pref;
       if (pref && !still) { log("discovery: interface " + IpString(pref) + " is gone"); pref = beacon = 0; }
     }
-    if ((beacon || beaconUnicast) && now - lastBeacon > std::chrono::seconds(1)) {
+    if (now - lastBeacon > std::chrono::seconds(1)) {
       lastBeacon = now;
+      const uint32_t peer = m_peer.load();
       const Iface* hit = nullptr;
-      for (const auto& f : ifs)
+      bool own = false;
+      for (const auto& f : ifs) {
         if (f.addr == beacon) hit = &f;
-      if (hit || beaconUnicast) reply(hit, beaconUnicast);
+        own = own || f.addr == peer;
+      }
+      if (hit) reply(hit->addr, hit->bcast);
+      else if (beaconUnicast) reply(0, beaconUnicast);   // a routed RM: no shared subnet, unicast works
+      // The connected app also gets it by unicast: broadcast over Wi-Fi gets lost, and the one above goes
+      // where the last POLL came from. From the address it connected to: RM keys devices by the source.
+      if (peer && !own) reply(m_local.load(), peer);
     }
     if (now - lastStat > std::chrono::seconds(30)) {
       lastStat = now;
@@ -215,7 +221,8 @@ void RmServer::udpLoop() {
       }
       if (!hit || hit->addr != pref) continue;
     }
-    if (reply(hit, from) && !local && polls <= 2) log("discovery: POLL from " + IpString(from) + " answered");
+    // a routed RM (no shared subnet) is answered by unicast
+    if (reply(hit ? hit->addr : 0, hit ? hit->bcast : from) && !local && polls <= 2) log("discovery: POLL from " + IpString(from) + " answered");
     beacon = hit ? hit->addr : 0;
     beaconUnicast = hit ? 0 : from;
   }
@@ -231,7 +238,13 @@ void RmServer::tcpLoop() {
     const SocketHandle fd = ::accept(m_tcp, (sockaddr*)&peer, &pl);
     if (fd == kNoSocket) continue;
     log("session: connection from " + IpString(peer.sin_addr.s_addr) + ":" + std::to_string(ntohs(peer.sin_port)));
+    sockaddr_in here{};
+    socklen_t hl = sizeof here;
+    getsockname(fd, (sockaddr*)&here, &hl);
+    m_local = here.sin_addr.s_addr;
+    m_peer = peer.sin_addr.s_addr;
     serve(fd);
+    m_peer = 0;
     CloseSocket(fd);
     log("session: closed");
   }

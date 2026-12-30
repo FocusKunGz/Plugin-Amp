@@ -2240,3 +2240,12 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - **检查**（Linux）：`fake_rm` 多了两处检查（iPad 移动滑块后收到 119；编辑缓冲之后是 119），插件和 App 各 34 项通过；`random_use` 160 步没有问题。
 - **没验证**：真的 iPad。“旋钮跟着 119”是从桌面版 4.3.20 和固件的反汇编推断的。
 - 同日：`.gitignore` 加了 `.claude/handoff/`（handoff 插件的交接笔记，所有者选择不入库；云端容器关掉后就没有了，交接仍以本文件为准）。
+
+## 2026-12-30 RM Link：发现应答另外单播给已连上的 App（所有者：iPad“ใช้ไปสักพักหลุด”）
+
+- **没有查明掉线原因。** 所有者发来的 `KERNAMP_RMLOG`（10 分钟）里没有一条 `session: connection from`，只有发现应答；两次 `discovery: interface 172.20.10.8 is gone`（05:58:19、05:59:10，各约 20 s）= Mac 自己掉了网。
+  `172.20.10.x`、广播 `.15` 是 iPhone / iPad 热点发的地址段；所有者说两台设备在同一个路由器上，这一点没有对上。
+- **改的是代码里看得到的弱点**：每秒一次的信标只用广播，而且发往**最后一个发 POLL 的**那个网卡；RM 20 s 听不到设备就断开。现在有会话时（`RmServer::m_peer`）同一个应答另外单播给对端，源地址 = 它 TCP 连上的那个本机地址（`m_local`；
+  源地址不同会让 RM 看到两个设备）。对端是本机（桌面 RM）时不发。
+- **检查**（Linux）：`rm_net_test` 加了 `testBeaconToPeer`（App 用 127.0.0.2，只在 Linux 跑）：改前 3 项失败，改后通过；失败的只有和以前一样的 4 项（文件时间）。
+- **没验证**：真的 iPad；这个改动能不能解决掉线（如果掉线是 Mac 掉网，它解决不了）；Mac 上没有编译（要合并 PR 或手动跑 Build）。
