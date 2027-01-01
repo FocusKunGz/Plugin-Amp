@@ -2265,3 +2265,7 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   `BrowsePos`、`FollowsHostTempo`、`rgbColor`、`Resampler::M / Taps`、`HostRateBridge::Active`）。行为不变。
 - **没动**：`core/` 和 `KemperCoreC`（对外接口，维护者本机的研究工具可能用）、引擎、`vst/KernAmp/usb/`（只做到枚举的 USB/IP，约 770 行，删不删问所有者）。
 - **检查**（Linux）：没有窗口的插件和 App 编译通过，`fake_rm` 各 35 项，`random_use` 6240 步 0 问题，`resampler_test` 24 项。`RigManagerView` 里没删东西。Mac 上没编译。
+
+## 2027-01-01 iPad 拖动效果：所有者在真机上确认正常（“ปกติละ”）
+
+- 取代上面“没验证：真的 iPad”里关于拖动效果的部分。之前发来的 `rmlog.txt` 是旧版本的（`not supported`）。掉线是否解决、拖到空槽：所有者没有说。
