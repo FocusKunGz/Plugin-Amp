@@ -2276,3 +2276,9 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - `fake_rm` 在 PERFORM 里打开 RM Link 并要 rig 列表：改前失败，改后 36 项通过（VST3 和 App，14.2.2）。
 - **没有做**：预设列表（区段 3 / 4 / 6 / 8 / 10 / 11 / 12）KernAmp 从来不发，iPad 里每个模块的预设是空的。掉线原因仍未知。
 - **没验证**：真的 iPad 是否因此出现演出页。
+
+## 2027-01-01 iPad 的预设列表（所有者：“preset แต่ละก้อนไม่ขึ้น”，取代上一节“没有做：预设列表”）
+
+- `RmFolderBackend` 现在发区段 3 / 4 / 6 / 8 / 10 / 11 / 12：用户的 `Presets/<类>/` + 固件 `F/factory.db` 的预设表。只读：App 不能删除 / 覆盖 / 当音色加载它们。
+- `fake_rm`：区段 3 / 4 / 6 的列表非空、能取到一个元素，42 项通过（VST3 和 App，14.2.2）。`rm_net_test` 仍只有 Linux 文件时间的 4 项。
+- **没验证**：真的 iPad（列表是否显示、分类、点选后 App 发什么）。效果预设的点选可能走已支持的 `stomp1toN`；amp / cab 等如果发别的消息，会在 `KERNAMP_RMLOG` 里看到 "not supported"。App 里存新预设仍不支持。

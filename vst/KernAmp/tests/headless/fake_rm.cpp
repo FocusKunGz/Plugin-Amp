@@ -95,6 +95,20 @@ int main(int, char** a) {
     tx({1, 1}, 3);
     run(h, .5);
     ck(since(g, "[65, 1, [[") != "", "linked in PERFORM: the rig list is not empty");
+    for (int sec : {3, 4, 6}) {   // stomp, amp and cabinet presets
+      const size_t at = got.size();
+      tx({1, sec}, 3);
+      run(h, .5);
+      const std::string head = "[65, " + std::to_string(sec) + ", [[";
+      std::string id;
+      for (size_t n = at; n < got.size() && id.empty(); ++n)
+        if (const size_t p = got[n].find(head); p != std::string::npos) id = got[n].substr(p + head.size());
+      ck(!id.empty(), "preset list " + std::to_string(sec) + " is not empty");
+      const size_t el = got.size();
+      tx({3, sec, std::atoi(id.c_str())}, 3);
+      run(h, .5);
+      ck(since(el, ("[67, " + std::to_string(sec) + ", ").c_str()) != "", "preset of list " + std::to_string(sec) + " is sent");
+    }
     h.e.SetMode(2);
     run(h, 1);
   }

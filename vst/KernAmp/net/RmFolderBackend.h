@@ -99,6 +99,7 @@ class RmFolderBackend : public RmBackend {
     std::string path;
     int64_t mtime = 0, size = -1;
     RmElementInfo info;
+    std::vector<uint8_t> track;   // a factory preset (no file)
   };
   std::string dirFor(int section) const;                   // "" for sections without a folder
   std::vector<Entry>& scan(int section);                   // refreshes m_pool[section]; lock held
@@ -110,6 +111,7 @@ class RmFolderBackend : public RmBackend {
   mutable std::mutex m_mx;
   std::string m_folder, m_fwDir, m_device = "KernAmp", m_owner = "KernAmp", m_current;
   std::map<int, std::vector<Entry>> m_pool;                // section -> entries (by file name)
+  std::map<int, std::vector<Entry>> m_factory;             // the firmware's presets per section (F/factory.db)
   std::map<int, std::map<uint64_t, std::string>> m_told;   // section -> id -> hash, as RM last heard it
   std::map<std::string, Entry> m_cache;                    // path -> parsed entry (name/date/hash)
   std::map<int, int> m_params;

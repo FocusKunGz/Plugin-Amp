@@ -7,6 +7,7 @@
 #include "panel/Kipr.h"
 #include "panel/MidiAssign.h"
 #include "panel/MiniSqlite.h"
+#include "panel/Performances.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -149,7 +150,10 @@ void RmFolderBackend::SetFolder(const std::string& d) {
   std::lock_guard<std::mutex> g(m_mx);
   if (d != m_folder) { m_folder = d; m_pool.clear(); }
 }
-void RmFolderBackend::SetFirmwareDir(const std::string& d) { std::lock_guard<std::mutex> g(m_mx); m_fwDir = d; }
+void RmFolderBackend::SetFirmwareDir(const std::string& d) {
+  std::lock_guard<std::mutex> g(m_mx);
+  if (d != m_fwDir) { m_fwDir = d; m_factory.clear(); }
+}
 void RmFolderBackend::SetNames(const std::string& device, const std::string& owner) {
   std::lock_guard<std::mutex> g(m_mx);
   m_device = device;
@@ -188,6 +192,20 @@ uint64_t RmFolderBackend::IdForPath(const std::string& path) {
 
 // ---------------------------------------------------------------- pool
 
+namespace {
+// The app's preset lists: factory.db's table, the user's folder under Presets/ (RackEngine's), the name's string id.
+struct PresetSec { int section; const char* table; const char* folder; int name; };
+const PresetSec kPresetSecs[] = {
+    {kSecStomps, "stomps", "Effects", 6400},     {kSecAmps, "amps", "Amplifiers", 1280}, {kSecCabs, "cabs", "Cabinets", 1536},
+    {kSecStacks, "stacks", "Stacks", 577},       {kSecInputs, "inputs", "Inputs", 1152}, {kSecOutputs, "outputs", "Outputs", 16268},
+    {kSecScales, "scales", "User Scales", 579}};
+const PresetSec* presetSec(int section) {
+  for (const auto& p : kPresetSecs)
+    if (p.section == section) return &p;
+  return nullptr;
+}
+}  // namespace
+
 std::string RmFolderBackend::dirFor(int section) const {
   if (m_folder.empty()) return std::string();
   if (section == kSecRigs) return m_folder;
@@ -197,7 +215,8 @@ std::string RmFolderBackend::dirFor(int section) const {
 
 std::vector<RmFolderBackend::Entry>& RmFolderBackend::scan(int section) {
   std::vector<Entry>& pool = m_pool[section];
-  const std::string dir = dirFor(section);
+  const PresetSec* ps = presetSec(section);
+  const std::string dir = ps && !m_folder.empty() ? m_folder + "/Presets/" + ps->folder : dirFor(section);
   std::vector<std::string> names;
   if (!dir.empty())
     if (DIR* d = opendir(dir.c_str())) {
@@ -233,7 +252,7 @@ std::vector<RmFolderBackend::Entry>& RmFolderBackend::scan(int section) {
         s = rig.strings.find(3);
         if (s != rig.strings.end()) e.info.date = s->second;
       }
-      if (e.info.name.empty()) {
+      if (ps || e.info.name.empty()) {   // a user preset is named by its file, as on the panel
         e.info.name = n.substr(0, n.size() - 5);
       }
       if (e.info.date.empty()) e.info.date = timestamp((time_t)st.st_mtime, "%Y-%m-%d %H:%M:%S");
@@ -247,6 +266,32 @@ std::vector<RmFolderBackend::Entry>& RmFolderBackend::scan(int section) {
     used[id] = true;
     e.info.id = id;
     fresh.push_back(e);
+  }
+  if (ps && !m_fwDir.empty()) {
+    std::vector<Entry>& factory = m_factory[section];
+    MiniSqlite db;
+    std::string err;
+    if (factory.empty() && db.open(m_fwDir + "/F/factory.db", err))
+      db.scan(ps->table, [&](int64_t, const std::vector<SqlValue>& c) {
+        if (c.size() < 4) return;   // id, two dates, the events
+        Entry e;
+        KiprRig rig;
+        std::string er;
+        const std::vector<uint8_t> file = PerformanceLibrary::WrapRigTrack(c[3].b.data(), c[3].b.size());
+        if (!ParseKipr(file, rig, er) || !TrackFromRigFile(file, e.track)) return;
+        e.info.name = rig.strings[ps->name];
+        e.info.date = "2000-01-01 00:00:00";
+        e.info.hash = RmHash(e.track);
+        factory.push_back(std::move(e));
+      });
+    for (size_t k = 0; k < factory.size(); ++k) {
+      Entry e = factory[k];
+      uint64_t id = (fnv1a(e.info.name + std::to_string(k)) & 0xffffffu) | (uint64_t)section << 24;
+      while (used.count(id)) ++id;
+      used[id] = true;
+      e.info.id = id;
+      fresh.push_back(std::move(e));
+    }
   }
   pool.swap(fresh);
   return pool;
@@ -322,6 +367,7 @@ bool RmFolderBackend::Get(int section, uint64_t id, std::vector<uint8_t>& track)
   std::lock_guard<std::mutex> g(m_mx);
   if (!find(section, id)) scan(section);
   const Entry* e = find(section, id);
+  if (e && !e->track.empty()) { track = e->track; return true; }
   std::vector<uint8_t> bytes;
   return e && readFile(e->path, bytes) && TrackFromRigFile(bytes, track);
 }
@@ -379,7 +425,7 @@ bool RmFolderBackend::Delete(int section, uint64_t id) {
   std::lock_guard<std::mutex> g(m_mx);
   scan(section);
   const Entry* e = find(section, id);
-  if (!e) return false;
+  if (!e || presetSec(section)) return false;   // presets are read-only from the app
   const std::string trash = m_folder + "/Trash";
   mkdir(trash.c_str(), 0755);
   std::string stem = baseName(e->path);
@@ -400,7 +446,7 @@ bool RmFolderBackend::Load(int section, uint64_t id) {
   std::lock_guard<std::mutex> g(m_mx);
   if (!find(section, id)) scan(section);
   const Entry* e = find(section, id);
-  if (!e) return false;
+  if (!e || presetSec(section)) return false;   // a preset is not a rig
   Request r{Request::Kind::LoadRig};
   r.path = e->path;
   m_requests.push_back(r);
