@@ -71,6 +71,8 @@ int main(int, char** a) {
   Host h;
   h.start();
   h.settle();
+  h.e.SetMode(3);   // linked while in PERFORM: the app still gets the rig folder's lists
+  run(h, 1);
   h.p.ToggleRmLink();
   run(h, 1.5);
   fd = socket(AF_INET, SOCK_STREAM, 0);
@@ -88,6 +90,14 @@ int main(int, char** a) {
   tx({-1, 1, 102528, 1});
   run(h, 2);
   printf("%zu messages after the sync\n", got.size());
+  {
+    const size_t g = got.size();
+    tx({1, 1}, 3);
+    run(h, .5);
+    ck(since(g, "[65, 1, [[") != "", "linked in PERFORM: the rig list is not empty");
+    h.e.SetMode(2);
+    run(h, 1);
+  }
   auto& e = h.e;
   auto& m = e.Model();
   const auto& fw = e.Firmware();

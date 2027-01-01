@@ -2269,3 +2269,10 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 ## 2027-01-01 iPad 拖动效果：所有者在真机上确认正常（“ปกติละ”）
 
 - 取代上面“没验证：真的 iPad”里关于拖动效果的部分。之前发来的 `rmlog.txt` 是旧版本的（`not supported`）。掉线是否解决、拖到空槽：所有者没有说。
+
+## 2027-01-01 iPad 在演出模式下拿到空列表（所有者发来 iPad 的演出页截图：“ถ้าเข้า performance mode มันจะเข้าหน้านี้นะ”）
+
+- 他的 `rmlog.txt` 里 rig / 演出 / 槽列表全是 `[65, n, []]`。原因：`RmLink` 只在当前音色是文件时 `SetFolder`，打开 RM Link 时已在 PERFORM 就从不设置。现在用 `rack.BrowseFolder()`。
+- `fake_rm` 在 PERFORM 里打开 RM Link 并要 rig 列表：改前失败，改后 36 项通过（VST3 和 App，14.2.2）。
+- **没有做**：预设列表（区段 3 / 4 / 6 / 8 / 10 / 11 / 12）KernAmp 从来不发，iPad 里每个模块的预设是空的。掉线原因仍未知。
+- **没验证**：真的 iPad 是否因此出现演出页。

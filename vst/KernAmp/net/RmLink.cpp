@@ -347,8 +347,9 @@ bool RmLink::Idle(RackEngine& rack) {
   // every path handed to or compared with the backend goes through BackendPath, every one handed to the
   // rack through RackPath (both the identity on POSIX).
   const std::string rigPathB = rmnet::BackendPath(st.rigPath);
-  // the device's rig pool = the rig browser's folder (a performance slot keeps the last folder)
-  if (RackEngine::IsFilePath(st.rigPath)) m_backend.SetFolder(parentDir(rigPathB));
+  // the device's rig pool = the rig browser's folder, also when a performance slot is playing: linked in PERFORM, the app got
+  // empty rig and performance lists
+  if (const std::string dir = rack.BrowseFolder(); !dir.empty()) m_backend.SetFolder(rmnet::BackendPath(dir));
   {
     std::string fw = st.fwDir;   // FirmwareUi accepts the unpack root or its X/
     if (fw.size() > 2 && (fw.compare(fw.size() - 2, 2, "/X") == 0 || fw.compare(fw.size() - 2, 2, "\\X") == 0)) fw.resize(fw.size() - 2);
