@@ -2258,3 +2258,10 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
   （to7 / to8 和同时发的 DLY / REV 页名、to3 / to5 和 X 页名）。新的 `RmBackend::LoadStomp` → `RackEngine::LoadStompFile`：换成 "KThd"，没有版本号的当作现在的版本（不做 `UpdateKipr`），没有 Stomp A 单元的不收；每条一步 UNDO（交换要撤两步）。
 - **检查**（Linux）：`rm_net_test` 加了 41 个 0xC0 后面跟一条参数（失败的仍只有 Linux 文件时间的那 4 项）；`fake_rm` 加了一项拖动（文件是用音色文件改头做的，不是 App 发的原文件），35 项通过（14.2.2）。
 - **没验证**：真的 iPad；App 实际发的文件内容（记录里只有前 24 个字节），里面是不是 Stomp A 的排法是按 `stomp1` 这个名字推断的，不对的话记录里会写 "(not loaded)"；拖到空槽（不是交换）时 App 发什么没有见过。
+
+## 2027-01-01 删掉没有人调用的访问函数（所有者：“เคลียร์โค้ดหน่อย” → “ดูทั้งโปรเจกต์”）
+
+- `cppcheck --enable=unusedFunction` + 逐个 grep：删了 `vst/KernAmp` 里 13 个没有调用者的小函数（`Serving`、`typeDisplayColor` 及只给它用的 `m_displayColors`、`ledConst`、`profMidiPath`、`Custom`、`DialogOpen`、`SoftButtonNrpn`、
+  `BrowsePos`、`FollowsHostTempo`、`rgbColor`、`Resampler::M / Taps`、`HostRateBridge::Active`）。行为不变。
+- **没动**：`core/` 和 `KemperCoreC`（对外接口，维护者本机的研究工具可能用）、引擎、`vst/KernAmp/usb/`（只做到枚举的 USB/IP，约 770 行，删不删问所有者）。
+- **检查**（Linux）：没有窗口的插件和 App 编译通过，`fake_rm` 各 35 项，`random_use` 6240 步 0 问题，`resampler_test` 24 项。`RigManagerView` 里没删东西。Mac 上没编译。

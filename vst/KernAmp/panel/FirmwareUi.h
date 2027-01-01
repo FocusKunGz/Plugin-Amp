@@ -89,7 +89,6 @@ class FirmwareUi {
   int unitBase(int nrpn) const;                         // nrpnbase of the unit holding `nrpn`, -1 if none
   const std::vector<std::string>* unitParams(int nrpnbase) const;
   std::string stringParam(int stringId) const;          // rig/amp/cab string tag path, "" if unknown
-  const std::string& profMidiPath() const { return m_profMidiPath; }
 
   // ---- effect types and colours ----
   std::string typeName(int typeId) const;               // "" if unknown
@@ -98,12 +97,10 @@ class FirmwareUi {
   std::string ampScale(const std::string& path, int ampType) const;
   std::string typeFamily(int typeId) const;             // its category, e.g. "Reverb"; "" for the empty slot
   uint32_t typeLedColor(int typeId) const;              // 0 if unknown (hardware LED drive value)
-  uint32_t typeDisplayColor(int typeId) const;          // display backlight drive value
   // Colour to draw an effect's LED on screen: the nominal RGB table (the one the Stage's LEDs use),
   // falling back to the LED drive table. The other two tables hold calibrated drive values (the
   // firmware's "white" display drive is a yellow-green), which look wrong on a monitor.
   uint32_t typeScreenColor(int typeId) const;
-  uint32_t ledConst(const std::string& name, uint32_t def = 0) const;   // e.g. "COLOR_LED_GREEN"
 
   // ---- value display ----
   const ParamFormat* paramFormat(const std::string& path) const;   // nullptr if no definition found
@@ -165,7 +162,7 @@ class FirmwareUi {
   bool selects(const SelectExpr& se, int typeId) const;
 
   bool m_loaded = false;
-  std::string m_dir, m_profMidiPath;
+  std::string m_dir;
   ArmDisplay m_arm;                  // value-table formatters (tables from CPUV2/profiler.bin)
   std::string m_armNote;             // why the ARM tables are not in use, if they are not
   std::vector<View> m_views;
@@ -179,7 +176,7 @@ class FirmwareUi {
   std::map<int, std::string> m_typeNames, m_typeAbbrev;
   std::map<std::string, std::set<int>> m_typeSets;
   std::map<std::string, std::string> m_alias;      // parameter alias -> generic parameter name
-  std::vector<uint32_t> m_ledColors, m_displayColors, m_nominalColors;
+  std::vector<uint32_t> m_ledColors, m_nominalColors;
   std::vector<std::pair<int, std::string>> m_matrixTargets;   // Matrix.xml: (NRPN, name) in list order
   std::vector<std::string> m_matrixModifiers;                 // Matrix.xml ModifierList: Thru, Toggle
   uint32_t colorOf(const std::vector<uint32_t>& table, int typeId) const;   // also ids past the table (see the .cpp)

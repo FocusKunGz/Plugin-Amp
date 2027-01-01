@@ -38,8 +38,6 @@ class Resampler {
 
   double DelayInputSamples() const { return mDelayIn; }   // group delay of the filter, in input samples
   int L() const { return mL; }
-  int M() const { return mM; }
-  int Taps() const { return mTaps; }
 
   static constexpr int kMaxPhases = 4096;
 
@@ -57,7 +55,6 @@ class HostRateBridge {
   // false: the host rate needs no conversion (equal to dspRate) or no Resampler fits (see Resampler::Setup)
   bool Setup(double hostRate, double dspRate, int maxBlock);
   void Reset();
-  bool Active() const { return mIn.Valid() && mOut.Valid(); }
 
   // Extra latency of the conversion, in host frames (both filters and the FIFO's head start)
   int LatencyHostFrames() const { return mLatency; }

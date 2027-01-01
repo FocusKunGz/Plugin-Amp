@@ -239,7 +239,6 @@ class PanelModel {
   };
   void SetList(const ListView& v) { m_list = v; Rebuild(); }
   void SetCustomPage(const CustomPage& p) { m_custom = p; Rebuild(); }
-  const CustomPage& Custom() const { return m_custom; }
 
   const PanelState& State() const { return m_state; }
 
@@ -281,9 +280,7 @@ class PanelModel {
   }
   void HidePopup() { m_popup.open = false; Rebuild(); }
   bool PopupOpen() const { return m_popup.open; }
-  bool DialogOpen() const { return m_dialog.open; }
   int SoftKnobNrpn(int i) const { return i >= 0 && i < 4 ? m_knobNrpn[(size_t)i] : -1; }
-  int SoftButtonNrpn(int i) const { return i >= 0 && i < 4 ? m_buttonNrpn[(size_t)i] : -1; }
   // The keys of our own pages that are no parameters ("action" items): which one is under soft key i ("" = none), and how it looks,
   // which RackEngine answers -- also for a page's title (text: LcdState::note) and "Home" (text: LcdState::symbols)
   const std::string& SoftAction(int i) const { return m_action[(size_t)i]; }

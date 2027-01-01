@@ -753,7 +753,6 @@ bool FirmwareUi::loadViews(const std::string& path, std::string& err) {
 bool FirmwareUi::loadProfMidi(const std::string& path, std::string& err) {
   std::string text;
   if (!readFile(path, text)) { err = "cannot read " + path; return false; }
-  m_profMidiPath = path;
   auto doc = xml::parse(text);
   xml::forEach(*doc, [&](const xml::Node& n) {
     if (n.name != "unit") return;
@@ -864,9 +863,8 @@ bool FirmwareUi::loadStomps(const std::string& path, std::string& err) {
     } else if (kind == kSet) {
       auto& s = m_typeSets[*name];
       for (size_t k = 2; k < a.size(); ++k) if (a[k].isInt()) s.insert((int)a[k].i);
-    } else if (kind == kIntTable && (*name == "ColorSetLedType" || *name == "ColorSetDisplayType" ||
-                                     *name == "ColorSetSTKLedType")) {
-      auto& dst = *name == "ColorSetLedType" ? m_ledColors : *name == "ColorSetDisplayType" ? m_displayColors : m_nominalColors;
+    } else if (kind == kIntTable && (*name == "ColorSetLedType" || *name == "ColorSetSTKLedType")) {
+      auto& dst = *name == "ColorSetLedType" ? m_ledColors : m_nominalColors;
       dst.clear();
       for (size_t k = 2; k < a.size(); ++k) dst.push_back(a[k].isInt() ? (uint32_t)a[k].i : 0u);
     } else if (kind == kExpression && name->size() > 8 && name->compare(name->size() - 8, 8, " Enabled") == 0 && a.back().isArray()) {
@@ -1369,14 +1367,9 @@ uint32_t FirmwareUi::colorOf(const std::vector<uint32_t>& table, int typeId) con
   return 0u;
 }
 uint32_t FirmwareUi::typeLedColor(int typeId) const { return colorOf(m_ledColors, typeId); }
-uint32_t FirmwareUi::typeDisplayColor(int typeId) const { return colorOf(m_displayColors, typeId); }
 uint32_t FirmwareUi::typeScreenColor(int typeId) const {
   const uint32_t c = colorOf(m_nominalColors, typeId);
   return c > 1 ? c : typeLedColor(typeId);
-}
-uint32_t FirmwareUi::ledConst(const std::string& name, uint32_t def) const {
-  auto it = m_consts.find(name);
-  return it == m_consts.end() ? def : it->second;
 }
 
 }  // namespace kernamp

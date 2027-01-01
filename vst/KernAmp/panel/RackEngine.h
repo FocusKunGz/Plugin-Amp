@@ -293,7 +293,6 @@ class RackEngine {
   DspInfo GetDspInfo() const;
   static DspConfigInfo GetDspConfig();
   bool TakeRedraw() { const bool r = m_redraw; m_redraw = false; return r; }   // panel state changed in Idle
-  int BrowsePos() const { return m_browsePos; }
 
   // Rack controls -> model.
   void HandleKnob(RackKnob k, double delta);
@@ -377,7 +376,6 @@ class RackEngine {
   void MidiTap();
   void DropTap();
   void SetSoftTap(bool on) { m_softTap.store(on, std::memory_order_relaxed); }   // TAP measured by tap() instead of the DSP
-  bool FollowsHostTempo() const { return m_followHost.load(std::memory_order_relaxed); }
   bool HostTempoActive() const;                     // following, and the host gives a tempo
   bool FollowHostTempo();                           // UI, every idle: true if it changed the model (Flush next)
   // audio thread, every block before BeginBlock: the host's tempo (<= 0: none), song position in quarter

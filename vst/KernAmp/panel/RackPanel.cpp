@@ -103,7 +103,6 @@ const float kModeCx = 155.6f, kModeCy = 116.3f, kModeArcR = 53, kModeR = 36;
 constexpr float kPi = 3.14159265358979f;
 const float kJackPhones[2] = {158, 324}, kJackInput[2] = {1280, 321.5f};
 
-IColor rgbColor(uint32_t rgb) { return IColor(255, (rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255); }
 
 // One hue for every green on the panel (owner's request 2026-11-19): the print, the DELAY / REVERB fields,
 // the RIG cross, the emblem and the LED rings were measured off photos one by one and ended up between hue
