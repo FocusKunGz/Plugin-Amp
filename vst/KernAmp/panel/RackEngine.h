@@ -19,6 +19,7 @@
 #include "PerfBank.h"
 #include "Performances.h"
 #include "RackControls.h"
+#include "Strobe.h"
 
 #include <algorithm>
 #include <array>
@@ -287,6 +288,7 @@ class RackEngine {
   int Mode() const { return m_mode.load(std::memory_order_relaxed); }
   // PERFORM mode, or the tuner opened over it, or the device switched off in it: a slot stays loaded, and MIDI goes on choosing slots
   bool Performing() const { return Mode() == 3 || (Mode() < 2 && IsPerfPath(m_pendingRig.empty() ? m_settings.rigPath : m_pendingRig)); }
+  Strobe& InputStrobe() { return m_strobe; }   // audio thread: Feed it the guitar input
   void InputClipped() { m_inClip.store(true, std::memory_order_relaxed); }   // audio thread: the input is over full scale
 
   // DSP status for an info page (any thread)
@@ -730,6 +732,7 @@ class RackEngine {
     int generation = 0;                             // +1 for every complete blob set from the DSP
   } m_prof;
   std::atomic<bool> m_inClip{false};
+  Strobe m_strobe;
   std::array<int, 11> m_dspLed{};                   // UI: 15950..15960 as the DSP last reported them
   std::chrono::steady_clock::time_point m_dspHeardAt, m_lightsAt, m_clipUntil;
   void updateLights();

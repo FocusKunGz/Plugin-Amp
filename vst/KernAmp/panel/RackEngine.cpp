@@ -2109,9 +2109,13 @@ void RackEngine::updateLights() {
   std::array<float, 3> tuner{};
   for (size_t i = 0; i < 3 && !dark; ++i) tuner[i] = m_dspLed[i] / 16383.f;
   if (m_panel.SetTunerLeds(tuner)) m_redraw = true;
-  if (Mode() != 1) return;
   const int note = m_panel.Value(nrpn("Global/Tuner/Note"), 0);
-  m_panel.SetTuner(!dark && note > 0, note, (m_dspLed[3] - 8192) / 163.84f);   // the ends are 50 cents
+  const bool tuning = Mode() == 1 && !dark && note > 0;
+  // the strobe style measures the input itself, against the note the DSP names
+  m_strobe.SetTarget(tuning && !m_panel.TunerBubble() ? std::atof(m_panel.State().lcd.tunerRef.c_str()) * std::pow(2.0, (note - 69) / 12.0) : 0.0);
+  if (Mode() != 1) return;
+  if (tuning && !m_panel.TunerBubble() && m_strobe.Valid()) m_panel.SetTuner(true, note, m_strobe.Cents(), m_strobe.Phase());
+  else m_panel.SetTuner(tuning, note, (m_dspLed[3] - 8192) / 163.84f);   // the ends are 50 cents
   m_redraw = true;
 }
 

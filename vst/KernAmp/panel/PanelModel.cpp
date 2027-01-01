@@ -202,12 +202,14 @@ void PanelModel::SetMode(int mode, const std::string& message) {
   Rebuild();
 }
 
-void PanelModel::SetTuner(bool valid, int midiNote, float cents) {
+void PanelModel::SetTuner(bool valid, int midiNote, float cents, float strobePhase) {
   m_tuner.valid = valid;
   m_tuner.note = midiNote;
   m_tuner.cents = cents;
   // the bricks of the bubble tuner drift with the error: 10 cents = one cycle a second (this is called every 50 ms)
-  if (valid) m_tunerPhase = std::fmod(m_tunerPhase + cents / 10.f * 0.05f + 1.f, 1.f);
+  m_tunerStrobe = strobePhase >= 0;
+  if (m_tunerStrobe) m_tunerPhase = strobePhase;
+  else if (valid) m_tunerPhase = std::fmod(m_tunerPhase + cents / 10.f * 0.05f + 1.f, 1.f);
   Rebuild();
 }
 
@@ -921,6 +923,7 @@ void PanelModel::Rebuild() {
   }
   L.tunerCents = m_tuner.cents;
   L.tunerPhase = m_tunerPhase;
+  L.tunerStrobe = m_tunerStrobe;
   if (m_mode == 1) {   // the tuner screen's keys and knob act on the DSP's global tuner settings
     const int nMute = m_fw->nrpnFor("Global/Tuner/TunerMute"), nVol0 = m_fw->nrpnFor("Global/Volume0TunerEnable"),
               nRef = m_fw->nrpnFor("Global/Tuner/MasterTune");

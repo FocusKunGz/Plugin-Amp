@@ -643,6 +643,24 @@ int main(int argc, char** argv) {
     check(sent(nSel) == 1 && r.first < -30, "TUNER mode: DSP tuner selected, output muted by the DSP", "rms " + fmtd(r.first) + " dB");
     check(L.mode == 1 && L.tunerValid && L.tunerNote == "A" && L.tunerOctave == 2 && std::fabs(L.tunerCents) < 3,
           "tuner reads a 110 Hz sine as A2", L.tunerNote + std::to_string(L.tunerOctave) + " " + fmtd(L.tunerCents) + " ct");
+    // the strobe style (soft key 2) measures the input itself, against the DSP's note
+    e.HandleButton(RackButton::Soft2);
+    {
+      std::vector<float> x(512);
+      double n = 0;
+      auto feed = [&](double f) {
+        for (int k = 0; k < 200; ++k) {
+          for (auto& v : x) v = (float)(0.25 * std::sin(2 * M_PI * f * n++ / 44100.0));
+          e.InputStrobe().Feed(x.data(), (int)x.size(), 44100.0);
+        }
+        R.render(1);
+        e.Idle(100000);
+      };
+      feed(110);   // the target is set by an Idle, the reading shown by the next one
+      feed(110 * std::pow(2.0, 0.05 / 1200));
+      check(L.tunerStrobe && std::fabs(L.tunerCents - 0.05f) < 0.01f, "strobe reads 0.05 cent sharp", fmtd(L.tunerCents) + " ct");
+    }
+    e.HandleButton(RackButton::Soft2);
     // Reference Pitch (2026-12-17): the firmware text is "A= 440.0 Hz"; a plain atof() read it as 0 and the value never moved
     const std::string ref0 = L.tunerRef;
     e.HandleKnob(RackKnob::Soft1, +1.0);

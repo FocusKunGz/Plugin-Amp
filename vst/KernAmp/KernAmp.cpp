@@ -1487,6 +1487,7 @@ void KernAmp::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
   struct BlockGuard { kernamp::RackEngine& r; ~BlockGuard() { r.EndBlock(); } } blockGuard{mRack};
   for (int s = 0; nIn > 0 && s < nFrames; ++s)
     if (std::fabs(inputs[0][s]) >= 1.0) mRack.InputClipped();
+  if (nIn > 0) mRack.InputStrobe().Feed(inputs[0], nFrames, GetSampleRate());
   // mode knob at OFF: the device is off -- silence (runs before EndBlock: declared after blockGuard)
   struct OffGuard { kernamp::RackEngine& r; sample** o; int nc, nf; ~OffGuard() {
     if (r.Mode() == 0) for (int c = 0; c < nc; ++c) for (int s = 0; s < nf; ++s) o[c][s] = (sample)0; } }

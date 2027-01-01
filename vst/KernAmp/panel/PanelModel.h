@@ -120,6 +120,7 @@ struct LcdState {
   bool tunerBubble = true;         // soft key 2: true = the hatched tube with the bubble (photo 2), false = the bricks (photo 1)
   std::string tunerRef = "440.0";
   float tunerPhase = 0;
+  bool tunerStrobe = false;        // the reading is the strobe's (Strobe.h): shown to 0.01 cent
   // performance mode (mode 3) rig page: the performance and its five slots
   bool perfValid = false;
   std::string perfName, perfSource;
@@ -202,7 +203,7 @@ class PanelModel {
   void SetGlobal(int nrpn, int v);
   // main mode and the tuner reading (see LcdState::mode)
   void SetMode(int mode, const std::string& message = std::string());
-  void SetTuner(bool valid, int midiNote, float cents);
+  void SetTuner(bool valid, int midiNote, float cents, float strobePhase = -1);
   // the INPUT / OUTPUT LED follows the level (RackEngine::updateLights); true when it changed. Rebuild keeps it.
   bool SetLevelLed(Module m, uint32_t rgb, bool on) {
     LedState& l = m == Module::Input ? m_inputLed : m_outputLed;
@@ -366,6 +367,7 @@ class PanelModel {
   std::string m_modeMessage;
   struct { bool valid = false; int note = 0; float cents = 0; } m_tuner;
   float m_tunerPhase = 0;
+  bool m_tunerStrobe = false;
   bool m_tunerBubble = true, m_tunerSharps = false;
   LedState m_inputLed, m_outputLed;
 

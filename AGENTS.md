@@ -2282,3 +2282,11 @@ folder. `RigManagerView::importPerformance` must also enter the imported perform
 - `RmFolderBackend` 现在发区段 3 / 4 / 6 / 8 / 10 / 11 / 12：用户的 `Presets/<类>/` + 固件 `F/factory.db` 的预设表。只读：App 不能删除 / 覆盖 / 当音色加载它们。
 - `fake_rm`：区段 3 / 4 / 6 的列表非空、能取到一个元素，42 项通过（VST3 和 App，14.2.2）。`rm_net_test` 仍只有 Linux 文件时间的 4 项。
 - **没验证**：真的 iPad（列表是否显示、分类、点选后 App 发什么）。效果预设的点选可能走已支持的 `stomp1toN`；amp / cab 等如果发别的消息，会在 `KERNAMP_RMLOG` 里看到 "not supported"。App 里存新预设仍不支持。
+
+## 2027-01-01 Strobe 调音器读到 0.01 cent（所有者：“ทำให้strobe tunerอยุ่ที่ 0.01cents +- เหมือนpeterson tuner”）
+
+- TUNER 页软键 2 关掉 Bubble Tuner（砖块样式）后，读数和砖块相位由插件直接量吉他输入（`panel/Strobe.h`：对 DSP 报的音名做相位检测，8 周期 Hann 窗，约 1 s 平均），屏幕显示两位小数。
+  砖块每 1 Hz 偏差转一圈，顶行偏高向右。低于 −60 dBFS 或还没量出来时退回 DSP 的值（整数 cent）。Bubble 样式、LED、音名不变。
+- **精度是相对声卡采样时钟的**：时钟差 10 ppm = 0.017 cent。绝对 ±0.01 cent 做不到，除非时钟是校准过的；拨弦本身的音高也在变。
+- 检查（Linux）：`tests/strobe_test.cpp`（不需要固件）带谐波和噪声的正弦，44.1 / 48 / 96 kHz、41–1319 Hz，误差 ≤ 0.01 cent；`rack_e2e`（14.2.2）加了一条 0.05 cent，通过；失败的 4 项与调音器无关（合成输入、Linux 文件时间）。
+- **没验证**：真实吉他、Mac、和 Peterson 对比；48 kHz 下插件里只走了独立测试。

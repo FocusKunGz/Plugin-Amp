@@ -360,10 +360,10 @@ void LcdRaster::renderPage(const LcdState& L) {
     fill(rx, ry, rw, rh, grey);
     const int px0 = rx + 3, px1 = rx + rw - 3;        // inner span of the display
     if (!L.tunerBubble) {
-      // style 1 (photo 1): two rows of bricks drifting with the error (left when flat, right when sharp), still when in tune
+      // style 1 (photo 1): two rows of bricks drifting with the error (the top row runs left when flat, right when sharp, like a strobe disc)
       if (L.tunerValid) {
         const int P = 59, top = ry + 5, bh = 15;
-        const int off1 = (int)std::lround(L.tunerPhase * P), off2 = (int)std::lround(-L.tunerPhase * P);
+        const int off1 = (int)std::lround(-L.tunerPhase * P), off2 = (int)std::lround(L.tunerPhase * P);
         for (int x = px0; x < px1; ++x) {
           const int t = ((x - px0 + off1) % P + P) % P, b = ((x - px0 + off2) % (P / 2) + P / 2) % (P / 2);
           if (t < P / 2) fill(x, top, 1, bh, off);
@@ -398,6 +398,7 @@ void LcdRaster::renderPage(const LcdState& L) {
       char ct[16];
       const int c = (int)std::lround(L.tunerCents);
       std::snprintf(ct, sizeof ct, "%c %d", c < 0 ? '-' : '+', std::abs(c));
+      if (L.tunerStrobe) std::snprintf(ct, sizeof ct, "%+.2f", L.tunerCents);
       text(ct, rx, ry + 54, rw, Bold, 1, Centre, ink);
     }
     if (before != m_px) ++m_rev;
